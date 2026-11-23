@@ -68,6 +68,35 @@
     });
   }
 
+  /**
+   * 双栏模式：切章后同步目录里的「在读」高亮。
+   * 旧抽屉只在进入阅读视图时渲染一次，切章不重建 DOM，
+   * 若不主动同步，高亮（在读徽标）会停留在上一章。
+   * @param {number} chNum 当前章节号
+   */
+  function _syncTocCurrent(chNum) {
+    var body = document.getElementById('bkTocDrawerBody');
+    if (!body || !chNum) return;
+    var items = body.querySelectorAll('.bk-toc-chapter-item');
+    if (!items.length) return;
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      var numEl = el.querySelector('.bk-toc-chapter-num');
+      var num = numEl ? parseInt(numEl.textContent.trim(), 10) : 0;
+      var isCurrent = (num === chNum);
+      el.classList.toggle('bk-toc-current', isCurrent);
+      var badge = el.querySelector('.bk-toc-chapter-badge');
+      if (isCurrent && !badge) {
+        badge = document.createElement('span');
+        badge.className = 'bk-toc-chapter-badge';
+        badge.textContent = '在读';
+        el.appendChild(badge);
+      } else if (!isCurrent && badge) {
+        badge.remove();
+      }
+    }
+  }
+
   function _openTocDrawer(bookId) {
     var drawer = document.getElementById('bkTocDrawer');
     if (!drawer) return;
@@ -272,6 +301,17 @@
 
     // 监听底栏目录按钮的 toggle 事件（split-mode 下切换折叠/展开）
     document.addEventListener('bk:split-toc-toggle', function() { _toggleSplitToc(); });
+
+    // 双栏模式下切章：同步左栏目录「在读」高亮（DOM 不重建，需主动更新）
+    document.addEventListener('reader-page-change', function(e) {
+      if (!document.body.classList.contains('bk-split-mode')) return;
+      var path = (e && e.detail && e.detail.path) || win.__bkCurrentPath || '';
+      var parts = path.split('/').filter(Boolean);
+      if (parts.length < 2) return;
+      if (!_splitBookId || parts[0] !== _splitBookId) return;
+      var chNum = parseInt(parts[1], 10);
+      if (chNum) _syncTocCurrent(chNum);
+    });
 
     // 遮罩点击关闭
     var overlay = document.getElementById('bkTocOverlay');

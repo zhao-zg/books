@@ -226,17 +226,33 @@
       _carouselPages = { prev: next, curr: prev, next: curr };
     }
 
-    // 交换内容容器 ID：新 curr 必须是 chapterContent（承载 padding/字号样式）
-    // 注意：初始当前页的 id 是 "chapterContent"（非 carouselContent 前缀），
-    // 一旦被移除会拿不回 [id^="carouselContent"]，故统一用 .content 定位容器
-    var oldCurrContent = curr.querySelector('.content');
-    var newCurrContent = _carouselPages.curr.querySelector('.content');
-    if (oldCurrContent) {
-      oldCurrContent.removeAttribute('id');
-    }
-    if (newCurrContent) {
-      newCurrContent.id = 'chapterContent';
-    }
+    // ★ 同步三页的逻辑 ID：DOM 重排后元素引用已切换，但静态 id 仍留在原元素上，
+    //   #carouselPageCurr / #chapterContent 会指向"上一章"的页面与正文容器，
+    //   导致滑动切章后目录纲目提取、划线恢复等读到旧章节内容。
+    //   规则：curr 页内容容器 id 恒为 chapterContent（承载 padding/字号样式），
+    //   prev/next 分别为 carouselContentPrev/Next；页面容器同理。
+    //   先统一清空再赋值，避免中途出现重复 id。
+    var _pageIds = { prev: 'carouselPagePrev', curr: 'carouselPageCurr', next: 'carouselPageNext' };
+    var _contentIds = { prev: 'carouselContentPrev', curr: 'chapterContent', next: 'carouselContentNext' };
+    var _idTargets = [];
+    ['prev', 'curr', 'next'].forEach(function (key) {
+      var pageEl = _carouselPages[key];
+      if (!pageEl) return;
+      _idTargets.push({
+        pageEl: pageEl,
+        contentEl: pageEl.querySelector('.content'),
+        pageId: _pageIds[key],
+        contentId: _contentIds[key]
+      });
+    });
+    _idTargets.forEach(function (t) {
+      t.pageEl.removeAttribute('id');
+      if (t.contentEl) t.contentEl.removeAttribute('id');
+    });
+    _idTargets.forEach(function (t) {
+      t.pageEl.id = t.pageId;
+      if (t.contentEl) t.contentEl.id = t.contentId;
+    });
   }
 
   // 更新相邻页面内容

@@ -68,14 +68,19 @@
         return outlines;
     }
 
-    /** 从 carousel 已渲染的 DOM 提取 heading（优化路径，仅从当前页） */
+    /** 从 carousel 已渲染的 DOM 提取 heading（优化路径，仅从当前章正文） */
     function _extractOutlinesFromCarousel() {
-        var currPage = document.getElementById('carouselPageCurr');
-        if (currPage) {
-            var headings = currPage.querySelectorAll('.bk-heading');
-            if (headings.length > 0) return _headingsToOutlines(headings);
-        }
-        return null;
+        // ★ 必须以 #chapterContent 为准：它是当前章正文容器，切章时由
+        //   renderer-carousel 的 _reorderCarousel 同步转移 ID。
+        //   不能再用 #carouselPageCurr：DOM 重排只切换元素引用，滑到下一章后
+        //   该页面元素可能仍停留在上一章，会提取到上一章的纲目（目录显示错误）。
+        var currContent = document.getElementById('chapterContent');
+        if (!currContent) return null;
+        var headings = currContent.querySelectorAll('.bk-heading');
+        // 无 heading 时返回 null，交给 loadBook 兜底按章节数据提取，
+        // 避免误用相邻章节的 DOM。
+        if (headings.length === 0) return null;
+        return _headingsToOutlines(headings);
     }
 
     function _headingsToOutlines(headings) {
@@ -121,19 +126,25 @@
                 var chapterItems = document.querySelectorAll('.bk-toc-chapter-item');
                 if (chapterItems.length > 0) {
                     var items = [];
+                    // ★ 当前章节以路由为准：旧抽屉 DOM 只在打开时渲染一次，
+                    //   切换章节后其 bk-toc-current 高亮会停留在上一章，
+                    //   这里按 __bkCurrentPath 重新计算 isActive。
+                    var _pathParts = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+                    var _curChNum = _pathParts.length >= 2 ? parseInt(_pathParts[1], 10) : 0;
                     for (var i = 0; i < chapterItems.length; i++) {
                         var el = chapterItems[i];
                         if (el.classList.contains('bk-toc-hidden')) continue;
                         var numEl = el.querySelector('.bk-toc-chapter-num');
                         var titleEl = el.querySelector('.bk-toc-chapter-title');
                         var wcAttr = parseInt(el.getAttribute('data-wc') || '', 10);
+                        var itemNum = numEl ? parseInt(numEl.textContent.trim(), 10) : (i + 1);
                         items.push({
                             id: el.getAttribute('data-toc-nav') || el.getAttribute('href') || ('toc-' + i),
                             title: titleEl ? titleEl.textContent.trim() : '',
-                            num: numEl ? parseInt(numEl.textContent.trim(), 10) : (i + 1),
+                            num: itemNum,
                             depth: 0,
                             position: i,
-                            isActive: el.classList.contains('bk-toc-current'),
+                            isActive: _curChNum ? (itemNum === _curChNum) : el.classList.contains('bk-toc-current'),
                             wordCount: isNaN(wcAttr) ? 0 : wcAttr,
                             element: el
                         });
