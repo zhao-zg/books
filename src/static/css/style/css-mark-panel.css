@@ -389,7 +389,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 11px 16px 11px 14px;
+    min-height: 52px;
+    padding: 4px 16px 4px 14px;
     text-decoration: none;
     color: var(--text, #1A1918);
     font-size: var(--text-base);
@@ -643,8 +644,8 @@ textarea.bk-mp-edit-input {
 }
 
 .bk-mp-toc-toggle {
-    width: 28px;
-    height: 28px;
+    width: 44px;
+    height: 44px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -672,17 +673,18 @@ textarea.bk-mp-edit-input {
 .bk-mp-toc-outline {
     list-style: none;
     margin: 0;
-    padding: 0 0 0 14px;
+    padding: 4px 0 4px 14px;
     background: var(--surface-alt, #F7F5F2);
-    border-left: 2px solid var(--border, #E5E2DD);
+    border-left: 2px solid rgba(var(--brand-rgb, 61,138,90),.2);
 }
 .bk-mp-toc-outline-item {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 7px 16px 7px 10px;
-    font-size: 0.9em;
-    color: var(--text-muted, #9A958C);
+    min-height: 44px;
+    padding: 6px 16px 6px 10px;
+    font-size: var(--text-sm, 0.875rem);
+    color: var(--text, #1A1918);
     border-bottom: 1px solid var(--border, rgba(0,0,0,0.04));
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -692,21 +694,34 @@ textarea.bk-mp-edit-input {
     background: var(--nav-hover, #ECEAE5);
     color: var(--text, #1A1918);
 }
+.bk-mp-toc-outline-item.is-current {
+    background: rgba(var(--brand-rgb, 61,138,90),.1);
+    color: var(--text, #1A1918);
+    font-weight: 600;
+}
+.bk-mp-toc-outline-item[data-outline-level="1"] .bk-mp-toc-outline-text {
+    font-weight: 600;
+}
 .bk-mp-toc-outline-item:last-child {
     border-bottom: none;
 }
 .bk-mp-toc-outline-dot {
-    color: var(--text-muted, #ccc);
+    color: var(--border, #E5E2DD);
     flex-shrink: 0;
     margin-left: 0;
+}
+.bk-mp-toc-outline-item.is-current .bk-mp-toc-outline-dot {
+    color: var(--brand, #3D8A5A);
 }
 .bk-mp-toc-outline-text {
     flex: 1;
     min-width: 0;
+    display: -webkit-box;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    line-height: 1.4;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.5;
+    white-space: normal;
 }
 
 /* ── 全文搜索上下文片段 ────────────────────── */

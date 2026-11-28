@@ -434,7 +434,57 @@
                     MarkPanel._toggleOutline(li, _item);
                 }
             } else {
+                if (existing.style.display !== 'none') {
+                    MarkPanel._highlightCurrentOutline(li, existing);
+                }
                 li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+        },
+
+        _highlightCurrentOutline: function (chapterItem, outlineList) {
+            if (!chapterItem.classList.contains('bk-mp-toc-current')) return;
+            var contentEl = document.getElementById('chapterContent');
+            if (!contentEl) return;
+            var headings = contentEl.querySelectorAll('.bk-heading');
+            if (!headings.length) return;
+
+            var activeHeading = null;
+            var activeIndex = -1;
+            for (var i = 0; i < headings.length; i++) {
+                if (headings[i].getBoundingClientRect().top <= 96) {
+                    activeHeading = headings[i];
+                    activeIndex = i;
+                } else {
+                    break;
+                }
+            }
+
+            var items = outlineList.querySelectorAll('.bk-mp-toc-outline-item');
+            var activeText = activeHeading ? activeHeading.textContent.replace(/\s+/g, ' ').trim() : '';
+            var hasCompleteHeadingList = headings.length === items.length;
+            var currentItem = null;
+            for (var j = 0; j < items.length; j++) {
+                var textEl = items[j].querySelector('.bk-mp-toc-outline-text');
+                var itemText = textEl ? textEl.textContent.replace(/\s+/g, ' ').trim() : '';
+                if (activeText && itemText === activeText) {
+                    currentItem = items[j];
+                    break;
+                }
+            }
+            if (!currentItem && hasCompleteHeadingList && activeIndex >= 0) {
+                for (var m = 0; m < items.length; m++) {
+                    if (parseInt(items[m].getAttribute('data-outline-index'), 10) === activeIndex) {
+                        currentItem = items[m];
+                        break;
+                    }
+                }
+            }
+
+            for (var k = 0; k < items.length; k++) {
+                var isCurrent = items[k] === currentItem;
+                items[k].classList.toggle('is-current', isCurrent);
+                if (isCurrent) items[k].setAttribute('aria-current', 'location');
+                else items[k].removeAttribute('aria-current');
             }
         },
 
@@ -628,6 +678,7 @@
                 var isExpanded = existing.style.display !== 'none';
                 existing.style.display = isExpanded ? 'none' : 'block';
                 li.classList.toggle('bk-mp-toc-expanded', !isExpanded);
+                if (!isExpanded) MarkPanel._highlightCurrentOutline(li, existing);
                 // 箭头旋转由 CSS transform 处理，不再切换字符
                 return;
             }
@@ -661,6 +712,8 @@
                 outlines.forEach(function (outline) {
                     var subLi = document.createElement('li');
                     subLi.className = 'bk-mp-toc-outline-item';
+                    subLi.setAttribute('data-outline-index', outline.index);
+                    subLi.setAttribute('data-outline-level', outline.level);
                     subLi.style.paddingLeft = (28 + (outline.level - 1) * 12) + 'px';
 
                     var dot = document.createElement('span');
@@ -685,6 +738,7 @@
                 li.appendChild(sub);
                 li.classList.add('bk-mp-toc-expanded');
                 if (toggle) { toggle.disabled = false; }
+                MarkPanel._highlightCurrentOutline(li, sub);
 
                 // 若是当前章节（自动展开定位场景），展开后滚动到可见
                 if (li.querySelector('.bk-mp-toc-current')) {

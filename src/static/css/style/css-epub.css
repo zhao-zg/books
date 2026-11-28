@@ -146,9 +146,9 @@
   color: var(--brand, #3D8A5A);
   text-indent: 0;
 }
-/* 晨兴周几标签（红字标题） */
+/* 晨兴周几标签 */
 .bk-heading.bk-epub-chenxing_wn {
-  color: #c0392b;
+  color: var(--brand, #3D8A5A);
   font-family: 'STKaiti', 'KaiTi', '楷体', 'KaiTi_GB2312', 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
   text-align: center;
   text-indent: 0;
@@ -164,11 +164,13 @@
 /* 禱读经文（引用块） */
 .bk-quote.bk-epub-chenxing_verse {
   font-weight: bold;
-  border-left-color: #c0392b;
+  border-left-color: var(--brand, #3D8A5A);
 }
 .bk-quote.bk-epub-chenxing_verse .bk-quote-content {
   font-style: normal;
   font-family: 'FZXiaoBiaoSong-B05S', 'STSong', '宋体', 'SimSun', 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
+  color: var(--text, #1A1918);
+  line-height: 1.85;
 }
 /* 晨兴经文引用块内的 b/strong 允许换行（覆盖 #chapterContent b 和 .bk-carousel-page .content b 的 nowrap） */
 #chapterContent .bk-epub-chenxing_verse b,
