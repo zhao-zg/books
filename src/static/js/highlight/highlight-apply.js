@@ -104,7 +104,11 @@ Object.assign(BKHighlight, {
                     highlight.prefix = newCtx.prefix;
                     highlight.suffix = newCtx.suffix;
                     var selfHeal = self;
-                    setTimeout(function() { selfHeal.saveHighlights(); }, 0);
+                    var pageKey = selfHeal.getPageKey();
+                    setTimeout(function() {
+                        if (selfHeal.getPageKey() !== pageKey) return;
+                        selfHeal.saveHighlights().catch(function () { selfHeal._handleSaveError(pageKey); });
+                    }, 0);
                     charCount = 0;
                 }
             }
@@ -189,13 +193,18 @@ Object.assign(BKHighlight, {
         },
 
         // ─── 恢复全部划线 ─────────────────────────────────────────────
-        restoreHighlights: function () {
+        restoreHighlights: function (replace) {
             var self = this;
             var gen = ++this._restoreGen;
-            return this.loadHighlights().then(function () {
-                if (self._restoreGen !== gen) return;
+            var pageKey = this.getPageKey();
+            return this._waitForSaves(pageKey).then(function () {
+                if (self._restoreGen !== gen || self.getPageKey() !== pageKey) return null;
+                return self.loadHighlights();
+            }).then(function (highlights) {
+                if (!highlights || self._restoreGen !== gen || self.getPageKey() !== pageKey) return;
+                if (replace) self.clearAllMarks();
                 var seen = {};
-                self.highlights = self.highlights.filter(function (h) {
+                self.highlights = highlights.filter(function (h) {
                     if (seen[h.id]) return false;
                     seen[h.id] = true;
                     return true;

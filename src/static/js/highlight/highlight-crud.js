@@ -30,15 +30,19 @@ Object.assign(BKHighlight, {
 
             this.highlights.push(highlight);
             var self = this;
+            var pageKey = this.getPageKey();
             this._pendingRange = null;
             this._suppressSelMenuUntil = Date.now() + 800;
+            ++this._restoreGen;
+            var selection = window.getSelection();
+            if (selection) selection.removeAllRanges();
+            this.applyHighlight(highlight);
             this.saveHighlights().then(function () {
-                self.clearAllMarks();
-                self.restoreHighlights();
                 self._suppressSelMenuUntil = 0;
-                try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
+                try { document.dispatchEvent(new CustomEvent('marks-changed', { detail: { contentHighlightsCurrent: true } })); } catch (e) {}
             }).catch(function () {
                 self._suppressSelMenuUntil = 0;
+                self._handleSaveError(pageKey);
             });
             return highlight.id;
         },
@@ -48,21 +52,23 @@ Object.assign(BKHighlight, {
             if (!h) return;
             if (changes.color     !== undefined) h.color     = changes.color;
             if (changes.underline !== undefined) h.underline = changes.underline;
-            var self = this;
+            var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
-                self.clearAllMarks();
-                self.restoreHighlights();
+                if (self.getPageKey() === pageKey) self.restoreHighlights(true);
                 try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
+            }).catch(function () {
+                self._handleSaveError(pageKey);
             });
         },
 
         removeHighlight: function (id) {
             this.highlights = this.highlights.filter(function (h) { return h.id !== id; });
-            var self = this;
+            var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
-                self.clearAllMarks();
-                self.restoreHighlights();
+                if (self.getPageKey() === pageKey) self.restoreHighlights(true);
                 try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
+            }).catch(function () {
+                self._handleSaveError(pageKey);
             });
         },
 
@@ -75,11 +81,12 @@ Object.assign(BKHighlight, {
                 this.removeHighlight(id);
                 return;
             }
-            var self = this;
+            var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
-                self.clearAllMarks();
-                self.restoreHighlights();
+                if (self.getPageKey() === pageKey) self.restoreHighlights(true);
                 try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
+            }).catch(function () {
+                self._handleSaveError(pageKey);
             });
         },
 
@@ -91,11 +98,12 @@ Object.assign(BKHighlight, {
                 this.removeHighlight(id);
                 return;
             }
-            var self = this;
+            var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
-                self.clearAllMarks();
-                self.restoreHighlights();
+                if (self.getPageKey() === pageKey) self.restoreHighlights(true);
                 try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
+            }).catch(function () {
+                self._handleSaveError(pageKey);
             });
         },
 

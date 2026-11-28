@@ -11,8 +11,7 @@ Object.assign(BKHighlight, {
 
         // ─── 供外部在异步内容渲染后调用 ────────────────────────────
         rendoHighlights: function () {
-            this.clearAllMarks();
-            this.restoreHighlights();
+            return this.restoreHighlights(true);
         },
 
         // ─── 存储键 ───────────────────────────────────────────────
@@ -35,7 +34,6 @@ Object.assign(BKHighlight, {
 
         // ─── 从 IndexedDB 加载当前页划线（异步，返回 Promise）────────────
         loadHighlights: function () {
-            var self = this;
             var key = this.getPageKey();
 
             var keyVariants = [
@@ -82,20 +80,52 @@ Object.assign(BKHighlight, {
                         arr = lsArr;
                     }
                 }
-                self.highlights = (arr || []).map(function (h) {
+                return (arr || []).map(function (h) {
                     if (h.underline === undefined) h.underline = false;
                     if (h.note      === undefined) h.note      = '';
                     return h;
                 });
             }).catch(function (e) {
                 console.error('[划线] 加载失败:', e);
-                self.highlights = [];
+                return [];
             });
         },
 
         // ─── 保存当前页划线到 IndexedDB ────────────────────────────
         saveHighlights: function () {
-            var native = this.highlights.filter(function (h) { return !h._paired; });
-            return BKStorage.setPage(this.getPageKey(), native);
+            var self = this;
+            var key = this.getPageKey();
+            var native = this.highlights.filter(function (h) { return !h._paired; }).map(function (h) {
+                return Object.assign({}, h);
+            });
+            var previous = this._pendingSaves[key];
+            ++this._restoreGen;
+            function save() { return BKStorage.setPage(key, native, true); }
+            var write = previous ? previous.then(save, save) : save();
+            var tracked = write.then(function (value) {
+                if (self._pendingSaves[key] === tracked) delete self._pendingSaves[key];
+                return value;
+            }, function (error) {
+                if (self._pendingSaves[key] === tracked) delete self._pendingSaves[key];
+                throw error;
+            });
+            this._pendingSaves[key] = tracked;
+            return tracked;
+        },
+
+        _waitForSaves: function (key) {
+            var self = this;
+            var pending = this._pendingSaves[key];
+            if (!pending) return Promise.resolve();
+            return pending.then(function () {
+                return self._waitForSaves(key);
+            }, function () {
+                return self._waitForSaves(key);
+            });
+        },
+
+        _handleSaveError: function (key) {
+            window.alert('标记保存失败，请重试。');
+            if (this.getPageKey() === key) this.restoreHighlights(true);
         },
 });

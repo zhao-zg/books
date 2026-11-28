@@ -82,7 +82,9 @@ app-update.js.backup
 *.swp
 *.swo
 *~
-tests/
+tests/*
+!tests/reading-navigation.test.js
+!tests/highlight-immediate.test.js
 
 # OS
 .DS_Store

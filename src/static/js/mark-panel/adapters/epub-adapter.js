@@ -29,13 +29,15 @@
     /** 从 Content[] 数组提取 heading（导入书路径） */
     function _extractOutlinesFromArray(contentArr) {
         var outlines = [];
+        var richText = document.createElement('div');
         for (var i = 0; i < contentArr.length; i++) {
             var item = contentArr[i];
             if (item && item.type === 'heading') {
+                if (item.html) richText.innerHTML = item.html;
                 outlines.push({
-                    text: item.text || '',
-                    level: item.level || 2,
-                    index: i
+                    text: item.html ? richText.textContent.trim() : (item.text || '').trim(),
+                    level: Math.max(1, Math.min(6, item.level || 2)),
+                    index: outlines.length
                 });
             }
         }
@@ -68,35 +70,6 @@
         return outlines;
     }
 
-    /** 从 carousel 已渲染的 DOM 提取 heading（优化路径，仅从当前章正文） */
-    function _extractOutlinesFromCarousel() {
-        // ★ 必须以 #chapterContent 为准：它是当前章正文容器，切章时由
-        //   renderer-carousel 的 _reorderCarousel 同步转移 ID。
-        //   不能再用 #carouselPageCurr：DOM 重排只切换元素引用，滑到下一章后
-        //   该页面元素可能仍停留在上一章，会提取到上一章的纲目（目录显示错误）。
-        var currContent = document.getElementById('chapterContent');
-        if (!currContent) return null;
-        var headings = currContent.querySelectorAll('.bk-heading');
-        // 无 heading 时返回 null，交给 loadBook 兜底按章节数据提取，
-        // 避免误用相邻章节的 DOM。
-        if (headings.length === 0) return null;
-        return _headingsToOutlines(headings);
-    }
-
-    function _headingsToOutlines(headings) {
-        var outlines = [];
-        for (var i = 0; i < headings.length; i++) {
-            var h = headings[i];
-            var levelMatch = /bk-h(\d)/.exec(h.className || '');
-            outlines.push({
-                text: h.textContent.trim(),
-                level: levelMatch ? parseInt(levelMatch[1], 10) : 2,
-                index: i
-            });
-        }
-        return outlines;
-    }
-
     /** 全词 AND 匹配：所有关键词都出现在 hay 中才算匹配 */
     function _allMatch(hay, terms) {
         for (var i = 0; i < terms.length; i++) {
@@ -124,7 +97,9 @@
             getItems: function () {
                 // 优先从旧抽屉 DOM 读取（已打开过的场景；data-wc 携带原始字数）
                 var chapterItems = document.querySelectorAll('.bk-toc-chapter-item');
-                if (chapterItems.length > 0) {
+                var bookId = _getCurrentBookId();
+                if (chapterItems.length > 0 &&
+                    (chapterItems[0].getAttribute('data-nav') || '').indexOf(bookId + '/') === 0) {
                     var items = [];
                     // ★ 当前章节以路由为准：旧抽屉 DOM 只在打开时渲染一次，
                     //   切换章节后其 bk-toc-current 高亮会停留在上一章，
@@ -153,7 +128,6 @@
                 }
 
                 // 降级：通过 loadBook API 获取章节列表
-                var bookId = _getCurrentBookId();
                 if (!bookId) return Promise.resolve([]);
 
                 if (typeof loadBook !== 'function') return Promise.resolve([]);
@@ -171,7 +145,10 @@
                             unique.push(ch);
                         }
                     }
-                    var progress = (typeof getReadingProgress === 'function') ? getReadingProgress(bookId) : 0;
+                    var pathParts = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+                    var progress = pathParts[0] === bookId && pathParts[1]
+                        ? parseInt(pathParts[1], 10)
+                        : (typeof getReadingProgress === 'function' ? getReadingProgress(bookId) : 0);
                     // 章节字数（renderer-utils 全局函数，晚于本文件加载但运行时可用）
                     var wcFn = (typeof _chapterWordCount === 'function') ? _chapterWordCount : null;
                     var items = [];
@@ -220,18 +197,7 @@
                     return Promise.resolve(_outlineCache[key]);
                 }
 
-                // 优先从 carousel DOM 提取（仅当请求的是当前正在阅读的章节）
-                var pathParts = (win.__bkCurrentPath || '').split('/').filter(Boolean);
-                var currChapterNum = pathParts[1] ? parseInt(pathParts[1], 10) : -1;
-                if (currChapterNum === chapterNum) {
-                    var fromCarousel = _extractOutlinesFromCarousel();
-                    if (fromCarousel) {
-                        _outlineCache[key] = fromCarousel;
-                        return Promise.resolve(fromCarousel);
-                    }
-                }
-
-                // 降级：通过 loadBook 获取章节数据后提取
+                // 从章节数据提取，避免切章时读到旧 DOM 或懒渲染的部分正文。
                 if (typeof loadBook !== 'function') return Promise.resolve([]);
                 return loadBook(bookId).then(function (book) {
                     if (!book || !book.chapters) return [];

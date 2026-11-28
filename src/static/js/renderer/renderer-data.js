@@ -40,7 +40,7 @@
   // 以免被 bk-scroll-locked 的 touch-action:none 阻断）。此处返回真正的滚动容器。
   function _getScrollContainer() {
     if (document.body.classList.contains('bk-reading-page')) {
-      var page = (_carouselPages && _carouselPages.curr) || document.getElementById('carouselPageCurr');
+      var page = document.getElementById('carouselPageCurr');
       if (page) return page;
     }
     return win;

@@ -48,11 +48,9 @@
                 },
                 setItem: function (key, val) {
                     return Promise.resolve().then(function () {
-                        try {
-                            var all = JSON.parse(localStorage.getItem('bk_highlights') || '{}');
-                            all[key] = val;
-                            localStorage.setItem('bk_highlights', JSON.stringify(all));
-                        } catch (e) {}
+                        var all = JSON.parse(localStorage.getItem('bk_highlights') || '{}');
+                        all[key] = val;
+                        localStorage.setItem('bk_highlights', JSON.stringify(all));
                     });
                 },
                 clear: function () {
@@ -70,9 +68,10 @@
             }).catch(function () { return []; });
         }
 
-        function setPage(pathname, arr) {
+        function setPage(pathname, arr, rejectOnFailure) {
             return _store.setItem(pathname, arr).catch(function (e) {
                 console.error('[划线] 保存失败:', e);
+                if (rejectOnFailure) throw e;
             });
         }
 
@@ -142,4 +141,5 @@ var BKHighlight = {
         _selectedUnderline:  false,
         _pointerDown:        false,
         _restoreGen:         0,
+        _pendingSaves:       {},
 };

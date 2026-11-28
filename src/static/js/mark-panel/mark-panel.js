@@ -1172,10 +1172,11 @@
             }
             // EPUB：清除所有 DOM 标记再重渲
             if (win.BKHighlight) {
-                if (typeof win.BKHighlight.clearAllMarks === 'function') {
+                if (typeof win.BKHighlight.rendoHighlights === 'function') {
+                    win.BKHighlight.rendoHighlights();
+                } else if (typeof win.BKHighlight.clearAllMarks === 'function' &&
+                           typeof win.BKHighlight.restoreHighlights === 'function') {
                     win.BKHighlight.clearAllMarks();
-                }
-                if (typeof win.BKHighlight.restoreHighlights === 'function') {
                     win.BKHighlight.restoreHighlights();
                 }
             }
@@ -1184,9 +1185,9 @@
 
         // 监听外部标记变更事件（如书签添加/删除、高亮变更等）
         // 事件可由任何模块派发：document.dispatchEvent(new CustomEvent('marks-changed'))
-        document.addEventListener('marks-changed', function () {
+        document.addEventListener('marks-changed', function (e) {
             MarkPanel.refresh();
-            MarkPanel._refreshContentHighlights();
+            if (!e.detail || !e.detail.contentHighlightsCurrent) MarkPanel._refreshContentHighlights();
         });
 
         // 监听页面变化（PDF 翻页 / EPUB 切章），刷新书签 footer 按钮状态
