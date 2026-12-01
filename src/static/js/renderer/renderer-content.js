@@ -528,13 +528,26 @@
   function initPdfPageLazyRender(containerEl) {
     // ★ 超长文本章节：容器内是懒渲染根时，不进入 PDF 链路（懒渲染由
     //   renderer-api / renderer-carousel 在拿到 chapter 后接管初始化）。
-    //   此处仅确保销毁可能残留的文本懒渲染实例，避免双链路冲突。
+    //   此处仅清理"残留"的文本懒渲染实例（容器已脱离文档树的旧实例），
+    //   避免双链路冲突。
+    //   ⚠ 不能 destroyLazyRender(null) 全量清空：renderer-api（renderReadingView）
+    //   与 renderer-carousel（滑动切章 finish）调用本函数时，当前章节的懒渲染
+    //   实例往往已由 initLazyRender / _maybeInitCarouselLazy 创建（详见各调用
+    //   点顺序），全量清空会把刚接管的实例销毁，导致超长章节滚动时目标块
+    //   永不渲染（视口外全部是空占位）。
     var lazyRoot = containerEl && containerEl.querySelector
       ? containerEl.querySelector('.bk-lazy-root[data-bk-lazy-root="1"]')
       : null;
     if (lazyRoot) {
-      if (win.BKLazyRenderer && win.BKLazyRenderer.destroyLazyRender) {
-        win.BKLazyRenderer.destroyLazyRender(null);
+      if (win.BKLazyRenderer && win.BKLazyRenderer.destroyLazyRender &&
+          win.BKLazyRenderer._getInstances) {
+        var _staleInsts = win.BKLazyRenderer._getInstances().slice();
+        for (var _si = 0; _si < _staleInsts.length; _si++) {
+          var _st = _staleInsts[_si];
+          if (!_st.container || !document.body.contains(_st.container)) {
+            win.BKLazyRenderer.destroyLazyRender(_st);
+          }
+        }
       }
       return;
     }

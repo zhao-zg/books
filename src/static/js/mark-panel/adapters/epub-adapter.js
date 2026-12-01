@@ -78,6 +78,132 @@
         return true;
     }
 
+    // ── 标记跳转定位辅助 ──────────────────────────────────────────
+    // 跨章导航后章节渲染（loadBook）与划线恢复（IndexedDB）均为异步，
+    // 需轮询等待目标 .bk-highlight 元素出现后再滚动定位。
+    var _JUMP_POLL_MAX = 35;        // 最多轮询 35 次
+    var _JUMP_POLL_INTERVAL = 100;  // 每次 100ms（总窗口约 3.5s）
+    var _JUMP_LAZY_AT = 12;         // ~1.2s 仍未见元素 → 开始懒渲染块级定位
+    var _JUMP_LAZY_RETRY = 4;       // 此后每 4 次（~0.4s）重新校准一次
+    var _jumpTimer = null;
+
+    /** 滚动到目标元素并短暂闪烁提示 */
+    function _revealMark(el, smooth) {
+        // 面板关闭与路由跳转时序交错时 bk-scroll-locked 可能残留，
+        // 其 overflow:hidden 会阻断 scrollIntoView 滚动阅读容器
+        // （与 toc.navigateOutline 同策略的防御性清理）
+        if (document.body.classList.contains('bk-scroll-locked')) {
+            document.body.classList.remove('bk-scroll-locked');
+            document.documentElement.classList.remove('bk-scroll-locked');
+        }
+        try {
+            el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+        } catch (e) {
+            el.scrollIntoView();
+        }
+        el.classList.remove('bk-mp-jump-flash');
+        void el.offsetWidth;  // 若上次动画未结束，强制重启动画
+        el.classList.add('bk-mp-jump-flash');
+        setTimeout(function () { el.classList.remove('bk-mp-jump-flash'); }, 1900);
+    }
+
+    /**
+     * 轮询定位标记：等待章节渲染 + 划线恢复完成后滚动到标记位置。
+     * 同章点击时元素通常已存在，首个定时周期内即完成定位。
+     * @param {string} hlId   高亮 id
+     * @param {string} hlText 标记文本（懒渲染兜底定位用）
+     * @param {number} tries  已轮询次数
+     * @param {boolean} smooth 定位到时是否平滑滚动（同章小距离用）
+     */
+    function _scrollToMark(hlId, hlText, tries, smooth) {
+        if (_jumpTimer) { clearTimeout(_jumpTimer); _jumpTimer = null; }
+        tries = tries || 0;
+        var el = hlId ? document.querySelector('mark.bk-highlight[data-highlight-id="' + hlId + '"]') : null;
+        if (el) {
+            _revealMark(el, smooth);
+            return;
+        }
+        if (tries >= _JUMP_POLL_MAX) return;
+        // 懒渲染章节：目标块不在首屏时其 .bk-highlight 元素不存在
+        // （划线仅在章节初次渲染时应用到当时的 DOM）。先按标记文本做
+        // 块级定位，块渲染后再精确到段落；途经块的真实高度会大于估算，
+        // 目标块可能被推远，因此每 _JUMP_LAZY_RETRY 次重新校准一次。
+        // 若段落随后出现（普通章节渲染较慢的场景），轮询自然切换为
+        // 元素/段落级精确定位。
+        if (tries >= _JUMP_LAZY_AT && (tries - _JUMP_LAZY_AT) % _JUMP_LAZY_RETRY === 0) {
+            _jumpLazyMark(hlText);
+        }
+        _jumpTimer = setTimeout(function () {
+            _scrollToMark(hlId, hlText, tries + 1, smooth);
+        }, _JUMP_POLL_INTERVAL);
+    }
+
+    /** 在当前章已渲染内容里按标记文本找段落元素并定位闪烁 */
+    function _revealMarkParagraph(hlText) {
+        var container = document.querySelector('#carouselPageCurr .content') ||
+                        document.getElementById('chapterContent');
+        if (!container) return false;
+        var probe = String(hlText || '').replace(/\s+/g, '');
+        if (!probe) return false;
+        probe = probe.slice(0, 16);
+        var paras = container.querySelectorAll('p, .bk-paragraph, .bk-quote, .bk-heading, li');
+        for (var i = 0; i < paras.length; i++) {
+            var t = (paras[i].textContent || '').replace(/\s+/g, '');
+            if (t && t.indexOf(probe) !== -1) {
+                _revealMark(paras[i], false);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 懒渲染章节兜底定位：优先在已渲染内容里找标记段落精确定位；
+     * 找不到（目标块未渲染）时按标记文本在 chapter.content 中定位
+     * 所在条目，用其所在块的（估算）位置滚动。滚动事件会触发懒渲染
+     * 调度，目标块随视口进入而渲染，下一轮轮询即可精确定位。
+     * @returns {boolean} 是否完成定位（true 后无需再滚动）
+     */
+    function _jumpLazyMark(hlText) {
+        // ① 段落已渲染（含途经校准场景）：直接精确定位
+        if (_revealMarkParagraph(hlText)) return true;
+
+        var LR = win.BKLazyRenderer;
+        var state = LR && LR._getActive && LR._getActive();
+        // ② 非懒章 / 无实例：无兜底手段
+        if (!state || !state.chapter || !Array.isArray(state.chapter.content) ||
+            !state.blocks || !state.blocks.length) return false;
+        var needle = String(hlText || '').replace(/\s+/g, '');
+        if (!needle) return false;
+        var probe = needle.slice(0, 16);
+        var itemIdx = -1;
+        for (var i = 0; i < state.chapter.content.length; i++) {
+            var it = state.chapter.content[i] || {};
+            var hay = String(it.text || '');
+            if (!hay && it.html) hay = String(it.html).replace(/<[^>]+>/g, '');
+            if (hay && hay.replace(/\s+/g, '').indexOf(probe) !== -1) {
+                itemIdx = i;
+                break;
+            }
+        }
+        if (itemIdx < 0) return false;
+        // blocks[b].start/end 对应 chapter.content 下标区间（切片按序构建）
+        for (var b = 0; b < state.blocks.length; b++) {
+            if (itemIdx >= state.blocks[b].start && itemIdx < state.blocks[b].end) {
+                var el = state.blockEls[b];
+                if (!el) return false;
+                var scroller = (state.scrollEl && state.scrollEl !== win) ? state.scrollEl : null;
+                var baseTop = scroller ? scroller.getBoundingClientRect().top : 0;
+                var absY = el.getBoundingClientRect().top - baseTop - 200 +
+                    (scroller ? scroller.scrollTop : (win.scrollY || 0));
+                if (scroller) scroller.scrollTop = absY;
+                else win.scrollTo(0, absY);
+                return true;
+            }
+        }
+        return false;
+    }
+
     win.BK.MarkPanelAdapters.EpubAdapter = {
         // ─── 通用 ──────────────────────────────────────────────────────
         getBookTitle: function () {
@@ -579,10 +705,44 @@
 
             navigate: function (item) {
                 if (!item || !item.pageKey) return;
-                // pageKey 格式为 "bookId/chapterNum"，直接作为路由路径
-                if (win.BKRouter && win.BKRouter.navigate) {
-                    win.BKRouter.navigate(item.pageKey);
+                // pageKey 是划线存储键，形如 "/bookId/chapterNum"（带前导斜杠，见
+                // highlight-core.getPageKey）。直接传给路由会拼成 "#//..." 双斜杠
+                // hash，先规范化为 "bookId/chapterNum"。
+                var parts = String(item.pageKey).replace(/^\/+/, '').split('/').filter(Boolean);
+                var bookId = parts[0] || '';
+                var chapterNum = parseInt(parts[1] || '0', 10) || 0;
+
+                // 兜底：pageKey 无法解析出章节号 → 仅按去斜杠后的路径跳转
+                if (!bookId || !chapterNum) {
+                    if (win.BKRouter && win.BKRouter.navigate) {
+                        win.BKRouter.navigate(String(item.pageKey).replace(/^\/+/, ''));
+                    }
+                    return;
                 }
+
+                // 同章点击不重复导航：navigate 到当前章节会整章重渲染并回到
+                // 顶部，反而丢失位置；直接定位到标记元素即可。
+                var cur = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+                var sameChapter = cur.length >= 2 && cur[0] === bookId &&
+                    (parseInt(cur[1], 10) || 0) === chapterNum;
+
+                if (sameChapter) {
+                    // 延迟一拍等面板关闭流程走完，再做滚动定位
+                    if (_jumpTimer) clearTimeout(_jumpTimer);
+                    _jumpTimer = setTimeout(function () {
+                        _scrollToMark(item.id, item.text, 0, true);
+                    }, 80);
+                    return;
+                }
+
+                if (win.BKRouter && win.BKRouter.navigate) {
+                    win.BKRouter.navigate(bookId + '/' + chapterNum);
+                }
+                // 跨章：导航后轮询等渲染完成，再滚动定位到标记位置
+                if (_jumpTimer) clearTimeout(_jumpTimer);
+                _jumpTimer = setTimeout(function () {
+                    _scrollToMark(item.id, item.text, 0, false);
+                }, 80);
             },
 
             getColors: function () {

@@ -1247,7 +1247,7 @@
         // 监听页面变化（PDF 翻页 / EPUB 切章），刷新书签 footer 按钮状态
         document.addEventListener('reader-page-change', function (e) {
             // 书籍切换时重置目录/标记脏标记（本次面板感知的书籍与上次不同）
-            MarkPanel._syncBookContext();
+            var _bookChanged = MarkPanel._syncBookContext();
             // 翻页后当前页的书签状态可能变化，标记 bookmark 为脏
             MarkPanel._dirtyTabs.bookmark = true;
             // ★ EPUB 切章：目录高亮需跟随当前章节（同书不同章）
@@ -1272,6 +1272,18 @@
             }
             if (MarkPanel._isOpen && MarkPanel._activeTab === 'bookmark') {
                 MarkPanel._updateBookmarkFooter();
+            }
+            // ★ 切书后面板若开着且停在书签/标记 Tab，重新加载列表：
+            //   两个 Tab 均按当前书过滤数据，切书后旧书数据会残留
+            //   （同步 _syncBookContext 已置脏，这里延迟到渲染完成后再加载）
+            if (_bookChanged && MarkPanel._isOpen &&
+                (MarkPanel._activeTab === 'mark' || MarkPanel._activeTab === 'bookmark')) {
+                var _openTab = MarkPanel._activeTab;
+                setTimeout(function () {
+                    if (MarkPanel._isOpen && MarkPanel._activeTab === _openTab) {
+                        MarkPanel._loadTabData(_openTab);
+                    }
+                }, 150);
             }
         });
 
