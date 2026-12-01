@@ -13,14 +13,14 @@
 
 /* ── 底部控制栏响应式（移植自 cx） ────────────────────────────────── */
 @media (max-width: 768px) {
-  .bottom-control-bar { gap: 6px; padding: 4px 8px max(4px, env(safe-area-inset-bottom, 0px)); }
+  .bottom-control-bar { gap: 6px; padding: 4px 8px 4px; }
   .control-btn { min-width: 38px; min-height: 38px; padding: 5px; font-size: var(--text-base); }
   .play-pause-btn { font-size: var(--text-lg); }
   .speech-time { font-size: var(--text-xs); }
   .control-select { min-width: 48px; min-height: 34px; padding: 4px 6px; font-size: 0.6875rem; }
 }
 @media (max-width: 480px) {
-  .bottom-control-bar { gap: 5px; padding: 4px 6px max(4px, env(safe-area-inset-bottom, 0px)); }
+  .bottom-control-bar { gap: 5px; padding: 4px 6px 4px; }
   .control-btn { min-width: 36px; min-height: 36px; padding: 4px; font-size: var(--text-sm); }
   .play-pause-btn { font-size: var(--text-md); }
   .control-select { min-width: 44px; min-height: 32px; padding: 3px 5px; font-size: 0.6875rem; }
