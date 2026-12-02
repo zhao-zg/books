@@ -1,0 +1,191 @@
+    // ── 远程配置拉取（检查更新时维护 sponsor_enabled 等运行时开关）────────
+    // 从 CF 服务器拉取 config.json，缓存 sponsor_enabled 到 localStorage，
+    // 覆盖 window.BK_SERVERS.sponsor_enabled，动态控制顾念微工按钮可见性。
+    AppUpdate.fetchRemoteConfig = function() {
+        var servers = (window.BK_SERVERS && window.BK_SERVERS.cloudflare) || [];
+        if (!servers.length) return Promise.resolve();
+        var ts = Date.now();
+        // 依次尝试多个 CF 服务器，任一成功即止
+        var tryFetch = function(idx) {
+            if (idx >= servers.length) return Promise.resolve(null);
+            var url = servers[idx].replace(/\/+$/, '') + '/config.json?t=' + ts;
+            return fetch(url, { cache: 'no-cache' })
+                .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then(function(data) {
+                    if (data && typeof data.sponsor_enabled === 'boolean') {
+                        // 写入 localStorage，供 theme-toggle.js 赞助探测读取
+                        try { localStorage.setItem('bk_remote_sponsor_enabled', data.sponsor_enabled ? '1' : '0'); } catch(e) {}
+                        // 覆盖 window.BK_SERVERS
+                        if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = data.sponsor_enabled;
+                        // 动态应用：隐藏/显示赞助按钮
+                        AppUpdate.applySponsorOverride(data.sponsor_enabled);
+                    }
+                    return data;
+                })
+                .catch(function() { return tryFetch(idx + 1); });
+        };
+        // 检查间隔节流：同一会话内不重复请求（5 分钟）
+        var lastFetch = 0;
+        try { lastFetch = parseInt(localStorage.getItem('bk_remote_config_ts') || '0', 10); } catch(e) {}
+        if (Date.now() - lastFetch < 5 * 60 * 1000) return Promise.resolve(null);
+        return tryFetch(0).then(function(data) {
+            if (data) { try { localStorage.setItem('bk_remote_config_ts', String(Date.now())); } catch(e) {} }
+        }).catch(function() {});
+    };
+
+    // 应用 sponsor_enabled 覆盖：false 时隐藏赞助按钮，true 时恢复
+    AppUpdate.applySponsorOverride = function(enabled) {
+        var btn = document.getElementById('bkSponsorBtn');
+        if (!btn) return;
+        if (!enabled) {
+            // 隐藏按钮并清理探测状态
+            btn.style.display = 'none';
+            window._bkSponsorReady = false;
+            window._bkSponsorProbed = true;
+        } else {
+            // 赞助已启用：如果探测已完成且就绪，显示按钮
+            if (window._bkSponsorReady === true) {
+                btn.style.display = '';
+            }
+            // 否则等待探测完成后由 theme-toggle.js 显示
+        }
+    };
+
+    // 启动时立即应用本地缓存的 sponsor_enabled（避免远程配置未返回时按钮闪烁）
+    AppUpdate.applyCachedSponsor = function() {
+        try {
+            var cached = localStorage.getItem('bk_remote_sponsor_enabled');
+            if (cached === '0') {
+                if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = false;
+                AppUpdate.applySponsorOverride(false);
+            } else if (cached === '1') {
+                if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = true;
+                AppUpdate.applySponsorOverride(true);
+            }
+        } catch(e) {}
+    };
+
+    // ── 静默后台检查更新 ────────────────────────────────────────────
+    AppUpdate.silentCheckUpdate = async function() {
+        if (window.__BK_LOCAL_DEV__) return;
+        if (this._configReady) { await this._configReady; this._configReady = null; }
+        try { if (sessionStorage.getItem('bk_update_toast_shown')) return; } catch(e) {}
+
+        var isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+        var isStandalone = (window.navigator.standalone === true) ||
+                           (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+
+        // ★ 拉取远程配置，维护 sponsor_enabled（无论是否检查更新都拉取）
+        AppUpdate.fetchRemoteConfig();
+
+        if (isCapacitor) {
+            // ★ 使用全局 version 竞速：一次竞速，结果缓存 5 分钟复用
+            var Race = window.BK && window.BK.RaceFastest;
+            if (!Race) return;
+            getCurrentApkVersion().then(function(currentVersion) {
+                Race.version().then(function(result) {
+                    if (!result) return;
+                    var latest = result.data.apk_version || result.data.version || '';
+                    if (!latest) return;
+                    var cmp = AppUpdate.compareVersion(latest.replace('v', ''), currentVersion.replace('v', ''));
+                    if (cmp > 0) showUpdateToast(latest, 'capacitor');
+                }).catch(function() {
+                    // ★ 竞速失败：清理缓存，下次重新竞速
+                    if (window.BK && window.BK.RaceFastest) {
+                        window.BK.RaceFastest.invalidateVersion();
+                    }
+                });
+            }).catch(function() {});
+        } else if (isStandalone) {
+            var root = window.BK_ROOT || './';
+            var currentPwa = '';
+            try { currentPwa = localStorage.getItem('bk_pwa_version') || ''; } catch(e) {}
+            fetch(root + 'version.json?t=' + Date.now(), { cache: 'no-cache' })
+                .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then(function(v) {
+                    var latest = v.version || v.apk_version || '';
+                    if (!latest) return;
+                    var cmp = currentPwa
+                        ? AppUpdate.compareVersion(latest, currentPwa)
+                        : (latest ? 1 : 0);
+                    if (cmp > 0) showUpdateToast(latest, 'pwa');
+                }).catch(function() {
+                    // ★ 请求失败：清理竞速缓存，下次重新竞速
+                    if (window.BK && window.BK.RaceFastest) {
+                        window.BK.RaceFastest.invalidateVersion();
+                    }
+                });
+        }
+    };
+
+    function showUpdateToast(version, type) {
+        try { if (sessionStorage.getItem('bk_update_toast_shown')) return; } catch(e) {}
+        try { sessionStorage.setItem('bk_update_toast_shown', '1'); } catch(e) {}
+
+        if (document.getElementById('bkUpdateToast')) return;
+
+        var toast = document.createElement('div');
+        toast.id = 'bkUpdateToast';
+        toast.className = 'bk-update-toast';
+        toast.innerHTML =
+            '<span class="bk-update-toast-text">🆕 发现新版本 v' + version + '</span>' +
+            '<button class="bk-update-toast-action" id="bkUpdateToastAction">查看详情</button>' +
+            '<button class="bk-update-toast-close" id="bkUpdateToastClose" aria-label="关闭">×</button>';
+        document.body.appendChild(toast);
+
+        function dismiss() {
+            toast.style.transition = 'opacity .3s, transform .3s';
+            toast.style.opacity = '0';
+            toast.style.transform = 'translateY(-100%)';
+            setTimeout(function() { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 350);
+        }
+
+        document.getElementById('bkUpdateToastClose').addEventListener('click', dismiss);
+        document.getElementById('bkUpdateToastAction').addEventListener('click', function() {
+            dismiss();
+            if (type === 'capacitor') {
+                if (window.AppUpdate && window.AppUpdate.showCloudflareUpdateDialog) {
+                    window.AppUpdate.showCloudflareUpdateDialog();
+                }
+            } else {
+                var root = window.BK_ROOT || './';
+                if (window.AppUpdate && window.AppUpdate.showPwaUpdateDialog) {
+                    window.AppUpdate.showPwaUpdateDialog({ root: root });
+                }
+            }
+        });
+
+        setTimeout(dismiss, 5000);
+    }
+
+    // 初始化
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function() { AppUpdate.init(); });
+    } else {
+        AppUpdate.init();
+    }
+
+    (function() {
+        // ★ 启动时立即应用本地缓存的 sponsor_enabled（避免远程配置未返回时按钮闪烁）
+        AppUpdate.applyCachedSponsor();
+
+        var isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+        if (isCapacitor) return;
+        var isStandalone = (window.navigator.standalone === true) ||
+                           (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        if (!isStandalone) return;
+        try {
+            if (localStorage.getItem('bk_auto_check_update') === '1') {
+                setTimeout(function() { AppUpdate.silentCheckUpdate(); }, 2000);
+            }
+        } catch(e) {}
+        if (window.__bkPwaUpdateReady) {
+            window.__bkPwaUpdateReady = false;
+            try { sessionStorage.removeItem('bk_update_toast_shown'); } catch(e) {}
+            setTimeout(function() {
+                AppUpdate.silentCheckUpdate();
+            }, 300);
+        }
+    })();
+
+    window.AppUpdate = AppUpdate;
