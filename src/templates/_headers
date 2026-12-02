@@ -30,3 +30,8 @@
 /changelog.json
   Cache-Control: no-cache, no-store, must-revalidate
   Access-Control-Allow-Origin: *
+
+# config.json: 不缓存 + CORS（APK 内检查更新需要跨域访问，动态覆盖 sponsor_enabled 等）
+/config.json
+  Cache-Control: no-cache, no-store, must-revalidate
+  Access-Control-Allow-Origin: *

@@ -154,6 +154,12 @@
         // ── 延迟探测赞助图片（不阻塞启动，不影响按钮可见性）────────
         setTimeout(function probeSponsor() {
             var sponsorEnabled = !(window.BK_SERVERS && window.BK_SERVERS.sponsor_enabled === false);
+            // ★ 优先检查本地缓存的远程覆盖值（au-init.js 可能尚未加载）
+            try {
+                var _cachedSponsor = localStorage.getItem('bk_remote_sponsor_enabled');
+                if (_cachedSponsor === '0') sponsorEnabled = false;
+                else if (_cachedSponsor === '1') sponsorEnabled = true;
+            } catch(e) {}
             if (!sponsorEnabled) return;
             // ★ 赞助探测为轻量只读可达性检查，独立于「自动检查更新」开关；
             //   不依赖 bk_auto_check_update，避免按钮被无关开关误隐藏。

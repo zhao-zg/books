@@ -178,8 +178,8 @@ function normalizeUrl(urlStr) {
 // 3. 请求拦截
 // --------------------------------------------------------------------------
 
-// 始终走网络、不缓存的文件（版本检测用）
-const NETWORK_ONLY = ['version.json'];
+// 始终走网络、不缓存的文件（版本检测 + 运行时配置覆盖用）
+const NETWORK_ONLY = ['version.json', 'config.json'];
 
 function isNetworkOnly(url) {
   try {

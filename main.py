@@ -612,6 +612,14 @@ def main():
     else:
         print("⚠ changelog.json 未找到，跳过复制")
 
+    # 复制 config.json 到 output/（运行时远程配置覆盖源，可动态开关 sponsor_enabled 等）
+    config_json_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+    if os.path.exists(config_json_src):
+        shutil.copy2(config_json_src, os.path.join(output_dir, 'config.json'))
+        print("✓ config.json 已复制到 output/")
+    else:
+        print("⚠ config.json 未找到，跳过复制")
+
     # 准备 zl-data（将 output/zl-merged/ 重命名为 output/zl-data/）
     prepare_zl_data(output_dir)
 

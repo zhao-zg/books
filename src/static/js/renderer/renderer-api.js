@@ -253,6 +253,10 @@
             } else if (action === 'check-update') {
               // ★ 手动检查更新——临时允许网络请求
               var _doCheck = function() {
+                // ★ 拉取远程配置，维护 sponsor_enabled
+                if (win.AppUpdate && win.AppUpdate.fetchRemoteConfig) {
+                  win.AppUpdate.fetchRemoteConfig();
+                }
                 if (isCapacitor) {
                   if (win.AppUpdate && win.AppUpdate.showCloudflareUpdateDialog) win.AppUpdate.showCloudflareUpdateDialog();
                 } else if (win.AppUpdate && win.AppUpdate.showPwaUpdateDialog) {
