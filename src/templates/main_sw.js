@@ -50,6 +50,8 @@ const PRECACHE_URLS = [
   './js/renderer/renderer-city.js',
   './js/renderer/renderer-api.js',
   './js/shelf.js',
+  './js/bible-books-meta.js',
+  './js/ref-parser.js',
   './js/ref-detector.js',
   './js/router.js',
   './js/remote-config.js',

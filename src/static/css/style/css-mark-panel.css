@@ -388,9 +388,9 @@
 .bk-mp-toc-item {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 52px;
-    padding: 4px 16px 4px 14px;
+    gap: 6px;
+    min-height: 48px;
+    padding: 4px 14px 4px 10px;
     text-decoration: none;
     color: var(--text, #1A1918);
     font-size: var(--text-base);
@@ -420,7 +420,7 @@
     font-family: var(--num-font-family);
     font-variant-numeric: tabular-nums;
     color: var(--text-muted, #9A958C);
-    min-width: 24px;
+    min-width: 20px;
     text-align: right;
     flex-shrink: 0;
 }
@@ -430,7 +430,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 1.05em;
+    font-size: 1em;
     line-height: 1.4;
 }
 /* 全书汇总行（目录列表顶部：N 章 · X万字） */
@@ -484,8 +484,8 @@
 }
 .bk-mp-toc-tree-row:active { background: var(--nav-hover, #ECEAE5); }
 .bk-mp-toc-tree-toggle {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -493,7 +493,7 @@
     background: none;
     color: var(--text-muted, #888);
     cursor: pointer;
-    font-size: 0.75em;
+    font-size: 1em;
     flex-shrink: 0;
     -webkit-tap-highlight-color: transparent;
 }
@@ -644,8 +644,8 @@ textarea.bk-mp-edit-input {
 }
 
 .bk-mp-toc-toggle {
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -653,7 +653,7 @@ textarea.bk-mp-edit-input {
     background: none;
     color: var(--text-muted, #9A958C);
     cursor: pointer;
-    font-size: 0.75em;
+    font-size: 1em;
     flex-shrink: 0;
     -webkit-tap-highlight-color: transparent;
     transition: transform 0.25s ease, color 0.15s;

@@ -188,8 +188,8 @@
 .bk-toc-chapter-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 11px 16px;
+  gap: 8px;
+  padding: 10px 14px;
   text-decoration: none;
   color: var(--text, #1A1918);
   font-size: var(--text-base);
@@ -220,7 +220,7 @@
   font-family: var(--num-font-family);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted, #888);
-  min-width: 28px;
+  min-width: 24px;
   text-align: right;
   flex-shrink: 0;
 }
@@ -230,7 +230,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 1.1em;
+  font-size: 1em;
   line-height: 1.4;
 }
 /* 章节字数（右侧徽标，当前章高亮下保持弱化不抢视觉） */
