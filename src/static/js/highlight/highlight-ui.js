@@ -214,10 +214,6 @@ Object.assign(BKHighlight, {
             modal.addEventListener('click', function (e) {
                 if (e.target === modal) closeModal();
             });
-
-            if (window.BK && window.BK.lockOverlayScroll) {
-                self._noteLockCleanup = window.BK.lockOverlayScroll(modal, closeModal);
-            }
         },
 
         _bindColorPanel: function (panel, target) {
@@ -326,6 +322,7 @@ Object.assign(BKHighlight, {
         },
 
         showNoteEditor: function (id) {
+            var self  = this;
             var modal = document.getElementById('hl-note-modal');
             if (!modal) return;
             if (modal.style.display === 'flex') return; // 幂等守卫：已显示
@@ -333,9 +330,16 @@ Object.assign(BKHighlight, {
             modal.dataset.highlightId = id;
             document.getElementById('hl-note-textarea').value = h ? (h.note || '') : '';
             modal.style.display = 'flex';
+            // 滚动锁只在弹窗真正显示时启用。此前在 _createNoteModal 创建阶段
+            // 就加锁，桌面端用户从不打开批注框时 body 会一直被锁死，
+            // 鼠标滚轮完全失效（移动端靠首次 touchstart 自愈才没暴露）。
+            if (window.BK && window.BK.lockOverlayScroll) {
+                self._noteLockCleanup = window.BK.lockOverlayScroll(modal, function () {
+                    if (self._closeNoteModal) self._closeNoteModal();
+                });
+            }
             // 接入回退栈：系统返回键关闭批注弹窗
             if (window.BK && window.BK.backStack) {
-                var self = this;
                 self._noteModalInBackStack = true;
                 window.BK.backStack.push(function () {
                     self._noteModalInBackStack = false; // 条目已被 popstate 消耗，防止 closeModal 二次 discard

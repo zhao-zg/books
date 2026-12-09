@@ -296,6 +296,15 @@ jobs:
           path: output/
           retention-days: 1
 
+      # Wrangler 只从项目根目录的 functions/ 发现 Pages Functions，
+      # output/functions/ 只是静态副本，部署时必须把根目录这份带上。
+      - name: 上传 Pages Functions（服务端伪装拦截）
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-functions
+          path: functions/
+          retention-days: 1
+
   # ── 阶段2：部署到 Cloudflare Pages（动态 matrix 并行） ──
   deploy-cloudflare:
     needs: [build, prepare]
@@ -311,6 +320,20 @@ jobs:
         with:
           name: build-output
           path: output/
+
+      # 关键：functions/ 必须位于 Wrangler 运行目录（项目根目录），
+      # 否则 [[path]].js 不会注册，线上根地址仍返回完整应用页。
+      - name: 下载 Pages Functions 到项目根目录
+        uses: actions/download-artifact@v4
+        with:
+          name: pages-functions
+          path: functions/
+
+      - name: 校验并清理静态目录内的 functions 副本
+        run: |
+          test -f 'functions/[[path]].js' || { echo "❌ 缺少 functions/[[path]].js"; exit 1; }
+          echo "✓ functions/[[path]].js 已就位（Pages Functions 注册路径）"
+          rm -rf output/functions
 
       - name: 检查并创建 Cloudflare Pages 项目
         env:
