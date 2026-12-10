@@ -1,12 +1,23 @@
 // ── Pages Function: 服务端伪装拦截 ──
 // 未验证访客：返回自包含伪装页（零外部资源引用），不触发任何 JS/CSS 请求
-// 验证方式：URL 含 ?zzg 参数、或 Cookie bk_access=ok
+// 验证方式：URL 含 ?zzg 参数、或 Cookie bk_access=ok、或 APK（Capacitor WebView）请求
 // 放行例外（APK 内检查更新需要跨域）：version.json、changelog.json、config.json、*.apk、
 // images/zanzhu-*（赞助二维码，App 内跨域拉取不带 Cookie）
 
 const COOKIE_NAME = 'bk_access';
 const COOKIE_VALUE = 'ok';
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 年（秒）
+
+// 判断是否为 APK（Capacitor WebView）请求
+// Capacitor Android WebView 的 origin 固定为 https://localhost，iOS 为 capacitor://localhost；
+// Origin 属于浏览器禁止 Web JS 设置的 header，无法伪造，可靠区分 APK 与普通浏览器。
+// APK 在线下载书籍依赖 CDN 数据请求，必须放行。
+function isNativeAppRequest(request) {
+  const origin = request.headers.get('Origin') || '';
+  return origin === 'https://localhost'
+    || origin === 'http://localhost'
+    || origin.indexOf('capacitor://') === 0;
+}
 
 // 判断是否已验证
 function isVerified(request, url) {
@@ -96,6 +107,11 @@ export async function onRequest(context) {
       });
     }
     return response;
+  }
+
+  // APK（Capacitor WebView）请求：在线下载书籍依赖 CDN，直接放行
+  if (isNativeAppRequest(request)) {
+    return next();
   }
 
   // 未验证访客：放行例外资源（APK 更新检查需要跨域）
