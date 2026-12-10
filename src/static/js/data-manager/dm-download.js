@@ -11,7 +11,9 @@
    */
   function fetchJsonStreamed(url, onByteProgress, shouldAbort) {
     if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
-    return fetch(url, { cache: 'no-cache' })
+    var fetchOpts = { cache: 'no-cache' };
+    if (_APP_CLIENT_HEADER) fetchOpts.headers = { 'X-BK-Client': _APP_CLIENT_HEADER };
+    return fetch(url, fetchOpts)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         var ct = r.headers.get('content-type') || '';

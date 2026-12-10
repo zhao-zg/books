@@ -20,6 +20,23 @@
   var PACK_THRESHOLD = 3;
   var EXTRACT_CONCURRENCY = 5; // 解压入库并发数
 
+  // ── App 环境检测（APK / PWA）─────────────────────────────────────────
+  // 与 dm-shared.js 一致：App 环境下 CDN 请求携带 X-BK-Client header，
+  // 服务端据此豁免伪装拦截（普通浏览器页面不设置该 header，行为不变）。
+  var _pkIsNativeApp = false;
+  var _pkIsPwa = false;
+  try {
+    _pkIsNativeApp = !!(win.Capacitor && win.Capacitor.isNativePlatform && win.Capacitor.isNativePlatform());
+    _pkIsPwa = (win.matchMedia && win.matchMedia('(display-mode: standalone)').matches)
+      || win.navigator.standalone === true;
+  } catch (e) {}
+  var _pkAppClientHeader = (_pkIsNativeApp || _pkIsPwa) ? (_pkIsNativeApp ? 'apk' : 'pwa') : null;
+  function _pkFetchOpts() {
+    var opts = { cache: 'no-cache' };
+    if (_pkAppClientHeader) opts.headers = { 'X-BK-Client': _pkAppClientHeader };
+    return opts;
+  }
+
   // 缓存 packs/manifest.json（60s TTL）
   var _packsManifestCache = null;
   var _packsManifestTs = 0;
@@ -130,7 +147,7 @@
         }
         return Promise.reject(new Error('所有地址均不可用'));
       }
-      return fetch(urls[idx], { cache: 'no-cache' })
+      return fetch(urls[idx], _pkFetchOpts())
         .then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           // Cloudflare Pages 对不存在的路径返回 200 + index.html，需检测 content-type
@@ -209,7 +226,7 @@
 
       var url = urls[urlIdx];
 
-      return fetch(url, { cache: 'no-cache' })
+      return fetch(url, _pkFetchOpts())
         .then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           var total = parseInt(r.headers.get('Content-Length') || '0', 10) || 0;

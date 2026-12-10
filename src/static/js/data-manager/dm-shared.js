@@ -33,6 +33,19 @@
   var DATA_BASE_URLS = [];   // 多个基础 URL，容灾兜底
   var DATA_BASE_URL = '';    // 当前生效的 URL
   var _currentUrlIndex = 0;
+  // ── App 环境检测（APK / PWA）─────────────────────────────────────────
+  // APK（Capacitor）：isNativePlatform
+  // PWA：display-mode: standalone 或 navigator.standalone（iOS）
+  // App 环境下 CDN 请求携带 X-BK-Client header，服务端据此豁免伪装拦截
+  // （普通浏览器页面不设置该 header，行为不变）。
+  var _isNativeApp = false;
+  var _isPwa = false;
+  try {
+    _isNativeApp = !!(win.Capacitor && win.Capacitor.isNativePlatform && win.Capacitor.isNativePlatform());
+    _isPwa = (win.matchMedia && win.matchMedia('(display-mode: standalone)').matches)
+      || win.navigator.standalone === true;
+  } catch (e) {}
+  var _APP_CLIENT_HEADER = (_isNativeApp || _isPwa) ? (_isNativeApp ? 'apk' : 'pwa') : null;
   // ★ 并发适配：CDN 地址切换锁。当多个 fetch 并发失败时，只允许一个 worker 执行切换逻辑，
   //   避免并发 ++_currentUrlIndex 导致越界或多个 worker 切到不同地址。
   //   JS 单线程但 Promise 微任务交错执行，"读-改-写"并非原子。
@@ -384,7 +397,9 @@
       abortErr.code = ERR_CANCELLED;
       throw abortErr;
     }
-    return fetch(url, { cache: 'no-cache' })
+    var fetchOpts = { cache: 'no-cache' };
+    if (_APP_CLIENT_HEADER) fetchOpts.headers = { 'X-BK-Client': _APP_CLIENT_HEADER };
+    return fetch(url, fetchOpts)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         // 检测 CDN 返回 HTML 兜底页面（如 Cloudflare Pages 404 回退到 index.html）而非 JSON

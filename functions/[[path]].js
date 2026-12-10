@@ -1,6 +1,6 @@
 // ── Pages Function: 服务端伪装拦截 ──
 // 未验证访客：返回自包含伪装页（零外部资源引用），不触发任何 JS/CSS 请求
-// 验证方式：URL 含 ?zzg 参数、或 Cookie bk_access=ok、或 APK（Capacitor WebView）请求
+// 验证方式：URL 含 ?zzg 参数、或 Cookie bk_access=ok、或 App（APK/PWA）请求
 // 放行例外（APK 内检查更新需要跨域）：version.json、changelog.json、config.json、*.apk、
 // images/zanzhu-*（赞助二维码，App 内跨域拉取不带 Cookie）
 
@@ -8,15 +8,18 @@ const COOKIE_NAME = 'bk_access';
 const COOKIE_VALUE = 'ok';
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 年（秒）
 
-// 判断是否为 APK（Capacitor WebView）请求
-// Capacitor Android WebView 的 origin 固定为 https://localhost，iOS 为 capacitor://localhost；
-// Origin 属于浏览器禁止 Web JS 设置的 header，无法伪造，可靠区分 APK 与普通浏览器。
-// APK 在线下载书籍依赖 CDN 数据请求，必须放行。
-function isNativeAppRequest(request) {
+// 判断是否为 App（APK / PWA）请求
+// 1. Capacitor WebView：origin 固定为 https://localhost（iOS 为 capacitor://localhost）
+// 2. 自定义 header X-BK-Client：前端 App 环境下所有 CDN 数据请求携带；
+//    普通浏览器页面不会设置该 header，App 在线下载书籍依赖 CDN，必须放行。
+function isAppRequest(request) {
   const origin = request.headers.get('Origin') || '';
-  return origin === 'https://localhost'
+  if (origin === 'https://localhost'
     || origin === 'http://localhost'
-    || origin.indexOf('capacitor://') === 0;
+    || origin.indexOf('capacitor://') === 0) {
+    return true;
+  }
+  return request.headers.get('X-BK-Client') !== null;
 }
 
 // 判断是否已验证
@@ -89,6 +92,21 @@ export async function onRequest(context) {
   const url = new URL(request.url);
   const path = url.pathname;
 
+  // CORS 预检：App（PWA）跨域请求 CDN 时携带自定义 header，浏览器先发 OPTIONS。
+  // 必须返回标准预检响应，否则浏览器拦截实际请求导致下载失败。
+  if (request.method === 'OPTIONS') {
+    const origin = request.headers.get('Origin') || '';
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': origin || '*',
+        'Access-Control-Allow-Headers': 'X-BK-Client',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Vary': 'Origin',
+      },
+    });
+  }
+
   // 已验证访客：全部放行，并刷新 Cookie（延长有效期）
   if (isVerified(request, url)) {
     const response = await next();
@@ -109,8 +127,8 @@ export async function onRequest(context) {
     return response;
   }
 
-  // APK（Capacitor WebView）请求：在线下载书籍依赖 CDN，直接放行
-  if (isNativeAppRequest(request)) {
+  // App（APK / PWA）请求：在线下载书籍依赖 CDN，直接放行
+  if (isAppRequest(request)) {
     return next();
   }
 
