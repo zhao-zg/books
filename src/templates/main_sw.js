@@ -199,24 +199,47 @@ function isDataCDN(url) {
 }
 
 /**
+ * 判断响应是否为伪装页 HTML（服务端拦截函数对未验证请求返回 200 + text/html）
+ * 数据文件（JSON）出现 HTML 一定是污染；页面 HTML 需进一步检查伪装页特征串。
+ */
+async function _isDisguiseHtml(response) {
+  if (!response) return false;
+  const ct = response.headers.get('content-type') || '';
+  if (ct.indexOf('text/html') === -1) return false;
+  // 页面 HTML：读 body 检查伪装页特征（「请下载APK离线使用」/「请发送到桌面缓存使用」）
+  try {
+    const text = await response.clone().text();
+    return text.indexOf('请下载APK离线使用') !== -1
+      || text.indexOf('请发送到桌面缓存使用') !== -1;
+  } catch (e) { return false; }
+}
+
+/**
  * stale-while-revalidate：先返回缓存，同时后台更新缓存
  * 缓存操作使用不含 query string 的 URL，避免 DataManager 的 ?t= 时间戳导致缓存不命中
+ * ★ 伪装页污染防御：缓存命中但内容为伪装页 HTML 时丢弃，走网络取真实内容
  */
 async function staleWhileRevalidate(request, cacheName) {
   const cache = await caches.open(cacheName);
   const cacheUrl = request.url.replace(/\?.*$/, '');
   const cached = await cache.match(cacheUrl);
+  const cachedPolluted = cached ? await _isDisguiseHtml(cached) : false;
 
-  const fetchPromise = fetch(request).then(response => {
-    if (response && response.status === 200) {
+  const fetchPromise = fetch(request).then(async response => {
+    // 伪装页（HTML）绝不写入缓存，防止污染扩散
+    if (response && response.status === 200 && !(await _isDisguiseHtml(response))) {
       // 用不含 query 的 URL 写缓存，确保下次匹配命中
       cache.put(cacheUrl, response.clone()).catch(() => {});
     }
     return response;
-  }).catch(() => cached); // 网络失败时降级到缓存
+  }).catch(() => {
+    // 网络失败：仅当缓存有效（非污染）时降级，否则抛错
+    if (cached && !cachedPolluted) return cached;
+    throw new Error('网络失败且无有效缓存');
+  });
 
-  // 如果有缓存，立即返回并后台更新；否则等待网络
-  if (cached) {
+  // 如果有有效缓存，立即返回并后台更新；否则等待网络
+  if (cached && !cachedPolluted) {
     fetchPromise.catch(() => {}); // 忽略后台更新错误
     return cached;
   }
@@ -273,9 +296,12 @@ self.addEventListener('fetch', event => {
           return await fetch(request, { cache: 'no-store' });
         } catch (e) {
           try {
-            // navigation 请求失败：先尝试根路径 + 原始/规范化 URL 缓存兜底
-            const cached = await caches.match('./') || await caches.match(request) || await caches.match(normalizedUrl);
-            if (cached) return cached;
+          // navigation 请求失败：先尝试根路径 + 原始/规范化 URL 缓存兜底
+          // ★ 伪装页污染的缓存条目不作为兑底
+          const fallback = (await caches.match('./'))
+            || (await caches.match(request))
+            || (await caches.match(normalizedUrl));
+          if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
           } catch (cacheErr) {
             // 缓存查询也失败，继续往下
           }
@@ -295,17 +321,30 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => {
       try {
         // 1. 缓存优先 (尝试原始 URL 和规范化 URL)
-        const cached = await caches.match(request) || await caches.match(normalizedUrl);
-        if (cached) return cached;
+        //    ★ 伪装页污染防御：缓存命中但为伪装页 HTML 时丢弃，走网络取真实内容
+        let cached = await caches.match(request) || await caches.match(normalizedUrl);
+        if (cached) {
+          if (request.mode === 'navigate') {
+            // 页面导航：真页面 HTML 与伪装页 HTML 同为 text/html，需读 body 区分
+            if (!(await _isDisguiseHtml(cached))) return cached;
+            console.warn('[SW] 缓存命中但为伪装页，丢弃走网络:', request.url);
+          } else if ((cached.headers.get('content-type') || '').indexOf('text/html') === -1) {
+            return cached;
+          } else {
+            console.warn('[SW] 数据缓存命中但为 HTML（污染），丢弃走网络:', request.url);
+          }
+        }
 
-        // 2. 缓存未命中 → 从网络取并写缓存
+        // 2. 缓存未命中（或污染）→ 从网络取并写缓存
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), CONFIG.TIMEOUT);
         try {
           const response = await fetch(request, { signal: controller.signal });
           clearTimeout(timeoutId);
 
-          if (response && response.status === 200 && CONFIG.CACHEABLE_TYPES.includes(response.type)) {
+          // 伪装页（HTML）绝不写入缓存；其余 200 响应写缓存
+          if (response && response.status === 200 && CONFIG.CACHEABLE_TYPES.includes(response.type)
+            && !(await _isDisguiseHtml(response))) {
             const responseClone = response.clone();
             try {
               const cache = await caches.open(CACHE_NAME);
@@ -329,10 +368,11 @@ self.addEventListener('fetch', event => {
         }
       } catch (err) {
         // 缓存和网络都失败 → navigation 先尝试根路径缓存兜底（cache key 可能是 './'）
+        // ★ 伪装页污染的缓存条目不作为兑底
         if (request.mode === 'navigate') {
           try {
             const fallback = await caches.match('./');
-            if (fallback) return fallback;
+            if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
           } catch (e) {}
           return new Response(getOfflineHTML(), {
             headers: { 'Content-Type': 'text/html; charset=utf-8' }
