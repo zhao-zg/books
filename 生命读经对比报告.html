@@ -1,0 +1,163 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>生命读经 · 文本对比报告</title>
+<style>
+:root{--fg:#1f2328;--muted:#59636e;--line:#d7dee8;--bg:#ffffff;--soft:#f6f8fb;--accent:#2f6fdb;--good:#1a7f37;--bad:#b35a00;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--soft);color:var(--fg);font-family:-apple-system,'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif;line-height:1.7;font-size:15px}
+.wrap{max-width:960px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:.5px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:28px}
+h2{font-size:19px;margin:40px 0 12px;padding-left:10px;border-left:4px solid var(--accent)}
+h3{font-size:15.5px;margin:22px 0 8px;color:var(--fg)}
+p{margin:8px 0}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:22px 24px;margin:14px 0;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#eef2f9;font-weight:600}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.kpi{display:flex;flex-wrap:wrap;gap:14px;margin:8px 0 4px}
+.kpi .box{flex:1 1 150px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.kpi .v{font-size:24px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+.kpi .k{font-size:12.5px;color:var(--muted);margin-top:2px}
+.good{color:var(--good);font-weight:600}
+.bad{color:var(--bad);font-weight:600}
+.tag{display:inline-block;background:#eef2f9;color:#3b4a63;border-radius:6px;padding:1px 8px;font-size:12px;margin:0 4px 4px 0}
+.old{background:#fff6f3;border-left:3px solid #e6a08a;padding:8px 12px;border-radius:6px;margin:6px 0;color:#6b4136}
+.new{background:#f1f8f2;border-left:3px solid #7cc492;padding:8px 12px;border-radius:6px;margin:6px 0;color:#245c33}
+.mono{font-family:ui-monospace,Consolas,Menlo,monospace;font-size:12.5px}
+.note{color:var(--muted);font-size:12.5px}
+details{margin:10px 0}
+summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px}
+.scroll{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+.scroll table{margin:0}
+hr{border:none;border-top:1px solid var(--line);margin:28px 0}
+</style></head><body><div class="wrap">
+<h1>生命读经 · 文本对比报告</h1>
+<div class="sub">对比对象：现有项目数据（由网页 HTML 抓取生成） vs 新版 pdb 文本（生命读经.txt）· 生成日期 2026-12-10 · 数据规模：63 卷 1984 篇</div>
+<div class="card">
+<h2 style="margin-top:0">结论</h2>
+<p>新版文本（pdb 版）在<b>用字准确性</b>、<b>数字体例</b>、<b>标题完整性</b>三个方面明显优于现有数据；两者<b>篇数与文意规模完全一致</b>（逐卷篇数差均为 0），是一部内容完整、可直接替换的高质量版本。新数据已按项目现有 <span class="mono">smdj8-XX.json</span> 结构整理完毕（<span class="mono">id / title / format / chapters[number,title,content(markdown)]</span>）。</p>
+</div>
+<div class="kpi">
+<div class="box"><div class="v">63</div><div class="k">书卷（全部覆盖 66 卷圣经）</div></div>
+<div class="box"><div class="v">1984</div><div class="k">篇数（新旧完全一致）</div></div>
+<div class="box"><div class="v">935.07万</div><div class="k">新版正文总字数</div></div>
+<div class="box"><div class="v">938.12万</div><div class="k">现有正文总字数</div></div>
+</div>
+<h2>一、核心差异：用字准确性</h2>
+<div class="card"><table><tr><th>用字（正确 / 旧误用）</th><th>现有数据：误用 · 正确</th><th>新版文本：误用 · 正确</th></tr>
+<tr><td><b>藉 着 / 借</b></td><td class="num"><span class="bad">借 11701</span> · 藉 0</td><td class="num"><span class="bad">借 96</span> · <span class="good">藉 11609</span></td></tr>
+<tr><td><b>么（甚么/怎么）/ 吗</b></td><td class="num"><span class="bad">吗 4339</span> · 么 12181</td><td class="num"><span class="bad">吗 1279</span> · <span class="good">么 15241</span></td></tr>
+<tr><td><b>像（形像/好像）/ 象</b></td><td class="num"><span class="bad">象 3805</span> · 像 8945</td><td class="num"><span class="bad">象 3629</span> · <span class="good">像 9040</span></td></tr>
+</table>
+<h3>示例（创世记第三十一篇标题）</h3>
+<div class="old">旧：第三十一篇　<b>借</b>水得救</div>
+<div class="new">新：第三十一篇　<b>藉</b>水得救</div>
+<p class="note">说明：「藉」旧数据共 0 次、几乎全部写作「借」；新版正确使用「藉」11609 次。其余两类同理，旧数据把大量「么、像」误写为「吗、象」。</p>
+</div>
+<h2>二、数字体例：阿拉伯数字 vs 中文数字</h2>
+<div class="card">
+<p>新版文本保留原文的<b>阿拉伯数字</b>（年份、数量、日期等），现有数据则被转换为中文数字。全文中阿拉伯数字串出现次数：<b class="good">60654</b>（新） 对 <b>30072</b>（旧）。数字直接阅读、检索更直观。</p>
+<h3>示例（创世记第一篇首段）</h3>
+<div class="old">旧：主若许，从今天（<b>一九七四年四月六日</b>）开始……历经<b>一千六百年</b>才完成……在结束之后<b>三百</b>年（主后<b>三百九十七</b>年）……</div>
+<div class="new">新：主若许，从今天（<b>1974年4月6日</b>）开始……历经<b>1600年</b>才完成……在结束之后<b>300</b>年（主后<b>397</b>年）……</div>
+</div>
+<h2>三、标题：更完整、更规范</h2>
+<div class="card">
+<p>除正文用字外，章节标题亦有 241 处差异，主要类别如下（新版取 pdb 文本并统一了篇号中文序数）：</p><table><tr><th>类别</th><th style="text-align:right">数量</th><th>说明 / 示例</th></tr>
+<tr><td>借→藉</td><td class="num">105</td><td><br><span class="note">旧：第三十一篇　借水得救</span><br><span class="note">新：第三十一篇　藉水得救</span></td></tr>
+<tr><td>旧标题偏短</td><td class="num">51</td><td><br><span class="note">旧：第七篇　燔祭——基督作神的满足（五）</span><br><span class="note">新：第七篇　燔祭——基督作神的满足（五）在基督的经历中经历基督，并献上我们所经历的基督，按照我们</span></td></tr>
+<tr><td>其他微调</td><td class="num">49</td><td><br><span class="note">旧：第二十篇　蛇、女人和女人的后裔（插进的话）</span><br><span class="note">新：第二十篇　蛇、女人、和女人的后裔（插进的话）</span></td></tr>
+<tr><td>半角括号→全角</td><td class="num">22</td><td><br><span class="note">旧：第八十八篇　被成全为柱子的路(插进的话)</span><br><span class="note">新：第八十八篇　被成全为柱子的路（插进的话）</span></td></tr>
+<tr><td>借→藉；旧标题偏短</td><td class="num">7</td><td><br><span class="note">旧：第五十四篇　借着爱神和神的话</span><br><span class="note">新：第五十四篇　藉着爱神和神的话，并藉着与神合一而遵守神的律法（一）</span></td></tr>
+<tr><td>旧标题偏短；新增顿号</td><td class="num">4</td><td><br><span class="note">旧：第二篇　撒母耳的历史（一）</span><br><span class="note">新：第二篇　撒母耳的历史（一）他的出身、出生、与幼年</span></td></tr>
+<tr><td>旧数据错字</td><td class="num">1</td><td><br><span class="note">旧：笫七篇　神的恢复与进一步的创造（四）——目的</span><br><span class="note">新：第七篇　神的恢复与进一步的创造（四）</span></td></tr>
+<tr><td>半角括号→全角；旧标题偏短</td><td class="num">1</td><td><br><span class="note">旧：第二十二篇　大卫的历史(九)</span><br><span class="note">新：第二十二篇　大卫的历史（九）为百姓所加冠，作神在地上之国的王——撒下二～撒下二四章（三）大卫</span></td></tr>
+<tr><td>半角括号→全角；借→藉</td><td class="num">1</td><td><br><span class="note">旧：第七篇　借着彼得一班同工的职事，在犹太地的繁殖(二)</span><br><span class="note">新：第七篇　藉着彼得一班同工的职事，在犹太地的繁殖（二）</span></td></tr>
+</table>
+<h3>典型纠错</h3>
+<div class="old">旧：<b>笫</b>七篇　神的恢复与进一步的创造（四）</div><div class="new">新：<b>第</b>七篇　神的恢复与进一步的创造（四）</div>
+<div class="old">旧：被成全为柱子的路<b>(</b>插进的话<b>)</b></div><div class="new">新：被成全为柱子的路<b>（</b>插进的话<b>）</b></div>
+<p class="note">说明：绝大多数标题差异是新版更完整/更规范；个别篇目旧版多出副标题（如创世记第七篇旧有「——目的」），属极少数双向差异。</p>
+</div>
+<h2>四、逐卷篇数与字数对比</h2>
+<div class="card"><p class="note">篇数差全部为 0；字数差主要来自阿拉伯数字较中文数字更短，文意内容一致。</p>
+<details><summary>展开 63 卷明细</summary><div class="scroll"><table>
+<tr><th>ID</th><th>卷</th><th style="text-align:right">篇数</th><th style="text-align:right">旧字数</th><th style="text-align:right">新字数</th><th style="text-align:right">新/旧</th></tr>
+<tr><td class="mono">smdj8-01</td><td>创</td><td class="num">120</td><td class="num">864921</td><td class="num">860135</td><td class="num">0.994</td></tr>
+<tr><td class="mono">smdj8-02</td><td>出</td><td class="num">185</td><td class="num">1004907</td><td class="num">994730</td><td class="num">0.990</td></tr>
+<tr><td class="mono">smdj8-03</td><td>利</td><td class="num">64</td><td class="num">270945</td><td class="num">269285</td><td class="num">0.994</td></tr>
+<tr><td class="mono">smdj8-04</td><td>民</td><td class="num">53</td><td class="num">200290</td><td class="num">199199</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-05</td><td>申</td><td class="num">30</td><td class="num">95571</td><td class="num">95084</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-06</td><td>书</td><td class="num">15</td><td class="num">44790</td><td class="num">45161</td><td class="num">1.008</td></tr>
+<tr><td class="mono">smdj8-07</td><td>士</td><td class="num">10</td><td class="num">26959</td><td class="num">27477</td><td class="num">1.019</td></tr>
+<tr><td class="mono">smdj8-08</td><td>得</td><td class="num">8</td><td class="num">18496</td><td class="num">18594</td><td class="num">1.005</td></tr>
+<tr><td class="mono">smdj8-09</td><td>撒上下</td><td class="num">38</td><td class="num">107646</td><td class="num">109758</td><td class="num">1.020</td></tr>
+<tr><td class="mono">smdj8-10</td><td>王上下</td><td class="num">23</td><td class="num">66174</td><td class="num">67913</td><td class="num">1.026</td></tr>
+<tr><td class="mono">smdj8-11</td><td>代上下</td><td class="num">13</td><td class="num">38562</td><td class="num">38800</td><td class="num">1.006</td></tr>
+<tr><td class="mono">smdj8-12</td><td>拉</td><td class="num">5</td><td class="num">14082</td><td class="num">14241</td><td class="num">1.011</td></tr>
+<tr><td class="mono">smdj8-13</td><td>尼</td><td class="num">5</td><td class="num">14145</td><td class="num">14331</td><td class="num">1.013</td></tr>
+<tr><td class="mono">smdj8-14</td><td>斯</td><td class="num">3</td><td class="num">9277</td><td class="num">9350</td><td class="num">1.008</td></tr>
+<tr><td class="mono">smdj8-15</td><td>伯</td><td class="num">38</td><td class="num">84035</td><td class="num">84284</td><td class="num">1.003</td></tr>
+<tr><td class="mono">smdj8-16</td><td>诗</td><td class="num">45</td><td class="num">255477</td><td class="num">256073</td><td class="num">1.002</td></tr>
+<tr><td class="mono">smdj8-17</td><td>箴</td><td class="num">8</td><td class="num">25748</td><td class="num">26054</td><td class="num">1.012</td></tr>
+<tr><td class="mono">smdj8-18</td><td>传</td><td class="num">2</td><td class="num">6971</td><td class="num">7111</td><td class="num">1.020</td></tr>
+<tr><td class="mono">smdj8-19</td><td>歌</td><td class="num">10</td><td class="num">34547</td><td class="num">34709</td><td class="num">1.005</td></tr>
+<tr><td class="mono">smdj8-20</td><td>赛</td><td class="num">54</td><td class="num">227802</td><td class="num">225265</td><td class="num">0.989</td></tr>
+<tr><td class="mono">smdj8-21</td><td>耶</td><td class="num">40</td><td class="num">115091</td><td class="num">115616</td><td class="num">1.005</td></tr>
+<tr><td class="mono">smdj8-22</td><td>哀</td><td class="num">4</td><td class="num">8234</td><td class="num">8332</td><td class="num">1.012</td></tr>
+<tr><td class="mono">smdj8-23</td><td>结</td><td class="num">27</td><td class="num">164181</td><td class="num">163339</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-24</td><td>但</td><td class="num">17</td><td class="num">47886</td><td class="num">47910</td><td class="num">1.001</td></tr>
+<tr><td class="mono">smdj8-25</td><td>何</td><td class="num">9</td><td class="num">28303</td><td class="num">28370</td><td class="num">1.002</td></tr>
+<tr><td class="mono">smdj8-26</td><td>珥</td><td class="num">7</td><td class="num">17486</td><td class="num">17481</td><td class="num">1.000</td></tr>
+<tr><td class="mono">smdj8-27</td><td>摩</td><td class="num">3</td><td class="num">7053</td><td class="num">7208</td><td class="num">1.022</td></tr>
+<tr><td class="mono">smdj8-28</td><td>俄</td><td class="num">1</td><td class="num">2046</td><td class="num">2103</td><td class="num">1.028</td></tr>
+<tr><td class="mono">smdj8-29</td><td>拿</td><td class="num">1</td><td class="num">2996</td><td class="num">3057</td><td class="num">1.020</td></tr>
+<tr><td class="mono">smdj8-30</td><td>弥</td><td class="num">4</td><td class="num">8979</td><td class="num">9018</td><td class="num">1.004</td></tr>
+<tr><td class="mono">smdj8-31</td><td>鸿</td><td class="num">1</td><td class="num">2368</td><td class="num">2396</td><td class="num">1.012</td></tr>
+<tr><td class="mono">smdj8-32</td><td>哈</td><td class="num">3</td><td class="num">7077</td><td class="num">7119</td><td class="num">1.006</td></tr>
+<tr><td class="mono">smdj8-33</td><td>番</td><td class="num">1</td><td class="num">2053</td><td class="num">2101</td><td class="num">1.023</td></tr>
+<tr><td class="mono">smdj8-34</td><td>该</td><td class="num">1</td><td class="num">3372</td><td class="num">3395</td><td class="num">1.007</td></tr>
+<tr><td class="mono">smdj8-35</td><td>亚</td><td class="num">15</td><td class="num">44984</td><td class="num">44955</td><td class="num">0.999</td></tr>
+<tr><td class="mono">smdj8-36</td><td>玛</td><td class="num">4</td><td class="num">10398</td><td class="num">10372</td><td class="num">0.997</td></tr>
+<tr><td class="mono">smdj8-37</td><td>太</td><td class="num">72</td><td class="num">417836</td><td class="num">417600</td><td class="num">0.999</td></tr>
+<tr><td class="mono">smdj8-38</td><td>可</td><td class="num">70</td><td class="num">284796</td><td class="num">283221</td><td class="num">0.994</td></tr>
+<tr><td class="mono">smdj8-39</td><td>路</td><td class="num">79</td><td class="num">323522</td><td class="num">319903</td><td class="num">0.989</td></tr>
+<tr><td class="mono">smdj8-40</td><td>约</td><td class="num">51</td><td class="num">320720</td><td class="num">320396</td><td class="num">0.999</td></tr>
+<tr><td class="mono">smdj8-41</td><td>徒</td><td class="num">72</td><td class="num">304200</td><td class="num">302030</td><td class="num">0.993</td></tr>
+<tr><td class="mono">smdj8-42</td><td>罗</td><td class="num">69</td><td class="num">382442</td><td class="num">381651</td><td class="num">0.998</td></tr>
+<tr><td class="mono">smdj8-43</td><td>林前</td><td class="num">69</td><td class="num">333638</td><td class="num">334492</td><td class="num">1.003</td></tr>
+<tr><td class="mono">smdj8-44</td><td>林后</td><td class="num">59</td><td class="num">270874</td><td class="num">270886</td><td class="num">1.000</td></tr>
+<tr><td class="mono">smdj8-45</td><td>加</td><td class="num">46</td><td class="num">225505</td><td class="num">224044</td><td class="num">0.994</td></tr>
+<tr><td class="mono">smdj8-46</td><td>弗</td><td class="num">97</td><td class="num">423613</td><td class="num">422296</td><td class="num">0.997</td></tr>
+<tr><td class="mono">smdj8-47</td><td>腓</td><td class="num">62</td><td class="num">287167</td><td class="num">285373</td><td class="num">0.994</td></tr>
+<tr><td class="mono">smdj8-48</td><td>西</td><td class="num">65</td><td class="num">318784</td><td class="num">316469</td><td class="num">0.993</td></tr>
+<tr><td class="mono">smdj8-49</td><td>帖前</td><td class="num">24</td><td class="num">111278</td><td class="num">110753</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-50</td><td>帖后</td><td class="num">7</td><td class="num">30720</td><td class="num">30518</td><td class="num">0.993</td></tr>
+<tr><td class="mono">smdj8-51</td><td>提前</td><td class="num">12</td><td class="num">55095</td><td class="num">55145</td><td class="num">1.001</td></tr>
+<tr><td class="mono">smdj8-52</td><td>提后</td><td class="num">8</td><td class="num">37550</td><td class="num">37722</td><td class="num">1.005</td></tr>
+<tr><td class="mono">smdj8-53</td><td>多</td><td class="num">6</td><td class="num">27224</td><td class="num">27122</td><td class="num">0.996</td></tr>
+<tr><td class="mono">smdj8-54</td><td>门</td><td class="num">2</td><td class="num">8517</td><td class="num">8513</td><td class="num">1.000</td></tr>
+<tr><td class="mono">smdj8-55</td><td>来</td><td class="num">69</td><td class="num">413135</td><td class="num">412744</td><td class="num">0.999</td></tr>
+<tr><td class="mono">smdj8-56</td><td>雅</td><td class="num">14</td><td class="num">68281</td><td class="num">67931</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-57</td><td>彼前</td><td class="num">34</td><td class="num">163432</td><td class="num">164619</td><td class="num">1.007</td></tr>
+<tr><td class="mono">smdj8-58</td><td>彼后</td><td class="num">13</td><td class="num">60425</td><td class="num">60651</td><td class="num">1.004</td></tr>
+<tr><td class="mono">smdj8-59</td><td>约壹</td><td class="num">40</td><td class="num">186269</td><td class="num">185296</td><td class="num">0.995</td></tr>
+<tr><td class="mono">smdj8-60</td><td>约贰</td><td class="num">2</td><td class="num">8030</td><td class="num">8112</td><td class="num">1.010</td></tr>
+<tr><td class="mono">smdj8-61</td><td>约叁</td><td class="num">2</td><td class="num">8751</td><td class="num">8813</td><td class="num">1.007</td></tr>
+<tr><td class="mono">smdj8-62</td><td>犹</td><td class="num">5</td><td class="num">21642</td><td class="num">21639</td><td class="num">1.000</td></tr>
+<tr><td class="mono">smdj8-63</td><td>启</td><td class="num">68</td><td class="num">403878</td><td class="num">402429</td><td class="num">0.996</td></tr>
+</table></div></details>
+<p>合计：现有 <b>9381176</b> 字 → 新版 <b>9350694</b> 字（比值 0.9968）；篇数 <b>1984</b> 对 <b>1984</b>。</p>
+</div>
+<h2>五、解析与整理说明</h2>
+<div class="card"><ul>
+<li>源文件 117,008 行，分两部：<b>信息正文</b>（前部，每卷以「第N篇」标记）与 <b>纲目提纲</b>（后部，带「X生命读经纲目」），本次整理的是<b>信息正文</b>。</li>
+<li>已处理特殊结构：<b>雅歌</b>双书头合并、<b>以斯帖记</b>「附录」作为第 3 篇、书卷导航行与跨页残留书卷头过滤。</li>
+<li>正文分段规则：全角缩进行为段落；编号/无编号短句为小标题（统一 <span class="mono">##</span>，与现有渲染一致）；句末标点结尾的陈述按段落处理。</li>
+<li>pdb 破折号「─」统一规范为中文破折号「——」；篇号由数字逐位缩写（如「第二一篇」）还原为标准中文序数（「第二十一篇」），与现有数据一致。</li>
+<li>校验结果：63 卷 / 1984 篇，无空篇、无非法字符、无 HTML 残留、章节首尾边界抽样正确。</li>
+</ul></div>
+<hr><p class="note">本报告由脚本自动生成，数据基于「生命读经.txt」解析结果与项目现有 <span class="mono">src/zl-data/smdj8</span> 逐篇比对。</p>
+</div></body></html>

@@ -55,6 +55,9 @@ resource/books/生命读经/
 resource/books/信息拾遗/
 resource/books/职事书报/
 
+# smdj8 旧 HTML 缓存重写前的备份（rewrite_smdj_cache.py 生成，仅本地留存）
+resource/ysz/.smdj8-backup/
+
 # Build artifacts (generated, not tracked)
 src/zl-data/
 # 测试服务器 junction：src/static/zl-data -> output/zl-data（构建产物，勿入库）
