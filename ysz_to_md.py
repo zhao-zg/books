@@ -91,11 +91,18 @@ def sanitize_filename(name: str) -> str:
     return name
 
 
-def save_json(path: Path, data: Any) -> None:
-    """将对象序列化为 JSON 写入文件"""
+def save_json(path: Path, data: Any, pretty: bool = False) -> None:
+    """将对象序列化为 JSON 写入文件。
+
+    默认紧凑输出（无缩进、无多余空格）：zl-data 下这些文件只给前端 JSON.parse 用，
+    书库索引 338KB → 229KB，单本书正文也能省 ~30%；需要人读时传 pretty=True。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+        if pretty:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        else:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
         f.write('\n')
 
 
@@ -612,7 +619,7 @@ def build_all(input_dir: Path, books_src_dir: Path, merged_dir: Path,
         'total_chapters': total_chapters,
     }
     if not dry_run:
-        save_json(merged_dir / 'manifest.json', manifest)
+        save_json(merged_dir / 'manifest.json', manifest, pretty=True)
     log.info(f'  manifest.json: version={manifest["version"]}, '
              f'{manifest["total_books"]} 本书, {manifest["total_chapters"]} 章')
 

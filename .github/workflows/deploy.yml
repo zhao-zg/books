@@ -8,12 +8,16 @@ on:
       - 'resource/ysz/**'
       - 'resource/books/**'
       - 'process_ysz_books.py'
-      - 'merge_zl_data.py'
+      - 'ysz_to_md.py'
       - 'src/**'
+      - 'functions/**'
       - 'main.py'
       - 'config.yaml'
+      - 'config.json'
       - 'app_config.json'
-      - 'generate_version.py'
+      - 'changelog.json'
+      - 'requirements.txt'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 # 同一时刻只允许一个部署实例运行，新的会取消旧的，避免 gh-pages 推送冲突
