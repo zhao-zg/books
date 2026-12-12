@@ -82,7 +82,12 @@
     // ★ 未开启自动检查更新时，跳过网络请求
     if (!(win.BK && win.BK.shouldAllowNetworkRequest && win.BK.shouldAllowNetworkRequest())) return;
     var url = buildUrl('manifest.json?t=' + Date.now());
-    fetch(url, { cache: 'no-cache' })
+    // App/PWA 请求携带豁免头，避免被服务端伪装拦截（返回 200 + HTML 导致解析失败）
+    var _manifestOpts = { cache: 'no-cache' };
+    if (typeof _APP_CLIENT_HEADER !== 'undefined' && _APP_CLIENT_HEADER) {
+      _manifestOpts.headers = { 'X-BK-Client': _APP_CLIENT_HEADER };
+    }
+    fetch(url, _manifestOpts)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (remoteManifest) {
         if (!remoteManifest) return;

@@ -103,13 +103,29 @@ const VENDOR_CMAP_FONT_URLS = [/* __VENDOR_PRECACHE_URLS__ */];
 // 1. 生命周期
 // --------------------------------------------------------------------------
 
+// 允许返回 text/html 的 URL（应用页面本体）；其余资源若返回 HTML 就是伪装页
+const HTML_OK_URLS = ['./', './index.html'];
+
 async function cacheUrls(cache, urls) {
   const batchSize = 6;
   for (let i = 0; i < urls.length; i += batchSize) {
     const batch = urls.slice(i, i + batchSize);
     await Promise.all(batch.map(async url => {
       try {
-        await cache.add(new Request(url, { cache: 'reload' }));
+        // ★ App/PWA 预缓存请求携带豁免头，且校验内容后再写缓存：
+        //   服务端伪装拦截返回 200 + text/html，用 cache.add() 会把伪装页当成功写进去，
+        //   表现为「缓存齐全但整个应用都是伪装页」。
+        const res = await fetch(new Request(url, {
+          cache: 'reload',
+          headers: { 'X-BK-Client': 'sw' }
+        }));
+        if (!res || res.status !== 200) throw new Error('HTTP ' + (res && res.status));
+        const ct = res.headers.get('content-type') || '';
+        if (ct.indexOf('text/html') !== -1) {
+          if (HTML_OK_URLS.indexOf(url) === -1) throw new Error('unexpected HTML (disguise page?)');
+          if (await _isDisguiseHtml(res)) throw new Error('disguise page, refuse to cache');
+        }
+        await cache.put(url, res);
       } catch (e) {
         console.warn('[SW] Cache refresh failed:', url, e);
       }

@@ -8,6 +8,42 @@ const COOKIE_NAME = 'bk_access';
 const COOKIE_VALUE = 'ok';
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 年（秒）
 
+// ── 服务端伪装总开关 ──
+// 取值优先级：
+//   1. 环境变量 BK_DISGUISE（Cloudflare Pages 项目设置 → 变量）：1/true/on/yes 开启，0/false/off 关闭
+//   2. 构建产物 /bk-disguise.json（由 config.yaml 的 disguise_enabled 生成）
+//   3. 默认关闭
+// ★ 历史问题：disguise_enabled 之前只被注入到前端 window.BK_CONFIG，
+//   服务端 Functions 完全不知道这个配置，导致「config.yaml 里关掉伪装页、线上仍返回伪装页」。
+//   服务端必须独立读一次开关，否则前端配置永远盖不住这里。
+const DISGUISE_DEFAULT = false;
+let _disguiseFromAsset; // undefined=未读取，true/false=已读取（模块级缓存，避免每次请求都取一次）
+
+async function isDisguiseEnabled(request, env) {
+  const envVal = env && env.BK_DISGUISE;
+  if (envVal !== undefined && envVal !== null && String(envVal).trim() !== '') {
+    return /^(1|true|on|yes)$/i.test(String(envVal).trim());
+  }
+  if (_disguiseFromAsset !== undefined) return _disguiseFromAsset;
+  try {
+    if (env && env.ASSETS) {
+      // ASSETS.fetch 直接命中静态资源，不会再次进入本 Function（无递归风险）
+      const res = await env.ASSETS.fetch(new URL('/bk-disguise.json', request.url));
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.enabled === 'boolean') {
+          _disguiseFromAsset = data.enabled;
+          return _disguiseFromAsset;
+        }
+      }
+    }
+  } catch (e) {
+    // 读取失败按默认值处理（宁可关闭伪装，也不要拦住所有人）
+  }
+  _disguiseFromAsset = DISGUISE_DEFAULT;
+  return _disguiseFromAsset;
+}
+
 // 判断是否为 App（APK / PWA）请求
 // 1. Capacitor WebView：origin 固定为 https://localhost（iOS 为 capacitor://localhost）
 // 2. 自定义 header X-BK-Client：前端 App 环境下所有 CDN 数据请求携带；
@@ -29,6 +65,10 @@ function isVerified(request, url) {
   if (cookie.includes(COOKIE_NAME + '=' + COOKIE_VALUE)) return true;
   // 2. URL 参数 ?zzg
   if (url.searchParams.has('zzg')) return true;
+  // 3. PWA 启动参数 ?bk_pwa=1 —— manifest.start_url 固定带它，
+  //    保证「已安装的 PWA」每次冷启动都走已验证分支（即使 Cookie / Cache 被清空）。
+  //    普通浏览器正常访问站点不会带这个参数，伪装页对访客仍然生效。
+  if (url.searchParams.get('bk_pwa') === '1') return true;
   return false;
 }
 
@@ -40,6 +80,12 @@ function isExempt(path) {
   if (path.endsWith('.apk')) return true;
   // 赞助二维码：App 内跨域拉取（不带 Cookie），探测与弹框加载都用
   if (path.startsWith('/images/zanzhu-')) return true;
+  // ★ Service Worker 脚本必须无条件放行：
+  //   浏览器在注册/校验 SW 时不允许附加自定义 header（X-BK-Client 用不上），
+  //   软更新（navigation 触发的 SW 检查）还可能早于页面 JS 写入 Cookie。
+  //   一旦这里被拦截，SW 永远无法更新，PWA 就只能一直跑旧代码（表现为
+  //   「点了更新没反应」，最后只能重装应用）。
+  if (path === '/sw.js') return true;
   return false;
 }
 
@@ -105,6 +151,12 @@ export async function onRequest(context) {
         'Vary': 'Origin',
       },
     });
+  }
+
+  // ── 伪装开关关闭：所有请求直接放行（含页面、sw.js、zl-data 数据）──
+  // 必须在 Cookie/App/例外判定之前：开关关闭时不产生任何拦截副作用。
+  if (!(await isDisguiseEnabled(request, context.env))) {
+    return next();
   }
 
   // 已验证访客：全部放行，并刷新 Cookie（延长有效期）

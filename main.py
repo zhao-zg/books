@@ -360,6 +360,19 @@ def inject_disguise_config(config: dict, output_dir: str = 'output'):
     enabled = bool(config.get('disguise_enabled', False))
     val_str = 'true' if enabled else 'false'
 
+    # ★ 先写服务端开关文件：
+    #   functions/[[path]].js 会经 env.ASSETS 读取 output/bk-disguise.json，
+    #   否则 disguise_enabled 只能影响前端，服务端仍会返回伪装页（历史 bug）。
+    #   放在 index.html 注入之前，保证即使 index.html 缺失也不会漏写。
+    try:
+        flag_path = os.path.join(output_dir, 'bk-disguise.json')
+        os.makedirs(output_dir, exist_ok=True)
+        with open(flag_path, 'w', encoding='utf-8') as f:
+            json.dump({'enabled': enabled}, f, ensure_ascii=False)
+        print(f"✓ 服务端伪装开关已生成: {flag_path} (enabled={val_str})")
+    except Exception as e:
+        print(f"⚠ 生成服务端伪装开关失败: {e}")
+
     pattern = re.compile(
         r"window\.BK_CONFIG = window\.BK_CONFIG \|\| \{ disguiseEnabled: (?:true|false) \};"
     )

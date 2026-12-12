@@ -15,6 +15,27 @@
     (function(){
       // 应用配置（前端同步可读；构建时可由 config.yaml 注入覆盖 window.BK_CONFIG）
       window.BK_CONFIG = window.BK_CONFIG || { disguiseEnabled: true };
+
+      // ── 环境判定（提前算，供 App/PWA 豁免使用）──
+      var isCap = window.Capacitor !== undefined
+        || window.location.protocol === 'capacitor:'
+        || window.location.hostname === 'localhost';
+      var isPwa = window.navigator.standalone === true
+        || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      // hash 长度>2：前端放行（不影响服务端拦截，仅前端 UI 不加伪装 class）
+      var isDeepLink = !!(window.location.hash && window.location.hash.length > 2);
+
+      // ★ App（APK/PWA）永远不该被服务端伪装拦截。
+      //   在 App 壳内主动写入访问 Cookie，之后所有同源请求（SW 脚本校验、图片、
+      //   子资源、数据接口）都会带上它，服务端 isVerified() 直接放行。
+      //   安全性：本脚本只会在「一份已经成功加载的真实页面」里执行——未验证访客
+      //   拿到的是服务端伪装页（零外链、无本脚本），因此这条路径无法用来绕过拦截。
+      if ((isCap || isPwa) && document.cookie.indexOf('bk_access=ok') === -1) {
+        try {
+          document.cookie = 'bk_access=ok;path=/;max-age=31536000;samesite=lax';
+        } catch (e) { /* 部分 WebView/file: 下 cookie 不可写，忽略 */ }
+      }
+
       // 是否启用伪装：默认关闭；URL 带 ?disguise=1 可临时开启自测
       var ENABLED = window.BK_CONFIG.disguiseEnabled === true
         || window.location.search.indexOf('disguise=1') !== -1;
@@ -25,13 +46,8 @@
       if(document.cookie.indexOf('bk_access=ok')!==-1)ok=true;
       // URL 参数 ?zzg：写 Cookie 持久化（服务端也识别此参数）
       if(!ok&&window.location.search.indexOf('zzg')!==-1){document.cookie='bk_access=ok;path=/;max-age=31536000;samesite=lax';ok=true;}
-      // hash 长度>2：前端放行（不影响服务端拦截，仅前端 UI 不加伪装 class）
-      if(!ok&&window.location.hash&&window.location.hash.length>2){ok=true;}
-      if(!ok){
-        var isCap=window.Capacitor!==undefined||window.location.protocol==='capacitor:'||window.location.hostname==='localhost';
-        var isPwa=window.navigator.standalone===true||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches);
-        if(!isCap&&!isPwa)document.documentElement.classList.add('bk-disguise');
-      }
+      if(!ok&&isDeepLink)ok=true;
+      if(!ok&&!isCap&&!isPwa)document.documentElement.classList.add('bk-disguise');
     })();
     </script>
     <meta name="mobile-web-app-capable" content="yes">
@@ -723,6 +739,40 @@
 
     // ── PWA 工具函数 ──────────────────────────────────────────────────────
 
+    // 允许返回 text/html 的 URL（应用页面本体）；其余 js/css/json/png 若返回 HTML，
+    // 一律视为服务端伪装拦截页（200 + text/html）造成的污染。
+    var BK_HTML_ALLOWED = { './': 1, './index.html': 1 };
+
+    // App/PWA 环境下请求携带 X-BK-Client，服务端据此豁免伪装拦截；
+    // 普通浏览器不携带，保持原有拦截行为不变（CSR 不能因此白开一道口子）。
+    function _bkAppClientHeader(){
+        try{
+            if(BK_ENV && BK_ENV.isCapacitorApp) return 'apk';
+            if(BK_ENV && BK_ENV.isStandalone) return 'pwa';
+        }catch(e){}
+        return null;
+    }
+
+    // 判断响应是否可安全写入缓存：resolve(true) = 坏响应（不要写），false = 正常。
+    // 服务端伪装拦截对未验证请求返回 200 + text/html，仅靠 status 会把伪装页当成功。
+    function _bkIsBadCoreResponse(r, url){
+        if(!r || r.status !== 200) return Promise.resolve(true);
+        var ct = '';
+        try{ ct = (r.headers.get('content-type')) || ''; }catch(e){}
+        if(ct.indexOf('text/html') === -1) return Promise.resolve(false);
+        if(!BK_HTML_ALLOWED[url]){
+            console.warn('[PWA缓存] 非页面资源返回 HTML（疑似伪装页），拒绝写入:', url);
+            return Promise.resolve(true);
+        }
+        // 页面本体允许 HTML，但服务端伪装页同样是 200 + HTML，需按特征串排除
+        return r.clone().text().then(function(txt){
+            var bad = txt.indexOf('请下载APK离线使用') !== -1
+                   || txt.indexOf('请发送到桌面缓存使用') !== -1;
+            if(bad) console.warn('[PWA缓存] 命中服务端伪装页，拒绝写入:', url);
+            return bad;
+        }).catch(function(){ return false; });
+    }
+
     function getBookResources(path){
         return ['./' + path + '/book.json'];
     }
@@ -743,7 +793,18 @@
         // SW 全局 caches.match() 跨桶搜索：bk-main（运行时缓存）+ bk-data-{version}（安装桶）
         var checkUrls=coreUrls.filter(function(u){return u!=='./';});
         return Promise.all(checkUrls.map(function(u){
-            return caches.match(u).then(function(r){return r?null:u;});
+            return caches.match(u).then(function(r){
+                if(!r) return u;
+                // ★ 内容校验：非页面资源命中 text/html = 伪装页污染，按缺失处理。
+                //   只查"条目在不在"会导致更新后弹窗报 ✅，实际缓存全是伪装页。
+                if(!BK_HTML_ALLOWED[u]){
+                    var ct='';
+                    try{ ct=(r.headers.get('content-type'))||''; }catch(e){}
+                    return ct.indexOf('text/html')!==-1 ? u : null;
+                }
+                // 页面本体：确认不是服务端伪装页
+                return _bkIsBadCoreResponse(r, u).then(function(bad){ return bad ? u : null; });
+            });
         })).then(function(results){
             var missingUrls=results.filter(Boolean);
             var hits=checkUrls.length-missingUrls.length;
@@ -782,6 +843,10 @@
             if(total === 0){ if(onProgress) onProgress(1, 0, 0); return Promise.resolve({ok:0,total:0,failed:0}); }
             var CONCURRENCY = 6;
             var done = 0, failed = 0;
+            // App/PWA 请求带上豁免头；普通浏览器不带，行为不变
+            var hdr = _bkAppClientHeader();
+            var fetchOpts = { cache: 'no-cache' };
+            if(hdr) fetchOpts.headers = { 'X-BK-Client': hdr };
             return caches.open(cacheName).then(function(cache){
                 // 逐片调度：一次最多 CONCURRENCY 个在途，全部完成后再取下一片
                 var index = 0;
@@ -790,9 +855,14 @@
                     var slice = urls.slice(index, index + CONCURRENCY);
                     index += CONCURRENCY;
                     return Promise.all(slice.map(function(url){
-                        return fetch(url, {cache:'no-cache'}).then(function(r){
-                            if(r && r.status===200) return cache.put(url, r);
-                            failed++;
+                        return fetch(url, fetchOpts).then(function(r){
+                            // ★ 伪装页防御：服务端拦截返回 200 + text/html，
+                            //   旧逻辑只判 status===200 就把伪装页写进缓存，
+                            //   导致"更新成功"但整桶缓存全是伪装页（在线书籍必然读不出）。
+                            return _bkIsBadCoreResponse(r, url).then(function(bad){
+                                if(bad){ failed++; return; }
+                                return cache.put(url, r);
+                            });
                         }).catch(function(){
                             failed++;
                         }).then(function(){
@@ -859,7 +929,13 @@
 
                 return cacheFullInto(newBucket, onProgress).then(function(res){
                     if(res.failed > 0) {
-                        // 有失败：删新桶，保留旧桶
+                        // 有失败：保留旧桶（可重试）。
+                        // ★ 版本号未变时 newBucket === oldBucket，此时删除会抹掉
+                        //   当前正在使用的完好缓存（旧逻辑的隐性问题），所以只在
+                        //   新桶与旧桶不同时才丢弃新桶。
+                        if(newBucket === oldBucket){
+                            return Promise.resolve(res);
+                        }
                         return caches.delete(newBucket).catch(function(){}).then(function(){ return res; });
                     }
                     // 全量成功：记录新桶名和版本号，删旧桶
@@ -1009,6 +1085,10 @@
                     if(result.missingCore&&result.missingCore>0){
                         msg+='\n缺少核心资源 '+result.missingCore+' 个';
                         if(result.missingCoreUrls&&result.missingCoreUrls.length)msg+='\uff1a'+result.missingCoreUrls.slice(0,3).map(function(u){return u.split('/').pop();}).join('\u3001')+(result.missingCoreUrls.length>3?'...':'');
+                        // ★ 大面积缺失基本不是网络问题，而是服务端对 App/PWA 请求仍返回伪装页
+                        if(result.missingCore>20){
+                            msg+='\n⚠ 大面积缺失：服务端可能仍在返回伪装页，请确认部署包内 /bk-disguise.json 的 enabled 为 false，或已设置环境变量 BK_DISGUISE=0';
+                        }
                     }
                     msg+='\n请重试';
                     if(statusEl){statusEl.textContent=msg;statusEl.style.whiteSpace='pre-line';}
