@@ -85,9 +85,10 @@ app-update.js.backup
 *.swp
 *.swo
 *~
-tests/*
-!tests/reading-navigation.test.js
-!tests/highlight-immediate.test.js
+# Tests are tracked (regression suite); ignore only local run artifacts.
+tests/_logs/
+tests/_run*.js
+tests/_run*.log
 
 # OS
 .DS_Store
