@@ -143,6 +143,8 @@
     if (doc.querySelector('.bk-dialog-mask')) return true;
     // 书架长按操作菜单（底部 sheet）：打开时隐藏底部 Tab 栏，避免遮挡内容
     if (doc.querySelector('.bk-shelf-quick-mask')) return true;
+    // 书架筛选下拉菜单（遮罩 + 下拉面板）
+    if (doc.querySelector('.bk-shelf-filter-mask')) return true;
     // 书架编辑（多选）态：底部编辑工具条接管，隐藏 Tab 栏
     if (doc.querySelector('.bk-shelf-page.is-editing')) return true;
     // 搜索浮层（close 时仅 display:none，需检查可见性）
@@ -151,7 +153,11 @@
     // 主题 / 设置面板（已由 BK.openDialog 统一管理，.bk-dialog-mask 已覆盖）
     // 目录抽屉
     if (doc.querySelector('.bk-toc-drawer.open')) return true;
-    if (doc.querySelector('.bk-toc-drawer-overlay.open')) return true;
+    if (doc.querySelector('.bk-toc-overlay.open')) return true;
+    // MarkPanel 标记面板
+    if (doc.querySelector('.bk-mp-overlay.bk-mp-visible')) return true;
+    // 经文弹框
+    if (doc.querySelector('.scripture-popup-overlay--open')) return true;
     // 安装遮罩
     if (doc.getElementById('bkInstallMask')) return true;
     // 伪装维护页（html.bk-disguise 时 #bkMaintenance 显示）

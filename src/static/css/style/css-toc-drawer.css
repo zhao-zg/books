@@ -7,7 +7,7 @@
   max-width: 85vw;
   height: 100vh;
   background: var(--surface, #fff);
-  z-index: 1000;
+  z-index: 1300;
   transform: translateX(-100%);
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   overflow-y: auto;
@@ -24,7 +24,7 @@
   position: fixed;
   inset: 0;
   background: var(--overlay-strong, rgba(44, 24, 16, 0.38));  /* C5: 改用暖色遮罩令牌，与设计系统一致 */
-  z-index: 999;
+  z-index: 1299;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.3s ease;

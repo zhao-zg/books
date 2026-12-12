@@ -143,12 +143,12 @@
   font-weight: 500;
 }
 .bk-shelf-filter-label { font-size: 13px; font-weight: 600; color: inherit; }
-.bk-shelf-filter-mask { position: fixed; inset: 0; z-index: 999; background: transparent; }
+.bk-shelf-filter-mask { position: fixed; inset: 0; z-index: 1300; background: transparent; }
 
 /* 筛选下拉菜单 */
 .bk-shelf-filter-dropdown {
   position: fixed;
-  z-index: 1000;
+  z-index: 1301;
   min-width: 150px;
   background: var(--card-bg, #fff);
   border: 1px solid var(--border, #E5E2DD);
@@ -380,7 +380,11 @@
 .bk-shelf-quick-mask {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  /* z-index 必须高于底部 Tab 栏（1200）：底栏隐藏依赖 bottom-tab-bar.js 的
+     异步 rAF 调度，菜单弹出的窗口期内底栏仍可交互；若遮罩层级低于底栏，
+     点击底栏区域会命中「书城」Tab 导致误跳转书城。遮罩盖过底栏后，
+     菜单打开期间的任何点击都落在遮罩上（= 关闭菜单）。 */
+  z-index: 1300;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -488,7 +492,9 @@
 .bk-city-quick-mask {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  /* 同 .bk-shelf-quick-mask：须高于底部 Tab 栏（1200），防止菜单弹出
+     窗口期内点击底栏区域误触 Tab 跳转。 */
+  z-index: 1300;
   display: flex;
   align-items: flex-end;
   justify-content: center;

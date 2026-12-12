@@ -824,6 +824,10 @@
     if (_shelfQuickLockCleanup) { _shelfQuickLockCleanup(); _shelfQuickLockCleanup = null; }
     var m = document.querySelector('.bk-shelf-quick-mask');
     if (m && m.parentNode) m.parentNode.removeChild(m);
+    // 重置长按拦截标志：菜单弹出后松手的 click 目标是遮罩（不在 #shelfList 内），
+    // _suppressNextClick 不会被 shelfListNav 的 click 处理器消费而残留 true，
+    // 会吞掉菜单关闭后用户点击书架书籍的 click（表现为"点击无反应"）。
+    _suppressNextClick = false;
     // 主动关闭（点选菜单项/取消/遮罩等）：消耗对应 history 条目；
     // 系统返回键触发时回调已置 _quickMenuInBackStack=false，不会走到这里
     if (_quickMenuInBackStack && win.BK && win.BK.backStack) {
