@@ -556,6 +556,10 @@
   /** 书城长按快捷菜单（底部 action sheet，复用书架快捷菜单样式） */
   function _openCityQuickMenu(bookId) {
     if (!bookId) return;
+    // ★ 幂等：同一本书的菜单已打开时直接返回（Android 长按会同时触发
+    //   pointerdown 计时器与 contextmenu 事件，避免重复「关-开」重放入场动画）
+    var opened = document.querySelector('.bk-city-quick-mask');
+    if (opened && opened.getAttribute('data-book-id') === bookId) return;
     _closeCityQuickMenu();
     var page = document.getElementById('homeView');
     if (!page) return;
@@ -569,6 +573,7 @@
     var mask = document.createElement('div');
     mask.className = 'bk-city-quick-mask';
     mask.setAttribute('role', 'presentation');
+    if (bookId) mask.setAttribute('data-book-id', bookId);
     var sheet = document.createElement('div');
     // 复用书架快捷菜单样式（bk-shelf-quick-*），确保视觉一致
     sheet.className = 'bk-shelf-quick-menu';

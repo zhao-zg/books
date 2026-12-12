@@ -17,9 +17,65 @@
     //  1. 回退栈  BK.backStack
     // ═══════════════════════════════════════════════════════════════════════
 
+    // 回退栈：每项 { fn, token }。token 唯一标识 push 时为该弹层新增的历史条目
+    // （写入 history.state.bkBackId），用于在主动关闭时校验「当前历史条目是否仍
+    // 是自己的那一条」——只有校验通过才允许 history.back()。
+    // token = 0 表示「尚未认领」（该弹层在某个 back() 飞行期间打开，见 push）。
     var _stack = [];
     var _fallback = null;
     var _skipCount = 0;
+    var _seq = 0;
+    var _backInFlight = 0; // pop()/discard() 已发出、popstate 尚未落地的 history.back() 数量
+
+    /**
+     * 当前 history 条目是否仍是本模块为该 token push 出来的那一条。
+     *
+     * 为什么必须校验：history.back() 是异步的（popstate 稍后才到）。若在
+     * discard()/pop() 之后同一轮事件循环里又有别人 pushState（典型：弹层先关
+     * 再开、或弹层被整页重渲染移除后重新打开），那条排队中的 back() 会把当前
+     * 位置从「新条目」退回「上一条条目」，栈与历史随即错位；此后用户再关闭
+     * 任意弹层时，back() 就会退到「上一个路由」——书架长按菜单关闭后误跳书城
+     * 就是这条链路（上一个路由恰好是 #/city）。
+     *
+     * 校验失败说明历史位置已被改写（别的导航 / replaceState / 排队中的 back），
+     * 此时绝不能盲目 back()，只丢弃回调即可，否则会跳走整页。
+     */
+    function _ownsCurrentEntry(token) {
+        if (!token) return false; // 未认领：不动历史（由 _claimLandedEntry 收尾）
+        try {
+            var st = win.history.state;
+            return !!(st && st.bkBack === true && st.bkBackId === token);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * 认领「back() 落地的那条历史条目」。
+     *
+     * 场景：弹层 A 关闭（discard → back() 排队）后，同一轮事件循环里弹层 B 打开
+     * （pushState）。back() 落地时并不会回到基础路由条目，而是退回 A 的条目，
+     * B 新压入的那条被抛弃——于是 B 在关闭时无法 back()（条目已不是自己的），
+     * 历史里残留一条无主条目。这里在落地瞬间把这条件目转认领给 B，使后续
+     * discard() 的步进依然精确（既不多退一步跳到上一个路由，也不残留条目）。
+     *
+     * 只在落点本身是「弹层条目」（history.state.bkBack）时认领：若落点是普通
+     * 路由条目（用户主动后退等），绝不能改写它，否则关闭弹层会退走整页。
+     */
+    function _claimLandedEntry() {
+        if (_backInFlight > 0) return; // 还有 back() 在飞行中，等最后一次落地再认领
+        var st;
+        try { st = win.history.state; } catch (e) { return; }
+        if (!st || st.bkBack !== true) return;
+        for (var i = _stack.length - 1; i >= 0; i--) {
+            var entry = _stack[i];
+            if (!entry || entry.token) continue;
+            var token = ++_seq;
+            entry.token = token;
+            try { history.replaceState({ bkBack: true, bkBackId: token }, ''); } catch (e) {}
+            return;
+        }
+    }
 
     // 正向导航抑制：router.js 的 navigate 设置 __bkForwardNavPending，
     // popstate 到达时 fallback 函数（nav-back.js）内部检查并消费此标记，
@@ -30,11 +86,14 @@
     window.addEventListener('popstate', function () {
         if (_skipCount > 0) {
             _skipCount--;
+            if (_backInFlight > 0) _backInFlight--;
+            _claimLandedEntry();
             return;
         }
         if (_stack.length > 0) {
-            var fn = _stack.pop();
-            if (fn) {
+            var top = _stack.pop();
+            var fn = top && top.fn;
+            if (typeof fn === 'function') {
                 try { fn(); } catch (e) {
                     console.error('[BackStack] popstate callback error:', e);
                 }
@@ -62,31 +121,44 @@
          */
         push: function (fn) {
             if (typeof fn === 'function') {
-                _stack.push(fn);
-                try { history.pushState({ bkBack: true }, ''); } catch (e) {}
+                // 有 back() 正在飞行：本次 pushState 压入的条目会被那条 back() 立刻抛弃，
+                // 先不认领（token=0），等 popstate 落地后由 _claimLandedEntry 认领落点条目。
+                var token = _backInFlight > 0 ? 0 : ++_seq;
+                _stack.push({ fn: fn, token: token });
+                try {
+                    history.pushState(token ? { bkBack: true, bkBackId: token } : { bkBack: true }, '');
+                } catch (e) {}
             }
         },
 
         /**
          * 弹出栈顶回调并消耗对应 history 条目（回调由 popstate 监听器执行）
+         *
+         * 只有「当前历史条目仍是本条 push 出来的那一条」时才 history.back()；
+         * 否则只丢弃回调（此时历史位置已被其它导航改写，再 back 会跳走整页）。
          */
         pop: function () {
-            if (_stack.length > 0) {
-                _stack.pop();
-                _skipCount++;
-                try { history.back(); } catch (e) {}
-            }
+            if (_stack.length === 0) return;
+            var entry = _stack.pop();
+            if (!_ownsCurrentEntry(entry.token)) return;
+            _skipCount++;
+            _backInFlight++;
+            try { history.back(); } catch (e) {}
         },
 
         /**
          * 弹出栈顶回调但不执行（用于手动关闭后同步栈）
+         *
+         * 同样先校验历史位置，避免「排队中的 back + 新的 pushState」错位后
+         * 多退一步历史（书架长按菜单关闭后误跳书城的根因链路）。
          */
         discard: function () {
-            if (_stack.length > 0) {
-                _stack.pop();
-                _skipCount++;
-                try { history.back(); } catch (e) {}
-            }
+            if (_stack.length === 0) return;
+            var entry = _stack.pop();
+            if (!_ownsCurrentEntry(entry.token)) return;
+            _skipCount++;
+            _backInFlight++;
+            try { history.back(); } catch (e) {}
         },
 
         /**

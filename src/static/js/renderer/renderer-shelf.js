@@ -707,10 +707,21 @@
 
   function _openShelfQuickMenu(row) {
     if (!row) return;
-    _closeShelfQuickMenu();
+    var bookId = row.getAttribute('data-book-id');
     var page = document.querySelector('.bk-shelf-page');
     if (!page) return;
-    var bookId = row.getAttribute('data-book-id');
+
+    // ★ 幂等：同一本书的菜单已经打开时直接返回，绝不「先关再开」。
+    //   Android 真机长按会同时触发两条路径：pointerdown 的 450ms 计时器（renderer-api.js）
+    //   与系统派发的 contextmenu 事件（本文件 _bindShelfEvents 的 contextmenu 分支），
+    //   两者都会调用本函数。旧实现无条件 _closeShelfQuickMenu()，于是第二次调用会
+    //   先 discard()（历史 -1，且这个 history.back() 是异步排队的）紧接着再 pushState
+    //   （历史 +1），历史位置与 backStack 当场错位；等用户关闭菜单时再 back() 一步就
+    //   退到了「上一个路由」——书架长按菜单关闭后误跳书城（上一个页面恰好是 #/city）即此故。
+    var opened = document.querySelector('.bk-shelf-quick-mask');
+    if (opened && opened.getAttribute('data-book-id') === bookId) return;
+
+    _closeShelfQuickMenu();
     var book = _findBookById(bookId) || { id: bookId };
     var isRead = (win.BKShelf && win.BKShelf.isRead) ? win.BKShelf.isRead(bookId) : false;
     var isPinned = (win.BKShelf && win.BKShelf.isPinned) ? win.BKShelf.isPinned(bookId) : false;
@@ -723,6 +734,8 @@
     var mask = document.createElement('div');
     mask.className = 'bk-shelf-quick-mask';
     mask.setAttribute('role', 'presentation');
+    // 记录归属书籍：供 _openShelfQuickMenu 幂等判定（同一本书重复触发时不再重开）
+    if (bookId) mask.setAttribute('data-book-id', bookId);
     var sheet = document.createElement('div');
     sheet.className = 'bk-shelf-quick-menu';
     sheet.setAttribute('role', 'menu');
