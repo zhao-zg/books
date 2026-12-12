@@ -1041,6 +1041,35 @@ def _extract_block_chapter(soup) -> Optional[dict]:
 
 # ---- books 系列提取器 ----
 
+_QA_TITLE_RE = re.compile(r'^(第[一二三四五六七八九十百〇\d]+[问课篇章])\s+(.{20,})$')
+
+
+def _split_header_title(header) -> Tuple[str, List[str]]:
+    """拆解 <header> 里的章节标题，返回 (标题, 需回填正文的题干片段)。
+
+    源站标题有三种写法：
+      1) <div>第十六篇 第一个神人的生活</div>                 → 整段就是标题
+      2) <div><div>第十四日</div><div>主的隐密处</div></div>       → 两段空格拼接
+      3) <div><div>第二〇七问</div><div>长篇问题…</div></div>      → 前段是标题，后段是题干
+    旧逻辑直接 get_text()，第 2 种会粘成「第十四日主的隐密处」，
+    第 3 种会把整道题塞进标题（全库 1051 个章节标题超长）。
+    """
+    wrapper = header.find('div', recursive=False)
+    kids = wrapper.find_all('div', recursive=False) if wrapper else []
+
+    if len(kids) >= 2:
+        texts = [re.sub(r'\s+', ' ', k.get_text('', strip=False)).strip() for k in kids]
+        texts = [t for t in texts if t]
+        if not texts:
+            return '', []
+        if any(len(t) > 34 for t in texts[1:]):
+            return texts[0], texts[1:]
+        return ' '.join(texts), []
+
+    title = re.sub(r'\s+', ' ', header.get_text('', strip=False)).strip()
+    return title, []
+
+
 def _extract_books_chapter(soup) -> Optional[dict]:
     """books 系列: <header> 书名/章节标题 + 嵌套 div 正文"""
     book_name = ''
@@ -1053,13 +1082,16 @@ def _extract_books_chapter(soup) -> Optional[dict]:
         else:
             book_name = headers[0].get_text(strip=True)
     if len(headers) >= 2:
-        chapter_title = headers[1].get_text(strip=True)
+        chapter_title, _head_extra = _split_header_title(headers[1])
+    else:
+        _head_extra = []
 
     body = soup.find('body')
     if not body:
         return None
 
-    content_parts = []
+    # 问答/课题页的题干（原本被并进标题）作为首段放回正文
+    content_parts = list(_head_extra)
     for child in body.children:
         if not hasattr(child, 'name'):
             continue
