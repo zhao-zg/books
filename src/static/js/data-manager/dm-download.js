@@ -134,7 +134,7 @@
         if (onProgress) onProgress(-1, err.message);
         throw err;
       }
-      var url = buildUrl(resolvedSeries + '/' + bookId + '.json');
+      var url = buildUrl(resolvedSeries + '/' + bookId + '.json' + _dataVersionQuery());
       console.log('[DataManager] 下载书籍: ' + bookId + ' → ' + url);
       if (onProgress) onProgress(0, '开始下载...');
 

@@ -348,6 +348,43 @@ def inject_app_version(app_version, output_dir: str = 'output'):
     print("✓ BK_APP_VERSION=%s 已注入 index.html" % app_version)
 
 
+def inject_data_version(output_dir: str = 'output'):
+    """将 zl-data 的数据版本注入 output/index.html（window.BK_DATA_VERSION）。
+
+    前端用它给数据请求拼 `?v=<版本>`：同一版本内 URL 稳定，浏览器 / Service Worker /
+    CDN 都能缓存命中；数据重建后版本变化，URL 自动失效。
+    必须在 prepare_zl_data() 之后调用（manifest.json 此时才在 zl-data 下）。
+    """
+    index_path = os.path.join(output_dir, 'index.html')
+    manifest_path = os.path.join(output_dir, 'zl-data', 'manifest.json')
+    if not os.path.exists(index_path):
+        print("⚠ 未找到 index.html，跳过数据版本注入")
+        return
+    if not os.path.exists(manifest_path):
+        print("⚠ 未找到 zl-data/manifest.json，跳过数据版本注入")
+        return
+    try:
+        with open(manifest_path, 'r', encoding='utf-8') as f:
+            version = str(json.load(f).get('version', '')).strip()
+    except Exception as e:
+        print(f"⚠ 读取数据版本失败，跳过注入: {e}")
+        return
+    if not version:
+        print("⚠ manifest.json 中没有 version，跳过数据版本注入")
+        return
+
+    with open(index_path, 'r', encoding='utf-8') as f:
+        html = f.read()
+    placeholder = '/* BK_DATA_VERSION_INJECT */'
+    if placeholder not in html:
+        print("⚠ index.html 中未找到 BK_DATA_VERSION_INJECT 占位符，跳过注入")
+        return
+    html = html.replace(placeholder, "window.BK_DATA_VERSION = '%s';" % version)
+    with open(index_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    print(f"✓ BK_DATA_VERSION={version} 已注入 index.html")
+
+
 def inject_disguise_config(config: dict, output_dir: str = 'output'):
     """根据 config.yaml 的 disguise_enabled 注入 window.BK_CONFIG.disguiseEnabled。
 
@@ -648,6 +685,9 @@ def main():
 
     # 准备 zl-data（将 output/zl-merged/ 重命名为 output/zl-data/）
     prepare_zl_data(output_dir)
+
+    # 注入数据版本（必须在 zl-data 就绪后：前端据此给数据请求加 ?v=）
+    inject_data_version(output_dir)
 
     # ── 系列打包：将每个系列的 JSON 打包为 ZIP（减少 HTTP 请求次数）────
     print("── 系列打包 ──")

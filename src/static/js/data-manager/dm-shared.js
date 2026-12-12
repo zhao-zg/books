@@ -19,6 +19,7 @@
  *   .getStorageStats()        存储统计
  *   .checkResources()         检查资源下载统计（已缓存/总本数）
  *   .clearAllBooks()           清除所有已下载书籍数据
+ *   .purgeDataCache()          刷新数据层缓存（清索引/清单 + 书城书正文，保留导入书与用户数据）
  *   .getBooksBySeriesStatus()  按系列分组返回缓存统计
  *   .pauseDownload()          暂停批量下载
  *   .resumeDownload()         恢复批量下载
@@ -378,6 +379,19 @@
     var base = DATA_BASE_URL || '';
     if (!base) return path;
     return base.replace(/\/+$/, '') + '/' + path;
+  }
+
+  /**
+   * 数据请求的版本参数：?v=<构建版本>
+   *
+   * 版本由构建时注入 window.BK_DATA_VERSION（来源 zl-data/manifest.json）。
+   * 同一版本内 URL 稳定 → 浏览器 / Service Worker / CDN 都能缓存命中；
+   * 数据重建后版本变化，URL 自然失效，不会读到旧数据。
+   * 未注入版本（本地开发）时退回时间戳，保证总是拿最新。
+   */
+  function _dataVersionQuery() {
+    var v = (win.BK_DATA_VERSION || '').toString().trim();
+    return v ? ('?v=' + encodeURIComponent(v)) : ('?t=' + Date.now());
   }
 
   /**

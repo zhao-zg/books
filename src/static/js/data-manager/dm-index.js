@@ -40,7 +40,8 @@
    * @param {boolean} [silent=false] 静默模式（不派发更新事件）
    */
   function _fetchRemoteIndex(silent) {
-    var url = buildUrl('books-index.json?t=' + Date.now());
+    // 索引随数据版本做缓存键：同版本命中缓存，新版本自动换 URL（见 _dataVersionQuery）
+    var url = buildUrl('books-index.json' + _dataVersionQuery());
     console.log('[DataManager] 远程加载全局索引: ' + url);
     return fetchWithRetry(url)
       .then(function (r) { return r.json(); })
@@ -97,6 +98,8 @@
           if (remoteVer > localVer) {
             console.log('[DataManager] 发现新版本（' + localVer + ' → ' + remoteVer + '），后台更新索引...');
             _cachedManifest = remoteManifest;
+            // 切到新版本号，随后的索引请求会带新的 ?v=，绕过旧缓存
+            win.BK_DATA_VERSION = String(remoteVer);
             storeSet(KEY_MANIFEST, remoteManifest);
             _fetchRemoteIndex(false); // 非静默：数据更新后通知渲染器
           }

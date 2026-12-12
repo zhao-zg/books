@@ -392,6 +392,9 @@
 
     <!-- 构建注入 APP_VERSION（main.py 替换），供 pwaCache 无网络建桶 -->
     <script>/* BK_APP_VERSION_INJECT */</script>
+    <!-- 构建注入数据版本（main.py 替换 zl-data/manifest.json 的 version），
+         前端据此给数据请求加 ?v=，同版本命中缓存、新版本自动失效 -->
+    <script>/* BK_DATA_VERSION_INJECT */</script>
 
     <!-- APK 更新（仅在 APP / PWA 中加载） -->
     <script>(function(){
@@ -412,6 +415,9 @@
     // BK_APP_VERSION_INJECT 占位符被 main.py 替换为 window.BK_APP_VERSION = 'x.y.z';
     // 未注入时默认空字符串，pwaCache 会降级到 fetchRemoteVersion
     window.BK_APP_VERSION = window.BK_APP_VERSION || '';
+    // BK_DATA_VERSION_INJECT 占位符被 main.py 替换为 window.BK_DATA_VERSION = '<数据版本>';
+    // 数据请求用它做缓存键（?v=），未注入（本地开发）时退回时间戳
+    window.BK_DATA_VERSION = window.BK_DATA_VERSION || '';
 
     // ── 核心资源 URL 列表（用于 PWA 缓存校验）────────────────────────────
     window.__bkCoreUrls = [
@@ -803,25 +809,49 @@
         });
     }
 
-    function verifyCacheIntegrity(targetVersion){
+    // 打开指定缓存桶（不存在则返回 null，不创建），不支持 caches.has 时退回 keys() 判断
+    function _openCacheIfExists(name){
+        if(!name) return Promise.resolve(null);
+        var hasP;
+        if(typeof caches.has === 'function'){
+            hasP = caches.has(name);
+        } else {
+            hasP = caches.keys().then(function(keys){ return keys.indexOf(name) !== -1; });
+        }
+        return hasP.then(function(has){ return has ? caches.open(name) : null; }).catch(function(){ return null; });
+    }
+
+    function verifyCacheIntegrity(targetVersion, bucketName){
         if(!('caches' in window))return Promise.resolve({ok:false,coverage:0,missingCore:0,missingCoreUrls:[]});
         var coreUrls=window.__bkCoreUrls||[];
-        // SW 全局 caches.match() 跨桶搜索：bk-main（运行时缓存）+ bk-data-{version}（安装桶）
+        // ★ 只校验目标数据桶（bk-data-{version}）：SW 的跨桶 caches.match() 会命中
+        //   旧版本桶或历史遗留桶，导致"新桶残缺/根本没写入"时也报 ✅ 缓存完整，
+        //   实际运行时仍是旧数据。
+        //   显式传入 bucketName（安装完成后校验）时严格只认该桶，桶不存在即判失败；
+        //   仅传版本号（启动自检，兼容旧版无版本桶的数据）时保留跨桶回退。
+        var strict = !!bucketName;
+        var scopeName = bucketName || (targetVersion ? 'bk-data-' + targetVersion : null);
         var checkUrls=coreUrls.filter(function(u){return u!=='./';});
-        return Promise.all(checkUrls.map(function(u){
-            return caches.match(u).then(function(r){
-                if(!r) return u;
-                // ★ 内容校验：非页面资源命中 text/html = 伪装页污染，按缺失处理。
-                //   只查"条目在不在"会导致更新后弹窗报 ✅，实际缓存全是伪装页。
-                if(!BK_HTML_ALLOWED[u]){
-                    var ct='';
-                    try{ ct=(r.headers.get('content-type'))||''; }catch(e){}
-                    return ct.indexOf('text/html')!==-1 ? u : null;
-                }
-                // 页面本体：确认不是服务端伪装页
-                return _bkIsBadCoreResponse(r, u).then(function(bad){ return bad ? u : null; });
-            });
-        })).then(function(results){
+        return _openCacheIfExists(scopeName).then(function(scopeCache){
+            return Promise.all(checkUrls.map(function(u){
+                if(!scopeCache && strict) return u;
+                var hitP = scopeCache
+                    ? scopeCache.match(u).catch(function(){ return null; })
+                    : caches.match(u);
+                return hitP.then(function(r){
+                    if(!r) return u;
+                    // ★ 内容校验：非页面资源命中 text/html = 伪装页污染，按缺失处理。
+                    //   只查"条目在不在"会导致更新后弹窗报 ✅，实际缓存全是伪装页。
+                    if(!BK_HTML_ALLOWED[u]){
+                        var ct='';
+                        try{ ct=(r.headers.get('content-type'))||''; }catch(e){}
+                        return ct.indexOf('text/html')!==-1 ? u : null;
+                    }
+                    // 页面本体：确认不是服务端伪装页
+                    return _bkIsBadCoreResponse(r, u).then(function(bad){ return bad ? u : null; });
+                });
+            }));
+        }).then(function(results){
             var missingUrls=results.filter(Boolean);
             var hits=checkUrls.length-missingUrls.length;
             var cov=checkUrls.length>0?hits/checkUrls.length:1;
@@ -921,10 +951,10 @@
         // mode: 'install' | 'update'
         // version: 可选，调用方可传入远端版本号
         // onProgress(ratio, done, total)
-        // 返回 Promise<{ok,total,failed}>
+        // 返回 Promise<{ok,total,failed,version,bucket}>
         // 版本号优先级：参数 version > 构建注入 BK_APP_VERSION > fetchRemoteVersion > 本地版本 > '0.0.0'
         // 首次安装：直接写入 bk-data-{version}
-        // 更新：写新桶 bk-data-{newVersion}，全量成功后删旧桶——切换桶
+        // 更新：写新桶 bk-data-{newVersion}，全量成功后删除所有其它 bk-data-* 桶——切换桶
         //       中途断网/失败则旧桶完好不动，下次重试
         function install(mode, onProgress, version) {
             // 1. 确定版本号
@@ -943,7 +973,19 @@
                 var oldBucket = null;
                 try { oldBucket = localStorage.getItem(LS_BUCKET) || null; } catch(e) {}
 
-                return cacheFullInto(newBucket, onProgress).then(function(res){
+                // ★ 新桶名已存在但不是「当前在用桶」：通常是上次中途失败留下的半成品。
+                //   先删掉再填，否则失败 URL 的旧条目会残留并与新条目混在一个桶里，
+                //   SW 跨桶 caches.match() 命中它 → 表现为"重新缓存后内容还是旧的"。
+                var preClean = (newBucket !== oldBucket && ('caches' in window))
+                    ? caches.delete(newBucket).catch(function(){})
+                    : Promise.resolve();
+
+                return preClean.then(function(){
+                    return cacheFullInto(newBucket, onProgress);
+                }).then(function(res){
+                    res = res || {};
+                    res.version = ver;
+                    res.bucket = newBucket;
                     if(res.failed > 0) {
                         // 有失败：保留旧桶（可重试）。
                         // ★ 版本号未变时 newBucket === oldBucket，此时删除会抹掉
@@ -954,13 +996,14 @@
                         }
                         return caches.delete(newBucket).catch(function(){}).then(function(){ return res; });
                     }
-                    // 全量成功：记录新桶名和版本号，删旧桶
+                    // 全量成功：记录新桶名和版本号，再清理所有其它数据桶
                     try { localStorage.setItem(LS_BUCKET, newBucket); } catch(e) {}
                     setLocalVersion(ver);
-                    if(oldBucket && oldBucket !== newBucket) {
-                        return caches.delete(oldBucket).catch(function(){}).then(function(){ return res; });
-                    }
-                    return res;
+                    // ★ 关键修复：只删 localStorage 记录的那一个旧桶不够——
+                    //   历史遗留桶（更早版本、中途失败的桶）会继续被 SW 的全局
+                    //   caches.match() 命中，表现为"重新缓存/更新后仍是旧数据"。
+                    //   这里兜底清掉所有非当前桶，保证缓存里只剩最新一份数据。
+                    return deleteOldBuckets(newBucket).then(function(){ return res; });
                 });
             });
         }
@@ -1035,6 +1078,27 @@
         });
     }
 
+    // ★ 重新缓存/更新后刷新本地数据层缓存（索引 + 书城书籍正文）。
+    //   Cache Storage 里的数据桶换新了，但 DataManager 的 localforage 缓存
+    //   （zl_index / zl_manifest / zl_book:* / zl_ci:*）不会随之更新，
+    //   表现为"缓存已是最新，书城条目/正文却还是旧的"。
+    //   只清数据缓存，用户数据（划线、进度、设置、导入书）保留。
+    function refreshLocalDataCaches(){
+        try{
+            var dm = window.DataManager;
+            if(dm && typeof dm.purgeDataCache === 'function'){
+                return dm.purgeDataCache().then(function(r){
+                    console.log('[PWA缓存] 本地数据缓存已刷新:', r);
+                }).catch(function(e){
+                    console.warn('[PWA缓存] 本地数据缓存刷新失败:', e && e.message);
+                });
+            }
+        }catch(e){
+            console.warn('[PWA缓存] 本地数据缓存刷新异常:', e && e.message);
+        }
+        return Promise.resolve();
+    }
+
     function showMandatoryInstallDialog(mode,targetVersion,onComplete){
         if(document.getElementById('bkInstallMask'))return;
         var icons={install:'📦',update:'🔄'};
@@ -1058,8 +1122,38 @@
         //   中止后台 Promise 链（不 SKIP_WAITING、不 reload、不回调 onComplete），
         //   防止"以为取消了更新，结果缓存完成后仍被强制刷新到新版本"。
         var cancelled=false;
+        function _releaseInstallLock(){
+            // 安装结束（成功/失败/取消）后恢复正常导航行为，
+            // 否则 SW 首次激活的 controllerchange 会被永久吞掉。
+            window.__bkUpdateInProgress=false;
+        }
+        function _showRetry(failedCount, result){
+            var msg;
+            if(!result){
+                // install 阶段就失败：残缺的新桶已被丢弃，旧桶保留。
+                msg='\u26A0 有 '+(failedCount||0)+' 个资源下载失败';
+            } else {
+                msg='\u26A0 部分资源未完整\uff08'+Math.round((result.coverage||0)*100)+'%\uff09';
+                if(result.missingCore&&result.missingCore>0){
+                    msg+='\n缺少核心资源 '+result.missingCore+' 个';
+                    if(result.missingCoreUrls&&result.missingCoreUrls.length)msg+='\uff1a'+result.missingCoreUrls.slice(0,3).map(function(u){return u.split('/').pop();}).join('\u3001')+(result.missingCoreUrls.length>3?'...':'');
+                    // ★ 大面积缺失基本不是网络问题，而是服务端对 App/PWA 请求仍返回伪装页
+                    if(result.missingCore>20){
+                        msg+='\n⚠ 大面积缺失：服务端可能仍在返回伪装页，请确认部署包内 /bk-disguise.json 的 enabled 为 false，或已设置环境变量 BK_DISGUISE=0';
+                    }
+                }
+            }
+            msg+='\n请重试';
+            if(statusEl){statusEl.textContent=msg;statusEl.style.whiteSpace='pre-line';}
+            if(retryBtn)retryBtn.style.display='block';
+            _releaseInstallLock();
+        }
         function doInstall(){
             cancelled=false;
+            // ★ 安装期间禁止 controllerchange 触发 reload：
+            //   清理数据后 SW 是全新注册的，激活后会 clients.claim() 并触发
+            //   controllerchange，旧逻辑会立刻 reload，把正在跑的缓存重建打断。
+            window.__bkUpdateInProgress=true;
             if(retryBtn)retryBtn.style.display='none';
             if(progressBar)progressBar.style.width='0%';
             if(statusEl)statusEl.textContent='开始缓存资源...';
@@ -1069,16 +1163,31 @@
                 if(progressBar)progressBar.style.width=pct+'%';
                 if(statusEl)statusEl.textContent='缓存资源：'+pct+'% ('+done+'/'+total+')…';
             }, targetVersion).then(function(res){
-                if(cancelled)return;
+                if(cancelled)return null;
+                // ★ 下载阶段就有失败：install 已丢弃残缺新桶并保留旧桶，
+                //   此时再去"验证"只会跨桶命中旧数据 → 误报"缓存完整"。
+                if(res && res.failed > 0){
+                    _showRetry(res.failed, null);
+                    return null;
+                }
                 if(progressBar)progressBar.style.width='100%';
                 if(statusEl)statusEl.textContent='✓ 下载完成，正在验证...';
-                return verifyCacheIntegrity(targetVersion).then(function(result){
+                // ★ 只校验本次写入的桶（bucket），不再跨桶匹配旧数据
+                return verifyCacheIntegrity(res && res.version, res && res.bucket).then(function(result){
                     return {res: res, result: result};
                 });
             }).then(function(data){
-                if(cancelled)return;
+                if(cancelled || !data) return null;
                 var result=data.result;
-                if(result.ok){
+                if(!result.ok){
+                    _showRetry(0, result);
+                    return null;
+                }
+                if(statusEl)statusEl.textContent='✓ 缓存完整，正在刷新数据...';
+                // ★ Cache Storage 换了新数据，但 DataManager 的 localforage 索引/正文
+                //   不会自动更新 —— 不清它就会出现"缓存已是最新，书城/正文仍是旧的"。
+                return refreshLocalDataCaches().then(function(){
+                    if(cancelled) return null;
                     if(onComplete){
                         // ★ 有 onComplete 回调（如 APK 场景 / recache 场景）：
                         //   先展示"完成"状态 800ms 再关闭，让用户看到进度走到 100%，
@@ -1088,33 +1197,26 @@
                         setTimeout(function(){
                             if(cancelled)return;
                             closeInstall();
+                            _releaseInstallLock();
                             if(onComplete) onComplete();
                         },800);
                     }else{
                         if(statusEl)statusEl.textContent='✅ 缓存完整，即将重载...';
                         if(progressBar)progressBar.style.width='100%';
+                        // reload 会重置页面状态，无需 _releaseInstallLock()
                         setTimeout(function(){if(cancelled)return;window.location.reload();},1200);
                     }
-                }else{
-                    // 缓存不完整时不删旧桶，用户可重试
-                    var msg='\u26A0 部分资源未完整\uff08'+Math.round((result.coverage||0)*100)+'%\uff09';
-                    if(result.missingCore&&result.missingCore>0){
-                        msg+='\n缺少核心资源 '+result.missingCore+' 个';
-                        if(result.missingCoreUrls&&result.missingCoreUrls.length)msg+='\uff1a'+result.missingCoreUrls.slice(0,3).map(function(u){return u.split('/').pop();}).join('\u3001')+(result.missingCoreUrls.length>3?'...':'');
-                        // ★ 大面积缺失基本不是网络问题，而是服务端对 App/PWA 请求仍返回伪装页
-                        if(result.missingCore>20){
-                            msg+='\n⚠ 大面积缺失：服务端可能仍在返回伪装页，请确认部署包内 /bk-disguise.json 的 enabled 为 false，或已设置环境变量 BK_DISGUISE=0';
-                        }
-                    }
-                    msg+='\n请重试';
-                    if(statusEl){statusEl.textContent=msg;statusEl.style.whiteSpace='pre-line';}
-                    if(retryBtn)retryBtn.style.display='block';
-                }
-            }).catch(function(err){if(cancelled)return;if(statusEl)statusEl.textContent='\u26A0 出错\uff1a'+(err&&err.message||'未知')+'\uff0c请重试';if(retryBtn)retryBtn.style.display='block';});
+                });
+            }).catch(function(err){
+                if(cancelled)return;
+                if(statusEl)statusEl.textContent='\u26A0 出错\uff1a'+(err&&err.message||'未知')+'\uff0c请重试';
+                if(retryBtn)retryBtn.style.display='block';
+                _releaseInstallLock();
+            });
         }
         if(retryBtn)retryBtn.addEventListener('click',doInstall);
         var laterBtn=document.getElementById('bkInstallLater');
-        if(laterBtn)laterBtn.addEventListener('click',function(){cancelled=true;closeInstall();});
+        if(laterBtn)laterBtn.addEventListener('click',function(){cancelled=true;closeInstall();_releaseInstallLock();});
         // 无论是首次安装还是更新，都自动开始缓存
         // （update 模式下用户已在更新对话框中确认"立即更新"，无需再手动点"重试"）
         doInstall();
@@ -1134,17 +1236,13 @@
                 // 遮罩已由 closeInstall() 关闭，此处仅做收尾（如刷新书架）
                 try{var ev=new Event('bk_cache_rebuilt');window.dispatchEvent(ev);}catch(e){}
             }
-            fetch('./version.json?t='+Date.now(),{cache:'no-store'})
-                .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-                .then(function(v){
-                    var ver=v.version||v.apk_version||'dev';
-                    showMandatoryInstallDialog('install',ver,_recacheOnComplete);
-                })
-                .catch(function(){
-                    // 离线时无法获取版本，用构建注入 BK_APP_VERSION 兜底，再降级时间戳
-                    var ver=(window.BK_APP_VERSION)||Date.now().toString();
-                    showMandatoryInstallDialog('install',ver,_recacheOnComplete);
-                });
+            // ★ 立刻弹进度框，不再先 fetch version.json：
+            //   清理数据时 SW 已注销、缓存已清空，这里越早开始越好。
+            //   版本号优先用构建注入值（与线上一致，无需网络）；未注入时
+            //   install() 内部会自己竞速拉 version.json，不阻塞进度条出现。
+            //   同时置安装锁，防止新 SW 激活时的 controllerchange 把重建打断。
+            window.__bkUpdateInProgress=true;
+            showMandatoryInstallDialog('install', window.BK_APP_VERSION || null, _recacheOnComplete);
             return;
         }
         if(!BK_ENV.isStandalone||BK_ENV.isCapacitorApp||!('caches' in window))return;
@@ -1208,6 +1306,16 @@
                 }
             }
         } else {
+        // ★ 清理数据后重建缓存：不等 SW 注册/激活，立刻进入重建流程。
+        //   旧逻辑要等 navigator.serviceWorker.ready —— 清理数据时 SW 刚被注销，
+        //   ready 要等新 SW 安装 + 全量预缓存（数百个 URL，数秒到数十秒），
+        //   用户看到的就是"点了清理数据，过好几秒才弹缓存进度条"。
+        //   重建进度框自己的请求带 cache:'no-cache'，不依赖 SW 接管，可以先跑。
+        var _recacheAtBoot=false;
+        try{_recacheAtBoot=sessionStorage.getItem('bk_recache_after_clear')==='1';}catch(e){}
+        if(_recacheAtBoot){
+            try{checkPwaStartupCache();}catch(e){console.warn('[PWA] 清理数据后重建缓存启动失败:',e&&e.message);}
+        }
         navigator.serviceWorker.register('./sw.js').then(function(reg){
             // ★ 仅在开启自动检查更新时主动检查 SW 更新
             if(window.BK&&window.BK.shouldAllowNetworkRequest&&window.BK.shouldAllowNetworkRequest()) reg.update().catch(function(){});
@@ -1221,7 +1329,10 @@
                 });
             });
             return navigator.serviceWorker.ready;
-        }).then(function(){checkPwaStartupCache();}).catch(function(e){console.error('[SW]',e);});
+        }).then(function(){
+            // recache 场景已在启动时立即触发，不重复执行
+            if(!_recacheAtBoot) checkPwaStartupCache();
+        }).catch(function(e){console.error('[SW]',e);});
         var refreshing=false;
         navigator.serviceWorker.addEventListener('controllerchange',function(){
             if(refreshing)return;
