@@ -2,36 +2,23 @@
 
   /**
    * 加载全局索引 books-index.json
-   * 策略：本地数据源优先使用缓存（数据随 APK 打包，始终最新）；
-   *        远程数据源优先拉取远程（确保数据最新），失败则用缓存。
+   * 策略：**缓存优先**（离线可用优先）。有缓存就直接用，不发任何网络请求；
+   *       只有「没有缓存」（首次安装）才必须联网拉取。
+   *       数据更新走显式入口：设置页「检查更新」→ checkIndexUpdate()，
+   *       或开启「自动检查更新」后的静默探测（shouldAllowNetworkRequest 门控）。
    * 返回 { series: [...], books: [...] }
    */
   function loadIndex() {
-    // 判断当前是否为本地数据源
-    var isLocal = DATA_BASE_URL && (DATA_BASE_URL.charAt(0) === '.' || DATA_BASE_URL.charAt(0) === '/');
-    if (isLocal) {
-      // 本地数据源：缓存优先，后台静默检查更新
-      return storeGet(KEY_INDEX).then(function (cached) {
-        if (cached) {
-          _cachedIndex = cached;
-          console.log('[DataManager] 使用缓存索引（' + ((cached.books || []).length) + ' 本书）');
-          _silentCheckUpdate();
-          return cached;
-        }
-        return _fetchRemoteIndex();
-      });
-    }
-    // 远程数据源：优先拉取最新数据
-    return _fetchRemoteIndex().catch(function (remoteErr) {
-      console.warn('[DataManager] 远程加载失败，尝试使用缓存:', remoteErr.message);
-      return storeGet(KEY_INDEX).then(function (cached) {
-        if (cached) {
-          _cachedIndex = cached;
-          console.log('[DataManager] 使用缓存索引（' + ((cached.books || []).length) + ' 本书）');
-          return cached;
-        }
-        throw remoteErr;
-      });
+    return storeGet(KEY_INDEX).then(function (cached) {
+      // 缓存有效（有书）才直接用；空索引视为需要重新拉取
+      if (cached && (cached.books || []).length) {
+        _cachedIndex = cached;
+        console.log('[DataManager] 使用缓存索引（' + ((cached.books || []).length) + ' 本书）');
+        _silentCheckUpdate();
+        return cached;
+      }
+      // 无缓存 / 空缓存：首次启动必须联网
+      return _fetchRemoteIndex();
     });
   }
 
@@ -130,11 +117,14 @@
   }
 
   /**
-   * 检查索引是否需要更新（通过 manifest.json version）
-   * 返回 { needUpdate: boolean, remoteVersion, localVersion }
+   * 手动检查数据更新（设置页「检查更新」/ 重新缓存流程调用）。
+   *
+   * 这是**唯一**会主动联网刷新索引的入口（另外就是开启「自动检查更新」后的静默探测）。
+   * 发现新版本时：切换 BK_DATA_VERSION → 拉新索引 → 派发 zl:index-updated。
+   * 返回 { needUpdate, updated, remoteVersion, localVersion }
    */
   function checkIndexUpdate() {
-    if (win.__BK_LOCAL_DEV__) return Promise.resolve({ needUpdate: false });
+    if (win.__BK_LOCAL_DEV__) return Promise.resolve({ needUpdate: false, updated: false });
     var url = buildUrl('manifest.json?t=' + Date.now());
     console.log('[DataManager] 检查清单更新: ' + url);
     return fetchWithRetry(url)
@@ -146,21 +136,34 @@
           var needUpdate = remoteVer > localVer;
           console.log('[DataManager] 清单版本: 远程=' + remoteVer + ' 本地=' + localVer +
             ' 需要更新=' + needUpdate);
-          // 更新缓存的 manifest
           _cachedManifest = remoteManifest;
           return storeSet(KEY_MANIFEST, remoteManifest).then(function () {
-            return {
-              needUpdate: needUpdate,
-              remoteVersion: remoteVer,
-              localVersion: localVer,
-              manifest: remoteManifest
-            };
+            if (!needUpdate) {
+              return {
+                needUpdate: false,
+                updated: false,
+                remoteVersion: remoteVer,
+                localVersion: localVer,
+                manifest: remoteManifest
+              };
+            }
+            // 切到新版本号，索引请求会带新的 ?v=，绕过旧缓存
+            win.BK_DATA_VERSION = String(remoteVer);
+            return _fetchRemoteIndex(false).then(function () {
+              return {
+                needUpdate: true,
+                updated: true,
+                remoteVersion: remoteVer,
+                localVersion: localVer,
+                manifest: remoteManifest
+              };
+            });
           });
         });
       })
       .catch(function (err) {
         console.error('[DataManager] 检查清单更新失败:', err);
-        return { needUpdate: false, remoteVersion: 0, localVersion: 0, error: err.message };
+        return { needUpdate: false, updated: false, remoteVersion: 0, localVersion: 0, error: err.message };
       });
   }
 

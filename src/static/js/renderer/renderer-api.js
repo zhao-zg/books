@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── 渲染器对象 ──────────────────────────────────────────────────────
 
@@ -253,6 +253,14 @@
             } else if (action === 'check-update') {
               // ★ 手动检查更新——临时允许网络请求
               var _doCheck = function() {
+                // ★ 数据索引也是缓存优先，手动检查时一并刷新（否则重启仍读旧索引）
+                if (win.DataManager && win.DataManager.checkIndexUpdate) {
+                  win.DataManager.checkIndexUpdate().then(function (r) {
+                    if (r && r.updated) console.log('[BK] 数据索引已更新: ' + r.remoteVersion);
+                  }).catch(function (e) {
+                    console.warn('[BK] 数据索引检查失败:', e && e.message);
+                  });
+                }
                 // ★ 拉取远程配置，维护 sponsor_enabled
                 if (win.AppUpdate && win.AppUpdate.fetchRemoteConfig) {
                   win.AppUpdate.fetchRemoteConfig();
