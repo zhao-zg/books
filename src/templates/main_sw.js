@@ -3,100 +3,41 @@
  * App 版本: {{APP_VERSION}}
  * Build: {{BUILD_ID}}
  *
- * 缓存策略（v4，数据桶版本化 + 静态桶固定名）：
- *  - CACHE_NAME 固定为 'bk-main'，不带版本号（SW 运行时缓存：cache.put 覆盖更新）
- *  - 数据缓存桶由页面 pwaCache 管理（bk-data-{version} 切换桶方案），SW 不参与其生命周期
- *  - SW activate 零清理：不删除任何缓存（含旧版数据桶），只做 clients.claim() 接管页面
- *  - SW 字节变化检测由每次构建注入的 Build ID 驱动
- *  - 核心资源（HTML/JS/CSS/图标）安装时预缓存到 bk-main
- *  - 书籍 JSON 数据由 data-manager.js 通过 localforage 管理，SW 不介入
- *  - data CDN 索引文件（books-index.json / manifest.json）使用 stale-while-revalidate
- *  - 版本检测文件（version.json）始终走网络
+ * 缓存策略（v5，安装包由页面进度条统一安装）：
+ *  - 应用资源只有一份「安装包」：bk-data-{version}（页面 BK.pwaCache.install 写入，
+ *    全量成功后才写完成标记 ./__bk_bundle__）。SW 不再预缓存应用资源，
+ *    避免 SW 与页面进度条各自下载一遍（旧模型每次部署约 12MB 重复下载）。
+ *  - bk-main 退化为纯运行时缓存（图片 / PDF 资源 / 按需资源），
+ *    应用资源一律优先从安装包读取，所以 bk-main 里的旧副本不会遮挡新版本；
+ *    一次性迁移完成后会删掉它（当时它存的是整份旧应用）。
+ *  - SW install 不做全量预缓存；activate 不参与版本管理（只 claim）。
+ *  - 旧模型迁移（一次性）：老用户的页面只会在「SW 刷新 bk-main」时拿到新代码，
+ *    因此当存在活跃 worker 且还没有完成标记的安装包时，install 会把整份清单
+ *    写进 bk-data-{APP_VERSION} 并打标记，activate 时删掉旧的 bk-main。
+ *    迁移完成后一律由页面进度条安装（新页面会在检测到待激活的新 SW 时提示安装）。
+ *  - 版本检测文件（version.json）与运行时配置始终走网络。
+ *  - 应用包内的数据索引（zl-data/books-index.json 等）由 data-manager 以
+ *    cache:'no-cache' 请求，SW 不介入，避免旧缓存遮挡新数据。
  */
 
 const CACHE_NAME = 'bk-main';
 const DATA_CACHE_PREFIX = 'bk-data-';
+// 安装包完成标记：由「最后一个写入」保证包完整，SW 也据此判断是否需要迁移
+const BUNDLE_MARKER = './__bk_bundle__';
+// 本 SW 对应的应用版本（构建时注入，供迁移路径命名安装包）
+const APP_VERSION = '{{APP_VERSION}}';
 
 const CONFIG = {
   TIMEOUT: 5000,
   CACHEABLE_TYPES: ['basic', 'cors']
 };
 
-// 首屏启动必需资源（无 defer 的阻塞脚本 + 首屏 CSS + 启动 Vendor + 图标），
-// 保证首次进入不白屏。应用完整资源清单则在每次 SW 更新时刷新。
-// ⚠ 此列表须为 index.html 中 __bkCoreUrls 的子集，构建时会校验。
-const PRECACHE_URLS = [
-  './',
-  './index.html',
-  './manifest.json',
-  // JS（无 defer 的阻塞启动脚本：数据层 + 渲染链 + 导航）
-  './js/back-stack.js',
-  './js/data-manager/dm-shared.js',
-  './js/data-manager/dm-storage.js',
-  './js/data-manager/dm-index.js',
-  './js/data-manager/dm-download.js',
-  './js/data-manager/dm-book-ops.js',
-  './js/data-manager/dm-api.js',
-  './js/background-download.js',
-  './js/renderer/renderer-shared.js',
-  './js/renderer/renderer-utils.js',
-  './js/renderer/renderer-data.js',
-  './js/renderer/renderer-progress.js',
-  './js/renderer/renderer-content.js',
-  './js/renderer/renderer-carousel.js',
-  './js/renderer/renderer-city-helpers.js',
-  './js/renderer/renderer-toc-drawer.js',
-  './js/renderer/renderer-shelf.js',
-  './js/renderer/renderer-city.js',
-  './js/renderer/renderer-api.js',
-  './js/shelf.js',
-  './js/bible-books-meta.js',
-  './js/ref-parser.js',
-  './js/ref-detector.js',
-  './js/router.js',
-  './js/remote-config.js',
-  './js/webdav-presets.js',
-  './js/theme-toggle.js',
-  './js/speech.js',
-  './js/nav-stack/nav-back.js',
-  './js/nav-stack/nav-float-bar.js',
-  './js/image-utils.js',
-  './js/app-lifecycle.js',
-  // Vendor（启动必须，无 defer）
-  './vendor/localforage.min.js',
-  // CSS（首屏布局必需）
-  './css/style/css-variables.css',
-  './css/style/css-base.css',
-  './css/style/css-toc-drawer.css',
-  './css/style/css-settings.css',
-  './css/style/css-reader.css',
-  './css/style/css-epub.css',
-  './css/style/css-reader-views.css',
-  './css/style/css-highlight.css',
-  './css/style/css-popups.css',
-  './css/style/css-navigation.css',
-  './css/style/css-shelf.css',
-  './css/style/css-drawers.css',
-  './css/style/css-responsive.css',
-  // 图标
-  './icons/icon-120.png',
-  './icons/icon-152.png',
-  './icons/icon-16.png',
-  './icons/icon-167.png',
-  './icons/icon-180.png',
-  './icons/icon-192.png',
-  './icons/icon-32.png',
-  './icons/icon-512.png',
-  './icons/icon.png'
-];
-
-// 页面完整资源清单由构建脚本从 index.html 注入。
-// SW 更新时刷新固定名缓存，避免旧 bk-main 条目遮挡新版数据桶。
+// 旧模型迁移用清单（构建时由 index.html 的 __bkCoreUrls 注入，含 data/ 与全部静态资源）。
+// 仅用于一次性迁移，不再参与日常预缓存；迁移完成后由页面进度条安装。
 const APP_CORE_URLS = [/* __APP_CORE_URLS__ */];
 
-// vendor/cmaps + vendor/standard_fonts 的文件列表由构建脚本扫描并注入。
-// 独立于应用资源清单预缓存，失败不阻塞 SW 安装。
-// 确保首次离线打开中文 PDF 时 CJK 字体映射和标准字体可用。
+// vendor/cmaps + vendor/standard_fonts + KaTeX woff2，构建时扫描注入。
+// 同为旧模型迁移清单的一部分（保证首次离线打开中文 PDF 可用）。
 const VENDOR_CMAP_FONT_URLS = [/* __VENDOR_PRECACHE_URLS__ */];
 
 // --------------------------------------------------------------------------
@@ -108,6 +49,7 @@ const HTML_OK_URLS = ['./', './index.html'];
 
 async function cacheUrls(cache, urls) {
   const batchSize = 6;
+  let failed = 0;
   for (let i = 0; i < urls.length; i += batchSize) {
     const batch = urls.slice(i, i + batchSize);
     await Promise.all(batch.map(async url => {
@@ -127,37 +69,140 @@ async function cacheUrls(cache, urls) {
         }
         await cache.put(url, res);
       } catch (e) {
+        failed++;
         console.warn('[SW] Cache refresh failed:', url, e);
       }
     }));
   }
+  return { failed: failed };
+}
+
+// ── 安装包（bk-data-*）辅助 ────────────────────────────────────────────
+// 完成标记由安装流程最后写入，因此「有标记 = 整包可用」。
+// 只有唯一的当前包会保留标记（切换成功后会删掉旧包）。
+
+function _bundleVersion(name) {
+  return String(name || '').replace(DATA_CACHE_PREFIX, '');
+}
+
+function _compareBundle(a, b) {
+  const pa = _bundleVersion(a).replace(/^v/, '').split('.').map(Number);
+  const pb = _bundleVersion(b).replace(/^v/, '').split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d > 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** 找到完整的安装包（优先版本号最高的），没有返回 null */
+async function findCompleteBundle() {
+  try {
+    const keys = await caches.keys();
+    const names = keys.filter(k => k.indexOf(DATA_CACHE_PREFIX) === 0).sort(_compareBundle);
+    for (const name of names) {
+      try {
+        const cache = await caches.open(name);
+        if (await cache.match(BUNDLE_MARKER)) return { name: name, cache: cache };
+      } catch (e) { /* 单个包损坏时继续看下一个 */ }
+    }
+  } catch (e) { /* caches 不可用 */ }
+  return null;
+}
+
+/** 删除除 keepName 之外的所有安装包 */
+async function deleteOtherBundles(keepName) {
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys
+      .filter(k => k.indexOf(DATA_CACHE_PREFIX) === 0 && k !== keepName)
+      .map(k => caches.delete(k)));
+  } catch (e) {}
+}
+
+// 当前安装包（记忆化）。页面装好新包后会 postMessage(BK_BUNDLE_UPDATED) 让其失效。
+// ★ 只记忆「找到了」的结果：首次安装完成前会短暂没有包，不能把 null 缓存下来，
+//   否则会一直走 bk-main/网络，直到 SW 被回收重启。
+let _activeBundle = null;
+
+async function getActiveBundle() {
+  if (_activeBundle) return _activeBundle;
+  const found = await findCompleteBundle();
+  if (found) _activeBundle = found;
+  return found;
+}
+
+function invalidateBundle() {
+  _activeBundle = null;
+}
+
+/**
+ * 旧模型一次性迁移：把整份清单写进版本化安装包并打完成标记，同时删掉旧的 bk-main。
+ * 老用户的页面只会在「SW 刷新 bk-main」时拿到新代码，所以这一步必须由 SW 完成；
+ * 迁移完成后由页面进度条接管安装。
+ * 返回 true 表示迁移成功。
+ */
+async function migrateLegacyCache() {
+  const bucketName = DATA_CACHE_PREFIX + (APP_VERSION || 'legacy');
+  const urls = Array.from(new Set(
+    APP_CORE_URLS.concat(VENDOR_CMAP_FONT_URLS).filter(u => u && u !== BUNDLE_MARKER)
+  ));
+  if (!urls.length) return false;
+  const cache = await caches.open(bucketName);
+  const res = await cacheUrls(cache, urls);
+  if (res.failed > 0) {
+    // 不完整：删掉半成品包（没有标记本来就永远不会被命中），保留旧缓存，下次重试
+    console.warn('[SW] 迁移未完成（' + res.failed + ' 个资源失败），本次不切换');
+    await caches.delete(bucketName).catch(() => {});
+    return false;
+  }
+  await cache.put(BUNDLE_MARKER, new Response(String(APP_VERSION || '1'), {
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+  }));
+  // 保证命中这份新包（旧包会按创建顺序抢先命中）
+  await deleteOtherBundles(bucketName);
+  // 旧 bk-main 里是整份旧应用，迁移后已无人使用（SW 优先读安装包）：
+  // 在这里删而不是等 activate —— install 与 activate 不一定在同一个 worker 实例，
+  // 靠实例变量判断会漏删，白白占着十几 MB。
+  try { await caches.delete(CACHE_NAME); } catch (e) {}
+  return true;
 }
 
 self.addEventListener('install', event => {
   event.waitUntil(
     (async () => {
+      let migrated = false;
+      let installFailed = false;
       try {
-        const cache = await caches.open(CACHE_NAME);
-        const appUrls = Array.from(new Set(PRECACHE_URLS.concat(APP_CORE_URLS)));
-        await cacheUrls(cache, appUrls);
-        // vendor 列表与 APP_CORE_URLS 存在重叠（9 个 KaTeX woff2 两边都登记），
-        // 去重后再抓，避免每次安装/更新把它们用 cache:'reload' 重下两遍。
-        const vendorUrls = VENDOR_CMAP_FONT_URLS.filter(url => appUrls.indexOf(url) === -1);
-        await cacheUrls(cache, vendorUrls);
+        // 只有「已安装过的老用户」（存在活跃 worker）才做迁移；
+        // 全新安装一律交给页面进度条，避免重复下载。
+        const hasActive = !!self.registration.active;
+        if (hasActive) {
+          const existing = await findCompleteBundle();
+          if (!existing) {
+            migrated = await migrateLegacyCache();
+            installFailed = !migrated;
+          }
+        }
       } catch (e) {
-        // 预缓存失败不阻塞安装（部分资源可能暂时不可用）
+        console.warn('[SW] 迁移异常（保留现有缓存）:', e);
+        installFailed = true;
       }
-      // 快速激活：install 完成后立即 skipWaiting，让新版 SW 尽快接管页面
-      // 缓存版本管理由页面 pwaCache 切换桶方案控制，SW 不参与
-      self.skipWaiting();
+      // 迁移成功必须立刻接管并让页面刷新到新版本；
+      // 常规更新则等页面把安装包装好后通过 SKIP_WAITING 显式激活，
+      // 避免「新 SW 抢跑、应用包还是旧的」中途状态。
+      if (migrated) {
+        try { self.skipWaiting(); } catch (e) {}
+      }
+      // 迁移失败必须让 install 失败：否则新 SW 会一直 waiting，
+      // 而老页面没有「待激活新 SW」的提示逻辑，会永远停在旧版本。
+      // 失败后浏览器下次检查更新会自动重试。
+      if (installFailed) throw new Error('legacy migration incomplete');
     })()
   );
 });
 
 self.addEventListener('activate', event => {
-  // SW 只管缓存读写，不负责版本管理。
-  // 旧缓存清理由应用层 cacheAllBooks 的"先建后删"流程控制，
-  // SW activate 不删任何缓存，避免升级中途退出导致离线失效。
   event.waitUntil(
     (async () => {
       try {
@@ -348,12 +393,23 @@ self.addEventListener('fetch', event => {
       return;
     }
 
-    // ── 默认策略：缓存优先，未命中则网络取并写缓存 ──────────────────
+    // ── 默认策略：安装包 → 运行时缓存 → 网络 ────────────────────────
+    // 应用资源只认「有完成标记的安装包」：安装中途的新包没有标记，
+    // 因此不会被命中，页面在整个安装期间继续用旧包（切换是原子的）。
     event.respondWith((async () => {
       try {
-        // 1. 缓存优先 (尝试原始 URL 和规范化 URL)
-        //    ★ 伪装页污染防御：缓存命中但为伪装页 HTML 时丢弃，走网络取真实内容
-        let cached = await caches.match(request) || await caches.match(normalizedUrl);
+        // 1. 应用安装包优先（bk-data-*，取版本最高且有完成标记的包）
+        let cached = null;
+        try {
+          const bundle = await getActiveBundle();
+          if (bundle) {
+            cached = (await bundle.cache.match(request)) || (await bundle.cache.match(normalizedUrl));
+          }
+        } catch (e) {}
+        // 2. 运行时缓存（bk-main：图片 / 字体 / 按需资源）
+        if (!cached) {
+          cached = await caches.match(request) || await caches.match(normalizedUrl);
+        }
         if (cached) {
           if (request.mode === 'navigate') {
             // 页面导航：真页面 HTML 与伪装页 HTML 同为 text/html，需读 body 区分
@@ -434,6 +490,12 @@ self.addEventListener('message', event => {
   if (!event.data) return;
 
   if (event.data.type === 'SKIP_WAITING') self.skipWaiting();
+
+  // 页面把新的安装包装好（写完完成标记）后通知：让 SW 丢掉记忆化的当前包
+  if (event.data.type === 'BK_BUNDLE_UPDATED') {
+    invalidateBundle();
+    event.waitUntil(getActiveBundle());
+  }
 
   if (event.data.type === 'CLEAR_ALL_CACHES') {
     event.waitUntil(

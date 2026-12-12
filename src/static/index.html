@@ -392,6 +392,9 @@
 
     <!-- 构建注入 APP_VERSION（main.py 替换），供 pwaCache 无网络建桶 -->
     <script>/* BK_APP_VERSION_INJECT */</script>
+    <!-- 构建注入 vendor 预缓存清单（cmaps / standard_fonts / KaTeX woff2）：
+         这些是中文 PDF / 公式渲染资源，并入安装包清单，随进度条一起下载。 -->
+    <script>/* BK_VENDOR_URLS_INJECT */</script>
     <!-- 构建注入数据版本（main.py 替换 zl-data/manifest.json 的 version），
          前端据此给数据请求加 ?v=，同版本命中缓存、新版本自动失效 -->
     <script>/* BK_DATA_VERSION_INJECT */</script>
@@ -483,6 +486,26 @@
     //    （远程 fetch 可能因网络/超时失败，导致安装对话框误报"缺少核心资源"）
     window.__bkCoreUrls.push('./zl-data/books-index.json');
     window.__bkCoreUrls.push('./zl-data/manifest.json');
+
+    // 构建注入的 vendor 清单（cmaps / standard_fonts / KaTeX 字体）并入安装包：
+    // v5 起 SW 不再预缓存，这些资源必须由进度条安装，否则首次离线打开中文 PDF 会缺字。
+    if (window.__BKVendorUrls && window.__BKVendorUrls.length) {
+        for (var _bkv = 0; _bkv < window.__BKVendorUrls.length; _bkv++) {
+            window.__bkCoreUrls.push(window.__BKVendorUrls[_bkv]);
+        }
+    }
+    // 去重：vendor 里的 KaTeX woff2 与上方手写清单有 9 项重叠，
+    // 不去重会被缓存流程重复下载/重复校验。
+    (function(){
+        var seen = {}, uniq = [];
+        for (var i = 0; i < window.__bkCoreUrls.length; i++) {
+            var u = window.__bkCoreUrls[i];
+            if (!u || seen[u]) continue;
+            seen[u] = 1;
+            uniq.push(u);
+        }
+        window.__bkCoreUrls = uniq;
+    })();
 
     // ── 环境检测 ──────────────────────────────────────────────────────────
     var BK_ENV = (function(){
@@ -859,11 +882,13 @@
         }).catch(function(){return{ok:false,coverage:0,missingCore:0,missingCoreUrls:[]};});
     }
 
-    // ── PWA 缓存管理（数据缓存版本化，切换桶更新）─────────────────────────
-    // 数据缓存桶名带版本号：bk-data-{version}，每次更新写新桶，成功后删旧桶。
-    // SW 全局 caches.match() 自动跨桶搜索，切换桶后离线请求自然命中新桶。
-    // SW 不参与数据桶管理——activate 零清理，只做 clients.claim()。
-    // 静态资源运行时缓存走 bk-main（固定名，cache.put 覆盖更新）。
+    // ── PWA 缓存管理（安装包版本化，页面进度条为唯一下载者）────────────────
+    // 应用资源只存在一份「安装包」：bk-data-{version}，由页面进度条全量写入，
+    // 全部成功后写入完成标记；SW 只把带标记的包当作应用资源来源。
+    // 好处：SW 不再预缓存全量资源，避免「SW 下载一遍 + 进度条再下载一遍」
+    //       （旧模型每次部署约 12MB 重复流量）。
+    // 首次安装 / 版本更新都走同一个流程：写新包 → 打标记 → 删旧包 → 通知 SW。
+    var BUNDLE_MARKER = './__bk_bundle__';
     window.BK.pwaCache = (function(){
         var LS_VERSION = 'bk_pwa_version';
         var LS_BUCKET = 'bk_pwa_bucket';   // 记录当前数据桶名
@@ -996,14 +1021,28 @@
                         }
                         return caches.delete(newBucket).catch(function(){}).then(function(){ return res; });
                     }
-                    // 全量成功：记录新桶名和版本号，再清理所有其它数据桶
-                    try { localStorage.setItem(LS_BUCKET, newBucket); } catch(e) {}
-                    setLocalVersion(ver);
-                    // ★ 关键修复：只删 localStorage 记录的那一个旧桶不够——
-                    //   历史遗留桶（更早版本、中途失败的桶）会继续被 SW 的全局
-                    //   caches.match() 命中，表现为"重新缓存/更新后仍是旧数据"。
-                    //   这里兜底清掉所有非当前桶，保证缓存里只剩最新一份数据。
-                    return deleteOldBuckets(newBucket).then(function(){ return res; });
+                    // 全量成功：先写「完成标记」——SW 只认带标记的安装包，
+                    // 安装过程中（尤其是慢网/中断）新桶不会被命中，切换是原子的。
+                    var _markP = ('caches' in window)
+                        ? caches.open(newBucket).then(function(c){
+                            return c.put(BUNDLE_MARKER, new Response(String(ver), {
+                                headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+                            }));
+                          }).catch(function(){})
+                        : Promise.resolve();
+                    return _markP.then(function(){
+                        try { localStorage.setItem(LS_BUCKET, newBucket); } catch(e) {}
+                        setLocalVersion(ver);
+                        // ★ 关键修复：只删 localStorage 记录的那一个旧桶不够——
+                        //   历史遗留桶（更早版本、中途失败的桶）会继续被 SW 的全局
+                        //   caches.match() 命中，表现为"重新缓存/更新后仍是旧数据"。
+                        //   这里兜底清掉所有非当前桶，保证缓存里只剩最新一份数据。
+                        return deleteOldBuckets(newBucket);
+                    }).then(function(){
+                        // 通知 SW：当前安装包换了（它记忆化的包名/缓存要失效）
+                        notifyBundleUpdated();
+                        return res;
+                    });
                 });
             });
         }
@@ -1076,6 +1115,40 @@
             try{localStorage.setItem('bk_all_cached',Date.now().toString());}catch(e){}
             return res;
         });
+    }
+
+    // 通知 SW：安装包已切换（清除它对当前包的记忆化，立即预热新包）
+    function notifyBundleUpdated(){
+        try{
+            if(navigator.serviceWorker && navigator.serviceWorker.controller){
+                navigator.serviceWorker.controller.postMessage({type:'BK_BUNDLE_UPDATED'});
+            }
+        }catch(e){}
+    }
+
+    // 对齐本地安装包记录：SW 迁移出的包按「当前构建版本」命名，但 SW 写不了
+    // localStorage，若不校正，页面会以为还停在旧版本 → 弹更新提示并重新下载整包。
+    function reconcileBundleRecord(){
+        try{
+            if(!('caches' in window)) return Promise.resolve(false);
+            var cur = (window.BK_APP_VERSION || '').toString().trim();
+            if(!cur) return Promise.resolve(false);
+            var bucket = 'bk-data-' + cur;
+            return caches.has(bucket).then(function(has){
+                if(!has) return false;
+                return caches.open(bucket).then(function(c){
+                    return c.match(BUNDLE_MARKER);
+                }).then(function(mark){
+                    if(!mark) return false;
+                    try{
+                        localStorage.setItem('bk_pwa_bucket', bucket);
+                        localStorage.setItem('bk_pwa_version', cur);
+                    }catch(e){}
+                    console.log('[PWA缓存] 已对齐安装包记录: ' + bucket);
+                    return true;
+                });
+            }).catch(function(){ return false; });
+        }catch(e){ return Promise.resolve(false); }
     }
 
     // ★ 重新缓存/更新后刷新本地数据层缓存（索引 + 书城书籍正文）。
@@ -1295,6 +1368,44 @@
             });
     }
 
+    // ★ 方案B（v5）：应用资源只由进度条安装。SW 不再预缓存全量资源，
+    //   更新时也不会顺带刷新应用代码，所以「存在等待中的新 SW」就等于
+    //   「部署了新构建」→ 提示安装（对话框带「稍后再说」，用户可推迟）。
+    function checkPendingSwBuild(reg){
+        try{
+            if(!reg || !reg.waiting) return;
+            if(BK_ENV.isCapacitorApp) return;
+            if(!('caches' in window)) return;
+            if(window.__bkUpdateInProgress) return;
+            if(document.getElementById('bkInstallMask')) return;
+            var stored=null; try{ stored=localStorage.getItem('bk_pwa_version'); }catch(e){}
+            if(!stored) return;  // 首次安装由首装/清理数据重建流程负责
+            var prompted=false;
+            try{ prompted=sessionStorage.getItem('bk_pending_sw_prompted')==='1'; }catch(e){}
+            if(prompted) return; // 同一会话只提示一次，避免失败后反复弹
+            try{ sessionStorage.setItem('bk_pending_sw_prompted','1'); }catch(e){}
+
+            function _start(ver){
+                window.__bkUpdateInProgress=true;
+                showMandatoryInstallDialog('update', ver, function(){
+                    // 安装包已写好：激活等待中的新 SW，再整页重载完成一次性切换
+                    window.__bkSwRefreshing=true;
+                    try{ if(window.__bkSwWaiting) window.__bkSwWaiting.postMessage({type:'SKIP_WAITING'}); }catch(e){}
+                    window.__bkSwWaiting=null;
+                    try{ localStorage.setItem('bk_pwa_version', ver); }catch(e){}
+                    window.__bkUpdateInProgress=false;
+                    setTimeout(function(){ window.location.replace('./'); },600);
+                });
+            }
+            // 版本号以远端为准（可能比当前页面新）；拿不到时退回构建注入值
+            var rvP=(window.BK.pwaCache&&window.BK.pwaCache.fetchRemoteVersion)
+                ? window.BK.pwaCache.fetchRemoteVersion()
+                : Promise.resolve('');
+            rvP.then(function(v){ _start(v||window.BK_APP_VERSION||''); })
+               .catch(function(){ _start(window.BK_APP_VERSION||''); });
+        }catch(e){ console.warn('[PWA] 新构建提示失败:', e && e.message); }
+    }
+
     function _showPwaUpdateReady(){
         try{sessionStorage.removeItem('bk_update_toast_shown');}catch(e){}
         if(window.AppUpdate&&window.AppUpdate.silentCheckUpdate){
@@ -1345,13 +1456,23 @@
                     if(nw.state==='installed'&&navigator.serviceWorker.controller){
                         // 存储等待中的 SW，供更新对话框控制激活时机
                         window.__bkSwWaiting=nw;
+                        checkPendingSwBuild(reg);
                     }
                 });
             });
-            return navigator.serviceWorker.ready;
-        }).then(function(){
-            // recache 场景已在启动时立即触发，不重复执行
-            if(!_recacheAtBoot) checkPwaStartupCache();
+            return navigator.serviceWorker.ready.then(function(){ return reg; });
+        }).then(function(reg){
+            // 上一轮会话就已经装好的等待中 SW：之前只在 updatefound 里记录，
+            // 会漏掉「新 SW 早在本次启动前就 waiting」的情况，更新对话框就拿不到它。
+            if(reg&&reg.waiting&&!window.__bkSwWaiting)window.__bkSwWaiting=reg.waiting;
+            // SW 迁移出的安装包先对齐本地版本记录，避免误判「有新版本」再下一遍整包
+            reconcileBundleRecord().then(function(){
+                // recache 场景已在启动时立即触发，不重复执行
+                if(!_recacheAtBoot) checkPwaStartupCache();
+                // 方案B：应用资源只由进度条安装，SW 更新本身不再带代码；
+                // 因此「有等待中的新 SW」= 有新构建可用，需要提示用户安装。
+                checkPendingSwBuild(reg);
+            });
         }).catch(function(e){console.error('[SW]',e);});
         var refreshing=false;
         navigator.serviceWorker.addEventListener('controllerchange',function(){

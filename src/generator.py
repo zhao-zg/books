@@ -104,7 +104,11 @@ class BooksGenerator:
                 '/* __VENDOR_PRECACHE_URLS__ */', vendor_list_str
             )
 
-            # 注入完整应用资源清单：SW 更新时刷新 bk-main，避免旧静态缓存遮挡新版本。
+            # 注入「旧模型迁移清单」：这是老用户一次性迁移时 SW 要写的完整资源清单。
+            # v5 起日常安装由页面进度条完成，APP_CORE_URLS 只在
+            # 「存在活跃 worker 且还没有完成标记的安装包」时使用一次。
+            # 必须包含 ./data/（经文数据），否则迁移出的安装包不完整，
+            # 新页面会判定缓存缺失并重新走一遍进度条安装。
             html_src = os.path.join(static_dir, 'index.html')
             with open(html_src, 'r', encoding='utf-8') as f:
                 html_text = f.read()
@@ -117,19 +121,31 @@ class BooksGenerator:
             core_urls.extend(re.findall(
                 r"window\.__bkCoreUrls\.push\('(\./[^']+)'\)", html_text
             ))
-            # ★ ./data/ 下的经文数据（约 8.3MB）只交给页面侧安装桶缓存，不进 SW 预缓存：
-            #   SW install 每次构建都用 cache:'reload' 重下整份清单，把它们放进来
-            #   等于每部署一次就让所有用户重下 8.3MB，成本远大于收益。
-            sw_core_urls = [
-                url for url in dict.fromkeys(core_urls)
-                if not url.startswith('./data/')
-            ]
+            sw_core_urls = list(dict.fromkeys(core_urls))
             app_urls_str = ',\n  '.join(
                 f"'{url}'" for url in sw_core_urls
             )
             sw_content = sw_content.replace(
                 '/* __APP_CORE_URLS__ */', app_urls_str
             )
+
+            # vendor 清单同时注入页面：v5 起 SW 不再预缓存，cmaps / standard_fonts /
+            # KaTeX 字体必须随「进度条安装包」一起下载，否则首次离线打开中文 PDF 缺字。
+            index_dst = os.path.join(self.output_dir, 'index.html')
+            vendor_placeholder = '/* BK_VENDOR_URLS_INJECT */'
+            if vendor_urls and os.path.exists(index_dst):
+                with open(index_dst, 'r', encoding='utf-8') as f:
+                    out_html = f.read()
+                if vendor_placeholder in out_html:
+                    out_html = out_html.replace(
+                        vendor_placeholder,
+                        'window.__BKVendorUrls = [' + ', '.join(vendor_urls) + '];'
+                    )
+                    with open(index_dst, 'w', encoding='utf-8') as f:
+                        f.write(out_html)
+                    print(f"✓ vendor 清单 {len(vendor_urls)} 项已注入 index.html（随安装包下载）")
+                else:
+                    print("⚠ index.html 中未找到 BK_VENDOR_URLS_INJECT 占位符，vendor 资源将缺失离线缓存")
 
             # 注入 App 版本号及构建 ID；构建 ID 驱动 SW 字节变化检测
             sw_content = sw_content.replace('{{APP_VERSION}}', app_version)
@@ -142,9 +158,8 @@ class BooksGenerator:
                 f.write(sw_content)
             print(f"✓ sw.js 已生成 (vendor 预缓存: {len(vendor_urls)} 个文件)")
 
-        # 校验 PRECACHE_URLS 与 __bkCoreUrls 的一致性
-        # PRECACHE_URLS 应为 __bkCoreUrls 的子集，确保 SW 预缓存的所有资源
-        # 都在页面端缓存校验列表中，避免验证时遗漏。
+        # 校验旧模型迁移清单：v5 起 SW 不再预缓存，APP_CORE_URLS 只用于一次性迁移，
+        # 但必须与 __bkCoreUrls 一致（漏项会导致迁移出的安装包不完整）。
         sw_check = os.path.join(self.output_dir, 'sw.js')
         html_check = os.path.join(self.output_dir, 'index.html')
         if os.path.exists(sw_check) and os.path.exists(html_check):
@@ -153,17 +168,17 @@ class BooksGenerator:
                     sw_text = f.read()
                 with open(html_check, 'r', encoding='utf-8') as f:
                     html_text = f.read()
-                precache_m = re.search(r'PRECACHE_URLS\s*=\s*\[(.*?)\]', sw_text, re.DOTALL)
+                app_m = re.search(r'APP_CORE_URLS\s*=\s*\[(.*?)\];', sw_text, re.DOTALL)
                 core_m = re.search(r'window\.__bkCoreUrls\s*=\s*\[(.*?)\]', html_text, re.DOTALL)
-                if precache_m and core_m:
-                    precache_urls = set(re.findall(r"'(\./[^']+)'", precache_m.group(1)))
+                if app_m and core_m:
+                    app_urls = set(re.findall(r"'(\./[^']+)'", app_m.group(1)))
                     core_urls = set(re.findall(r"'(\./[^']+)'", core_m.group(1)))
-                    missing = sorted(precache_urls - core_urls)
+                    missing = sorted(core_urls - app_urls)
                     if missing:
-                        print(f"⚠ PRECACHE_URLS 中有 {len(missing)} 项不在 __bkCoreUrls 中: {missing[:5]}")
-                    print(f"✓ 缓存列表校验: PRECACHE_URLS {len(precache_urls)} 项, __bkCoreUrls {len(core_urls)} 项")
+                        print(f"⚠ 迁移清单缺少 {len(missing)} 项核心资源: {missing[:5]}")
+                    print(f"✓ 迁移清单校验: APP_CORE_URLS {len(app_urls)} 项, __bkCoreUrls {len(core_urls)} 项")
             except Exception as e:
-                print(f"⚠ 缓存列表校验失败: {e}")
+                print(f"⚠ 迁移清单校验失败: {e}")
 
         # 校验 index.html 的静态引用是否全部进了 __bkCoreUrls。
         # 历史问题：css-mark-panel.css / lazy-renderer.js / mark-panel/* 只被浏览器
