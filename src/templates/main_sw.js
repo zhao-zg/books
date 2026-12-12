@@ -140,7 +140,10 @@ self.addEventListener('install', event => {
         const cache = await caches.open(CACHE_NAME);
         const appUrls = Array.from(new Set(PRECACHE_URLS.concat(APP_CORE_URLS)));
         await cacheUrls(cache, appUrls);
-        await cacheUrls(cache, VENDOR_CMAP_FONT_URLS);
+        // vendor 列表与 APP_CORE_URLS 存在重叠（9 个 KaTeX woff2 两边都登记），
+        // 去重后再抓，避免每次安装/更新把它们用 cache:'reload' 重下两遍。
+        const vendorUrls = VENDOR_CMAP_FONT_URLS.filter(url => appUrls.indexOf(url) === -1);
+        await cacheUrls(cache, vendorUrls);
       } catch (e) {
         // 预缓存失败不阻塞安装（部分资源可能暂时不可用）
       }
@@ -214,17 +217,26 @@ function isDataCDN(url) {
   } catch (e) { return false; }
 }
 
+// 应用外壳特征：真实 index.html 必然包含（用不带引号的裸词，避免构建改写引号后失效）。
+// ★ 必须先按外壳特征放行，再做特征串判定：
+//   真实页面内嵌了伪装维护页（#bkMaintenance），文案里同样有「请下载APK离线使用」
+//   「请发送到桌面缓存使用」，若只按特征串判断，缓存里的真页面会被永久判为伪装页，
+//   表现为：联网时一切正常，断网冷启动却只能退回「当前页面尚未缓存」兜底页。
+const APP_SHELL_MARKERS = ['homeView', 'bkMaintenance', '__bkCoreUrls'];
+
 /**
  * 判断响应是否为伪装页 HTML（服务端拦截函数对未验证请求返回 200 + text/html）
- * 数据文件（JSON）出现 HTML 一定是污染；页面 HTML 需进一步检查伪装页特征串。
+ * 数据文件（JSON）出现 HTML 一定是污染；页面 HTML 需先排除应用外壳，再看伪装页特征串。
  */
 async function _isDisguiseHtml(response) {
   if (!response) return false;
   const ct = response.headers.get('content-type') || '';
   if (ct.indexOf('text/html') === -1) return false;
-  // 页面 HTML：读 body 检查伪装页特征（「请下载APK离线使用」/「请发送到桌面缓存使用」）
   try {
     const text = await response.clone().text();
+    // 应用外壳：真页面，放行
+    if (APP_SHELL_MARKERS.some(m => text.indexOf(m) !== -1)) return false;
+    // 其余 HTML：按伪装页特征串判定（服务端自包含伪装页零外部引用）
     return text.indexOf('请下载APK离线使用') !== -1
       || text.indexOf('请发送到桌面缓存使用') !== -1;
   } catch (e) { return false; }
@@ -280,7 +292,10 @@ self.addEventListener('fetch', event => {
     // 由页面侧显式调用 cache.put 管理，SW 不再介入，避免双重写缓存竞争。
     // 必须最先检查：否则 zl-data 索引请求会被 isDataCDN 分支拦截走
     // staleWhileRevalidate，导致页面侧把旧缓存写进新数据桶。
-    if (request.cache === 'no-cache') return;
+    // ★ 但「导航」请求必须排除：Chrome 的下拉刷新 / location.reload()
+    //   其 Request.cache 同样是 'no-cache'，若一并放行，离线刷新会直接
+    //   ERR_INTERNET_DISCONNECTED（SW 缓存明明有页面也用不上）。
+    if (request.cache === 'no-cache' && request.mode !== 'navigate') return;
 
     // ── data CDN 请求处理 ─────────────────────────────────────────────
     // 书籍数据由 data-manager.js 通过 localforage 管理，SW 仅在索引层面提供缓存加速

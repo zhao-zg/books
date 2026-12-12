@@ -421,10 +421,12 @@
         './css/style/css-reader-views.css','./css/style/css-highlight.css','./css/style/css-bookmark.css','./css/style/css-popups.css',
         './css/style/css-navigation.css','./css/style/css-shelf.css','./css/style/css-drawers.css',
         './css/style/css-responsive.css','./css/style/css-lan-sync.css','./css/style/css-data-sync.css',
+        './css/style/css-mark-panel.css',
         './js/app-update/race-fastest.js','./js/app-update/au-utils.js','./js/app-update/au-core.js','./js/app-update/au-ui.js','./js/app-update/au-changelog.js','./js/app-update/au-init.js',
         './js/back-stack.js','./js/bible-books-meta.js','./js/ref-parser.js','./js/ref-detector.js','./js/router.js',
         './js/renderer/renderer-shared.js','./js/renderer/renderer-utils.js','./js/renderer/renderer-data.js',
         './js/renderer/renderer-progress.js',
+        './js/renderer/lazy-renderer.js',
         './js/renderer/pdf/pdf-state.js','./js/renderer/pdf/pdf-core.js',
         './js/renderer/pdf/pdf-links.js','./js/renderer/pdf/pdf-gesture.js',
         './js/renderer/pdf/pdf-navigator.js','./js/renderer/pdf/pdf-thumbnails.js',
@@ -435,6 +437,8 @@
         './js/renderer/renderer-content.js','./js/renderer/renderer-carousel.js',
         './js/renderer/renderer-city-helpers.js','./js/renderer/renderer-toc-drawer.js','./js/renderer/renderer-shelf.js',
         './js/renderer/renderer-city.js','./js/renderer/renderer-api.js',
+        './js/mark-panel/mark-utils.js','./js/mark-panel/adapters/epub-adapter.js',
+        './js/mark-panel/adapters/pdf-adapter.js','./js/mark-panel/mark-list.js','./js/mark-panel/mark-panel.js',
         './js/shelf.js',
         './js/dev-console.js','./js/theme-toggle.js','./js/search.js','./js/speech.js',
         './js/bottom-tab-bar.js','./js/pwa-banner.js',
@@ -462,7 +466,10 @@
         './vendor/fonts/KaTeX_AMS-Regular.woff2',
         './vendor/fonts/KaTeX_Main-Regular.woff','./vendor/fonts/KaTeX_Math-Italic.woff',
         './vendor/fonts/KaTeX_Size2-Regular.woff',
-        './icons/icon-120.png','./icons/icon-152.png','./icons/icon-16.png','./icons/icon-167.png','./icons/icon-180.png','./icons/icon-192.png','./icons/icon-32.png','./icons/icon-512.png','./icons/icon.png'
+        './icons/icon-120.png','./icons/icon-152.png','./icons/icon-16.png','./icons/icon-167.png','./icons/icon-180.png','./icons/icon-192.png','./icons/icon-32.png','./icons/icon-512.png','./icons/icon.png',
+        // 经文数据（经文弹窗 / 整章展开 / 串珠 / 注解依赖）：随安装缓存，断网也能查经。
+        // 约 8.3MB，只在安装/更新时下载一次；SW 侧不再重复预缓存（见 generator.py）。
+        './data/bible-text.json','./data/bible-notes.json','./data/bible-xrefs.json'
     ];
     // zl-data 核心索引校验项：
     // 1) 始终追加本地相对路径（构建产物 output/zl-data/ 随部署下发，本地 fetch 零延迟、不依赖网络）
@@ -755,6 +762,10 @@
 
     // 判断响应是否可安全写入缓存：resolve(true) = 坏响应（不要写），false = 正常。
     // 服务端伪装拦截对未验证请求返回 200 + text/html，仅靠 status 会把伪装页当成功。
+    // ★ 页面本体不能只看特征串：真实 index.html 内嵌了伪装维护页（#bkMaintenance），
+    //   文案里同样有「请下载APK离线使用」，只按特征串判定会把真页面拒之门外，
+    //   导致应用安装桶里没有页面副本（断网冷启动只能靠 SW 预缓存兜底）。
+    var BK_APP_SHELL_MARKERS = ['homeView', 'bkMaintenance', '__bkCoreUrls'];
     function _bkIsBadCoreResponse(r, url){
         if(!r || r.status !== 200) return Promise.resolve(true);
         var ct = '';
@@ -764,8 +775,13 @@
             console.warn('[PWA缓存] 非页面资源返回 HTML（疑似伪装页），拒绝写入:', url);
             return Promise.resolve(true);
         }
-        // 页面本体允许 HTML，但服务端伪装页同样是 200 + HTML，需按特征串排除
+        // 页面本体：先按应用外壳特征放行，再对剩余 HTML 做伪装页特征串判定
         return r.clone().text().then(function(txt){
+            var isShell = false;
+            for(var i = 0; i < BK_APP_SHELL_MARKERS.length; i++){
+                if(txt.indexOf(BK_APP_SHELL_MARKERS[i]) !== -1){ isShell = true; break; }
+            }
+            if(isShell) return false;
             var bad = txt.indexOf('请下载APK离线使用') !== -1
                    || txt.indexOf('请发送到桌面缓存使用') !== -1;
             if(bad) console.warn('[PWA缓存] 命中服务端伪装页，拒绝写入:', url);

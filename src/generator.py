@@ -79,7 +79,11 @@ class BooksGenerator:
                 sw_content = f.read()
 
             # 注入 vendor/cmaps + vendor/standard_fonts 文件列表到 SW 预缓存
-            # 确保首次离线打开中文 PDF 时 CJK 字体映射和标准字体可用
+            # 确保首次离线打开中文 PDF 时 CJK 字体映射和标准字体可用。
+            # 另加入 vendor/fonts 下的 woff2（KaTeX 数学字体）：
+            # katex.min.css 引用了 60 个字体文件（woff2/woff/ttf 各一份），
+            # 旧逻辑只硬编码 12 个，含 \mathcal 等字形的公式离线会缺字。
+            # 浏览器只会用 woff2（@font-face 首选），故只预缓存 woff2，不浪费流量。
             static_dir = os.path.join(os.path.dirname(__file__), 'static')
             vendor_urls = []
             for sub in ('cmaps', 'standard_fonts'):
@@ -90,6 +94,11 @@ class BooksGenerator:
                     fpath = os.path.join(sub_dir, fname)
                     if os.path.isfile(fpath):
                         vendor_urls.append(f"'./vendor/{sub}/{fname}'")
+            katex_dir = os.path.join(static_dir, 'vendor', 'fonts')
+            if os.path.isdir(katex_dir):
+                for fname in sorted(os.listdir(katex_dir)):
+                    if fname.lower().endswith('.woff2'):
+                        vendor_urls.append(f"'./vendor/fonts/{fname}'")
             vendor_list_str = ',\n  '.join(vendor_urls)
             sw_content = sw_content.replace(
                 '/* __VENDOR_PRECACHE_URLS__ */', vendor_list_str
@@ -108,8 +117,15 @@ class BooksGenerator:
             core_urls.extend(re.findall(
                 r"window\.__bkCoreUrls\.push\('(\./[^']+)'\)", html_text
             ))
+            # ★ ./data/ 下的经文数据（约 8.3MB）只交给页面侧安装桶缓存，不进 SW 预缓存：
+            #   SW install 每次构建都用 cache:'reload' 重下整份清单，把它们放进来
+            #   等于每部署一次就让所有用户重下 8.3MB，成本远大于收益。
+            sw_core_urls = [
+                url for url in dict.fromkeys(core_urls)
+                if not url.startswith('./data/')
+            ]
             app_urls_str = ',\n  '.join(
-                f"'{url}'" for url in dict.fromkeys(core_urls)
+                f"'{url}'" for url in sw_core_urls
             )
             sw_content = sw_content.replace(
                 '/* __APP_CORE_URLS__ */', app_urls_str
@@ -148,6 +164,44 @@ class BooksGenerator:
                     print(f"✓ 缓存列表校验: PRECACHE_URLS {len(precache_urls)} 项, __bkCoreUrls {len(core_urls)} 项")
             except Exception as e:
                 print(f"⚠ 缓存列表校验失败: {e}")
+
+        # 校验 index.html 的静态引用是否全部进了 __bkCoreUrls。
+        # 历史问题：css-mark-panel.css / lazy-renderer.js / mark-panel/* 只被浏览器
+        # 运行时缓存，安装桶里没有，离线首屏可能缺样式或脚本。
+        # 这是硬性约束：新增 <script>/<link> 时必须同步登记，否则构建失败。
+        try:
+            index_src = os.path.join(static_dir, 'index.html')
+            with open(index_src, 'r', encoding='utf-8') as f:
+                index_text = f.read()
+            core_m2 = re.search(r'window\.__bkCoreUrls\s*=\s*\[(.*?)\]', index_text, re.DOTALL)
+            core_set = set(re.findall(r"'(\./[^']+)'", core_m2.group(1))) if core_m2 else set()
+            core_set.update(re.findall(
+                r"window\.__bkCoreUrls\.push\('(\./[^']+)'\)", index_text
+            ))
+            core_paths = {
+                u[2:].split('?')[0].split('#')[0] for u in core_set
+            }
+            refs = re.findall(r'(?:src|href)\s*=\s*["\']([^"\']+)["\']', index_text)
+            missing_refs = []
+            for ref in refs:
+                if re.match(r'^(?:[a-z][a-z0-9+.-]*:)?//', ref, re.I):
+                    continue
+                if ref.startswith(('data:', 'blob:', '#', 'mailto:', 'javascript:', 'tel:')):
+                    continue
+                rel = ref[2:] if ref.startswith('./') else ref
+                rel = rel.split('?')[0].split('#')[0]
+                if rel and rel not in core_paths:
+                    missing_refs.append(ref)
+            if missing_refs:
+                raise ValueError(
+                    'index.html 引用了未登记到 __bkCoreUrls 的资源: '
+                    + ', '.join(sorted(set(missing_refs))[:10])
+                )
+            print(f"✓ 安装清单校验: index.html {len(refs)} 项引用全部在 __bkCoreUrls 内")
+        except ValueError:
+            raise
+        except Exception as e:
+            print(f"⚠ 安装清单校验失败: {e}")
 
         # _redirects（Cloudflare Pages）
         redirects_src = os.path.join(template_dir, '_redirects')

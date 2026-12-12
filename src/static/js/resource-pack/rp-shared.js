@@ -31,31 +31,13 @@
     return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   }
 
-  // ── 旧缓存迁移 ────────────────────────────────────────────────────
-  // 将 bk-main 中的资源包数据迁移到 rp-data，避免被 SW activate 误删。
-  // 迁移完成后自动删除 bk-main。仅执行一次（rp-data 存在时跳过）。
-  function _migrateOldCache() {
-    if (!('caches' in win)) return;
-    caches.has(CACHE_NAME).then(function(hasNew) {
-      if (hasNew) return;
-      caches.has('bk-main').then(function(hasOld) {
-        if (!hasOld) return;
-        caches.open('bk-main').then(function(oldCache) {
-          oldCache.keys().then(function(reqs) {
-            if (!reqs.length) return caches.delete('bk-main');
-            caches.open(CACHE_NAME).then(function(newCache) {
-              Promise.all(reqs.map(function(req) {
-                return oldCache.match(req).then(function(resp) {
-                  if (resp) return newCache.put(req, resp);
-                });
-              })).then(function() { caches.delete('bk-main'); });
-            });
-          });
-        });
-      });
-    }).catch(function() {});
-  }
-  _migrateOldCache();
+  // ── 旧缓存迁移（已停用）───────────────────────────────────────────
+  // 历史版本把资源包数据放在 bk-main，需要搬到独立的 rp-data。
+  // 但现在 bk-main 是 SW install 阶段的预缓存桶（含 PDF cmaps / 标准字体等），
+  // 且 SW activate 已明确不删除任何缓存；继续执行「搬完删掉 bk-main」这套迁移，
+  // 会在新装用户身上破坏 SW 预缓存（实测只剩 6~356 条不等），
+  // 直接后果是离线时 cmaps / 字体缺失，极端情况下连可用页面副本都没有。
+  // 因此停用：老用户的资源包缓存会因缓存名不符而失效一次，重新下载即可。
 
   // ── 清单获取 ─────────────────────────────────────────────────────────
 
