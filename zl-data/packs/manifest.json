@@ -1,0 +1,146 @@
+{
+  "version": 2026121213,
+  "maxPackSize": 26214400,
+  "packs": [
+    {
+      "id": "books",
+      "files": [
+        "books-part1.zip",
+        "books-part2.zip",
+        "books-part3.zip"
+      ],
+      "totalSize": 61993407,
+      "totalOriginalSize": 176476424,
+      "bookCount": 679,
+      "parts": [
+        {
+          "file": "books-part1.zip",
+          "size": 24798407,
+          "bookCount": 322,
+          "sha256": "1d0b29c92fb4f4ed4ccd4c0e556ec70816790c411261d13608eb716ada060c62"
+        },
+        {
+          "file": "books-part2.zip",
+          "size": 24589381,
+          "bookCount": 297,
+          "sha256": "d0f11e2bf6f94d766895fdc2d1de637986b6b05379af41099f9bb21117efaafa"
+        },
+        {
+          "file": "books-part3.zip",
+          "size": 12605619,
+          "bookCount": 60,
+          "sha256": "95ba4f2fe26cf71815a9704b172d0ea429b6ca1e7341c111fcf06d434c27bcbf"
+        }
+      ]
+    },
+    {
+      "id": "lee8",
+      "files": [
+        "lee8-part1.zip",
+        "lee8-part2.zip"
+      ],
+      "totalSize": 37108535,
+      "totalOriginalSize": 107121820,
+      "bookCount": 556,
+      "parts": [
+        {
+          "file": "lee8-part1.zip",
+          "size": 24575270,
+          "bookCount": 323,
+          "sha256": "8a42d25fc19e4e825768d8313d2112436d30f73706c9ba700bdf9a01c8da923b"
+        },
+        {
+          "file": "lee8-part2.zip",
+          "size": 12533265,
+          "bookCount": 233,
+          "sha256": "519ff08f2c098628a35da005c8f588d07765d2ae39ac6caf57b02f88034f05aa"
+        }
+      ]
+    },
+    {
+      "id": "nee",
+      "files": [
+        "nee.zip"
+      ],
+      "totalSize": 8285826,
+      "totalOriginalSize": 23203095,
+      "bookCount": 62,
+      "parts": [
+        {
+          "file": "nee.zip",
+          "size": 8285826,
+          "bookCount": 62,
+          "sha256": "01333d9fb4dec1900827c10116b86495f8bbd6de0a27ab9e6f9b0b20bad9a75f"
+        }
+      ]
+    },
+    {
+      "id": "smdj8",
+      "files": [
+        "smdj8.zip"
+      ],
+      "totalSize": 9366284,
+      "totalOriginalSize": 28109164,
+      "bookCount": 63,
+      "parts": [
+        {
+          "file": "smdj8.zip",
+          "size": 9366284,
+          "bookCount": 63,
+          "sha256": "a267fd7cdd884f65a00bb5543e56705781c0235569262152ae516073511f4208"
+        }
+      ]
+    },
+    {
+      "id": "sy_auto",
+      "files": [
+        "sy_auto.zip"
+      ],
+      "totalSize": 18948672,
+      "totalOriginalSize": 56192570,
+      "bookCount": 250,
+      "parts": [
+        {
+          "file": "sy_auto.zip",
+          "size": 18948672,
+          "bookCount": 250,
+          "sha256": "7534ba84eecaf36dc1352e5b9e0fa5e149f591fc29fd3d238b3ebd80f8583b78"
+        }
+      ]
+    },
+    {
+      "id": "测试1",
+      "files": [
+        "测试1.zip"
+      ],
+      "totalSize": 724124,
+      "totalOriginalSize": 4082596,
+      "bookCount": 1,
+      "parts": [
+        {
+          "file": "测试1.zip",
+          "size": 724124,
+          "bookCount": 1,
+          "sha256": "adb0e12c592bf21a32b5f74de5f6bfb563e96cc1b2cc47796aa23b005e69eef0"
+        }
+      ]
+    },
+    {
+      "id": "测试2",
+      "files": [
+        "测试2.zip"
+      ],
+      "totalSize": 7322,
+      "totalOriginalSize": 25083,
+      "bookCount": 3,
+      "parts": [
+        {
+          "file": "测试2.zip",
+          "size": 7322,
+          "bookCount": 3,
+          "sha256": "c1fc32397528de3bfc762ca1b9ecfc9220f9f45540ed5feb7475f85f5d5ac7e6"
+        }
+      ]
+    }
+  ]
+}
