@@ -1083,20 +1083,38 @@
     //   （zl_index / zl_manifest / zl_book:* / zl_ci:*）不会随之更新，
     //   表现为"缓存已是最新，书城条目/正文却还是旧的"。
     //   只清数据缓存，用户数据（划线、进度、设置、导入书）保留。
+    //   门控：仅当数据版本（构建注入的 BK_DATA_VERSION）变化时才清，
+    //        数据没变的小版本更新不应清掉用户已下载的书籍正文。
     function refreshLocalDataCaches(){
+        var cur = '';
+        try{ cur = (window.BK_DATA_VERSION || '').toString().trim(); }catch(e){}
+        var prev = null;
+        try{ prev = localStorage.getItem('bk_data_version'); }catch(e) {}
+        if(!cur){
+            // 未注入数据版本（本地开发/旧构建）：无法判断数据是否更新，保守跳过
+            console.log('[PWA缓存] 无数据版本号，跳过数据层刷新');
+            return Promise.resolve(false);
+        }
+        if(prev === cur){
+            console.log('[PWA缓存] 数据版本未变（' + cur + '），保留已下载书籍正文');
+            return Promise.resolve(false);
+        }
         try{
             var dm = window.DataManager;
             if(dm && typeof dm.purgeDataCache === 'function'){
                 return dm.purgeDataCache().then(function(r){
-                    console.log('[PWA缓存] 本地数据缓存已刷新:', r);
+                    try{ localStorage.setItem('bk_data_version', cur); }catch(e) {}
+                    console.log('[PWA缓存] 数据层缓存已刷新（' + (prev || '无记录') + ' → ' + cur + '）:', r);
+                    return true;
                 }).catch(function(e){
                     console.warn('[PWA缓存] 本地数据缓存刷新失败:', e && e.message);
+                    return false;
                 });
             }
         }catch(e){
             console.warn('[PWA缓存] 本地数据缓存刷新异常:', e && e.message);
         }
-        return Promise.resolve();
+        return Promise.resolve(false);
     }
 
     function showMandatoryInstallDialog(mode,targetVersion,onComplete){
@@ -1241,8 +1259,10 @@
             //   版本号优先用构建注入值（与线上一致，无需网络）；未注入时
             //   install() 内部会自己竞速拉 version.json，不阻塞进度条出现。
             //   同时置安装锁，防止新 SW 激活时的 controllerchange 把重建打断。
-            window.__bkUpdateInProgress=true;
-            showMandatoryInstallDialog('install', window.BK_APP_VERSION || null, _recacheOnComplete);
+            if(!document.getElementById('bkInstallMask')){
+                window.__bkUpdateInProgress=true;
+                showMandatoryInstallDialog('install', window.BK_APP_VERSION || null, _recacheOnComplete);
+            }
             return;
         }
         if(!BK_ENV.isStandalone||BK_ENV.isCapacitorApp||!('caches' in window))return;

@@ -74,6 +74,89 @@
   }
 
   /**
+   * 刷新「数据层缓存」：清掉索引/清单与书城书籍正文缓存，保留用户数据。
+   *
+   * 场景：应用「重新缓存 / 更新」只重建 Cache Storage 里的数据桶（bk-data-*），
+   * localforage 里的旧索引（zl_index / zl_manifest）与旧正文（zl_book:* / zl_ci:*）
+   * 不会跟着变，表现为「缓存已是最新，书城条目和正文却还是旧的」。
+   * 这里把这些数据清掉，下次启动按新索引重新拉取、打开书时按最新数据重新下载。
+   *
+   * 保留：划线笔记、阅读进度、设置、书架记录、导入书 / WebDAV 书（id 以 imported- 开头）。
+   * 清除：zl_index / zl_manifest、书城书的 zl_book:* 与 zl_ci:*，
+   *       以及它们在 zl_downloaded_ids / zl_ci_ids 中的登记（避免"显示已缓存但正文已被清掉"、
+   *       或保留下来的导入书内容索引变成孤儿导致全文搜索丢失导入书）。
+   *
+   * @returns {Promise<{books:number, index:boolean}>} books = 被清掉正文的书数
+   */
+  function purgeDataCache() {
+    if (!store) return Promise.resolve({ books: 0, index: false });
+    return store.keys().then(function (keys) {
+      var removeKeys = [];
+      var keptCiIds = [];
+      var purgedBooks = 0;
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k === KEY_INDEX || k === KEY_MANIFEST) {
+          removeKeys.push(k);
+          continue;
+        }
+        if (k.indexOf(KEY_BOOK_PREFIX) === 0) {
+          // 导入书（imported- 前缀）是用户自有数据，不动；
+          // 其余视为书城书，正文按最新数据重新拉取。
+          if (k.slice(KEY_BOOK_PREFIX.length).indexOf('imported-') !== 0) {
+            removeKeys.push(k);
+            purgedBooks++;
+          }
+          continue;
+        }
+        if (k.indexOf(KEY_CONTENT_INDEX_PREFIX) === 0) {
+          var ciId = k.slice(KEY_CONTENT_INDEX_PREFIX.length);
+          if (ciId.indexOf('imported-') !== 0) {
+            removeKeys.push(k);
+          } else {
+            keptCiIds.push(ciId);
+          }
+        }
+      }
+      return Promise.all(removeKeys.map(function (key) { return storeRemove(key); })).then(function () {
+        // 保留的导入书内容索引要重新登记，否则 zl_ci_ids 丢失 → 全文搜索读不到导入书
+        return storeSet(KEY_CONTENT_INDEX_IDS, keptCiIds).then(function () {
+          return storeGet(KEY_DOWNLOADED).then(function (list) {
+            var ids = Array.isArray(list) ? list : [];
+            var kept = ids.filter(function (id) { return String(id).indexOf('imported-') === 0; });
+            // 内存态同步重置，避免同一次会话里继续用旧索引/旧已下载列表
+            _cachedIndex = null;
+            _cachedManifest = null;
+            _contentIndexMap = null;
+            _bookBytesCache = null;
+            _downloadedIdCache = new Set(kept);
+            // localStorage 里的全书字数缓存按书计算，正文变了必须作废（导入书不受影响）
+            try {
+              var ls = win.localStorage;
+              var wcKeys = [];
+              var WC_PREFIX = 'bk_wordcount:';
+              for (var m = ls.length - 1; m >= 0; m--) {
+                var lk = ls.key(m);
+                if (lk && lk.indexOf(WC_PREFIX) === 0 &&
+                    lk.slice(WC_PREFIX.length).indexOf('imported-') !== 0) {
+                  wcKeys.push(lk);
+                }
+              }
+              for (var n = 0; n < wcKeys.length; n++) ls.removeItem(wcKeys[n]);
+            } catch (e) {}
+            return saveDownloadedIdsList(kept).then(function () {
+              _invalidateBookSizeCache();
+              console.log('[DataManager] 数据层缓存已刷新：清掉正文 ' + purgedBooks +
+                ' 本，索引/清单已清空，保留导入书 ' + kept.length + ' 本');
+              return { books: purgedBooks, index: true };
+            });
+          });
+        });
+      });
+    });
+  }
+
+  /**
    * 按系列分组返回缓存统计
    * 返回 { series: [{id, title, total, cached, estimatedSize}] }
    */
@@ -353,6 +436,7 @@
     getStorageStats: getStorageStats,
     checkResources: checkResources,
     clearAllBooks: clearAllBooks,
+    purgeDataCache: purgeDataCache,
     getBooksBySeriesStatus: getBooksBySeriesStatus,
     pauseDownload: pauseDownload,
     resumeDownload: resumeDownload,
