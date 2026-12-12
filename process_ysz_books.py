@@ -427,6 +427,9 @@ def parse_zo_index(zo_path: Path) -> Dict:
                 _parse_nee_level4(content, current_group)
             elif current_series_id == 'sy_auto':
                 _parse_sy_auto_level4(content, current_group)
+            elif current_series_id == 'lee8':
+                # 新版结构：level 4 可能是「册」/链接书/单页书/独立书名
+                current_book = _parse_lee8_level4(content, current_group)
             continue
 
         # ----- Level 5: 子章节 URL -----
@@ -435,6 +438,16 @@ def parse_zo_index(zo_path: Path) -> Dict:
                 _parse_books_level5(content, current_category)
             elif current_series_id == 'sy_auto':
                 _parse_sy_auto_level5(content, current_group)
+            elif current_series_id == 'lee8':
+                current_book = _parse_lee8_level5(content, current_group, current_book)
+            continue
+
+        # ----- Level 6: 独立书的章节（lee8 新版结构）/ books 三级分组 -----
+        if dash_count == 6:
+            if current_series_id == 'lee8':
+                _parse_lee8_level6(content, current_book)
+            elif current_series_id == 'books':
+                _parse_books_level6(content, current_category)
             continue
 
     # Debug: 打印骨架摘要
@@ -474,6 +487,15 @@ def parse_zo_index(zo_path: Path) -> Dict:
 
 def _is_url(s: str) -> bool:
     return bool(re.match(r'https?://', s))
+
+
+def _is_page_ref(s: str) -> bool:
+    """页面引用：http(s) URL 或本地缓存页（如 local.3177.001.html）。
+
+    3177 在神行动中的移民 的章节就是本地缓存页，旧逻辑只认 http:// 前缀，
+    把这些行当成「卷名」丢掉了，整本书 0 章。
+    """
+    return _is_url(s) or bool(re.match(r'^local\.[^\s]+\.html?$', s, re.I))
 
 
 def _split_url_title(content: str) -> Tuple[str, str]:
@@ -533,7 +555,11 @@ def _parse_books_level4(content: str, category: Optional[dict]):
     if not category or not category['books']:
         return
     current_book = category['books'][-1]
-    if _is_url(content):
+    if content.startswith('http://title'):
+        # 「http://title 耶利米书生命读经选读」是分组说明行，不是章节
+        current_book['current_volume'] = content[len('http://title'):].strip()
+        return
+    if _is_page_ref(content.split(' ', 1)[0]):
         url, title = _split_url_title(content)
         current_book['chapters'].append({'url': url, 'title': title,
                                          'volume': current_book.get('current_volume')})
@@ -544,11 +570,38 @@ def _parse_books_level4(content: str, category: Optional[dict]):
 
 
 def _parse_books_level5(content: str, category: Optional[dict]):
-    """解析 books 系列 level 5（子分组下的章节 URL）"""
+    """解析 books 系列 level 5（子分组名 / 子分组下的章节 URL）"""
     if not category or not category['books']:
         return
     current_book = category['books'][-1]
-    if _is_url(content):
+    if content.startswith('http://title'):
+        # 「http://title 耶利米书生命读经选读」是分组说明行，不是章节
+        current_book['current_volume'] = content[len('http://title'):].strip()
+        return
+    if _is_page_ref(content.split(' ', 1)[0]):
+        url, title = _split_url_title(content)
+        current_book['chapters'].append({'url': url, 'title': title,
+                                         'volume': current_book.get('current_volume')})
+    else:
+        # 更深一层的分组名（如「姊妹们在神经纶中的地位」），
+        # 作为后续章节的卷/分组名（2293 正确的姊妹 就是这种结构）
+        current_book['current_volume'] = content
+
+
+def _parse_books_level6(content: str, category: Optional[dict]):
+    """解析 books 系列 level 6（书 → 分组 → 分组 → 章节 URL）。
+
+    目前只有「2293 正确的姊妹」用到：「---书名 / ----书名 / -----分组 / ------章节」，
+    旧逻辑只处理到 level 5，导致整本书 0 章被丢弃。
+    """
+    if not category or not category['books']:
+        return
+    current_book = category['books'][-1]
+    if content.startswith('http://title'):
+        # 「http://title 耶利米书生命读经选读」是分组说明行，不是章节
+        current_book['current_volume'] = content[len('http://title'):].strip()
+        return
+    if _is_page_ref(content.split(' ', 1)[0]):
         url, title = _split_url_title(content)
         current_book['chapters'].append({'url': url, 'title': title,
                                          'volume': current_book.get('current_volume')})
@@ -627,6 +680,101 @@ def _parse_lee8_level3(content: str, group: Optional[dict]):
             'url': url,
             'title': title,
         })
+
+
+def _parse_lee8_level4(content: str, group: Optional[dict]) -> Optional[dict]:
+    """解析 lee8 新版结构 level 4，同时可能是「册」、链接书、单页书或独立书名。
+
+      ----第一册                        ← 册名
+      ----link 2272 基督在信徒里面长大…  ← 链接到 books 系列
+      ----http://lee-70-1-2 关于移民的交通 ← 单页书
+      ----几项真理的陈明                 ← 独立书（章节在 level 5）
+    """
+    if not group or group.get('entries') is None:
+        return None
+    if content.startswith('http://title'):
+        return None
+    if re.match(r'^第[一二三四五六七八九十百]+册', content):
+        return None                      # 册名：下一层的 level 5 才是书
+    if content.startswith('link '):
+        parts = content.split(' ', 2)
+        group['entries'].append({
+            'type': 'link5',             # 追加到末尾，保持既有 id 稳定
+            'book_id': parts[1] if len(parts) > 1 else '',
+            'title': (parts[2] if len(parts) > 2 else '').strip(),
+        })
+        return None
+    if _is_url(content):
+        url, title = _split_url_title(content)
+        if title.strip() == '说明':
+            return None
+        entry = {
+            'type': 'book', 'level': 4, 'title': title.strip(),
+            'chapters': [{'url': url, 'title': title.strip()}],
+        }
+        group['entries'].append(entry)
+        return entry
+    if not content:
+        return None
+    entry = {'type': 'book', 'level': 4, 'title': content.strip(), 'chapters': []}
+    group['entries'].append(entry)
+    return entry
+
+
+def _parse_lee8_level5(content: str, group: Optional[dict],
+                       current_book: Optional[dict]) -> Optional[dict]:
+    """解析 lee8 新版结构 level 5。
+
+    两种上下文：
+      - 父级是「册」：本层是书（链接书 / 单页书 / 独立书名），章节在 level 6；
+      - 父级是书：本层是章节 URL（如 1970 年后结构）。
+    返回新的「当前书」。
+    """
+    if not group or group.get('entries') is None:
+        return current_book
+    if content.startswith('http://title'):
+        return current_book
+    if content.startswith('link '):
+        parts = content.split(' ', 2)
+        group['entries'].append({
+            'type': 'link5',
+            'book_id': parts[1] if len(parts) > 1 else '',
+            'title': (parts[2] if len(parts) > 2 else '').strip(),
+        })
+        return None
+    if _is_url(content):
+        url, title = _split_url_title(content)
+        # 父级是书（level 4 建的书）→ 本页是该书的章节
+        if current_book and current_book.get('level') == 4:
+            if title.strip() != '说明':
+                current_book.setdefault('chapters', []).append(
+                    {'url': url, 'title': title.strip()})
+            return current_book
+        if title.strip() == '说明':
+            return None
+        entry = {
+            'type': 'book', 'level': 5, 'title': title.strip(),
+            'chapters': [{'url': url, 'title': title.strip()}],
+        }
+        group['entries'].append(entry)
+        return entry
+    if not content:
+        return current_book
+    entry = {'type': 'book', 'level': 5, 'title': content.strip(), 'chapters': []}
+    group['entries'].append(entry)
+    return entry
+
+
+def _parse_lee8_level6(content: str, book: Optional[dict]) -> None:
+    """解析 lee8 新版结构 level 6（独立书的章节 URL）。"""
+    if not book or book.get('type') != 'book':
+        return
+    if content.startswith('http://title'):
+        return  # 段首来源说明，非正文
+    if not _is_url(content):
+        return
+    url, title = _split_url_title(content)
+    book.setdefault('chapters', []).append({'url': url, 'title': title.strip()})
 
 
 def _parse_sy_auto_level3(content: str, group: Optional[dict]):
@@ -735,13 +883,21 @@ def build_content_lookup(input_dir: Path) -> Dict[str, str]:
 # HTML 内容提取 — 自动检测 DOM 结构
 # ---------------------------------------------------------------------------
 
+# epub 转换页段落类名（A0/A1/A2 标题，A3/A4/A7/A8 正文）
+_EPUB_P_CLASS_RE = re.compile(r'^A\d$')
+
+# 站点导航图标（不是正文插图）
+_NAV_IMG_NAMES = {'home.png', 'prev.png', 'next.png', 'top.png', 'up.png', 'logo.png'}
+
+
 def extract_html_chapter(html_text: str) -> Optional[dict]:
     """
     从 ysz HTML 文档提取章节信息。
-    自动检测三种 DOM 结构并分发到对应提取器：
+    自动检测四种 DOM 结构并分发到对应提取器：
       1. smdj8 系列: <div id="tabcontent"> + <p class="AA/BB/...">
       2. nee 系列:   <header class="title"> + <section class="about">
-      3. books 系列:  <header> + 嵌套 <div>
+      3. epub 转换页: <p class="A0/A1/A2/A3...">（李文集 lee-* 等）
+      4. books 系列:  <header> + 嵌套 <div>
     如果内容不是 HTML（纯文本），则直接使用原始文本。
     返回 {'title': str, 'content': str} 或 None。
     """
@@ -762,6 +918,11 @@ def extract_html_chapter(html_text: str) -> Optional[dict]:
     except Exception:
         return None
 
+    # <br> 是源站的分段符（全库约 18 万个）：先转成换行，
+    # 否则只含 <br> 分段的正文 div 会被 get_text() 压成一行（整卷一屏）。
+    for br in soup.find_all('br'):
+        br.replace_with(NavigableString('\n'))
+
     # 检测 smdj8: 有 <div id="tabcontent">
     if soup.find('div', id='tabcontent'):
         result = _extract_smdj8_chapter(soup)
@@ -775,12 +936,23 @@ def extract_html_chapter(html_text: str) -> Optional[dict]:
         if result:
             return result
 
+    # 检测 epub 转 XHTML 的页面（李文集 lee-* 等）: <p class="A0/A1/A2/A3…">
+    if soup.find('p', class_=_EPUB_P_CLASS_RE):
+        result = _extract_epub_chapter(soup)
+        if result:
+            return result
+
     # 默认: books 系列
     result = _extract_books_chapter(soup)
     if result:
         return result
 
-    # 回退: HTML 解析失败，尝试使用纯文本
+    # 回退: 块级页面（<h2> 小节 + <p> 正文，calibre / Word 导出）
+    result = _extract_block_chapter(soup)
+    if result:
+        return result
+
+    # 最后回退: 全文取文本（会带上 <title>，正常情况下不应走到这里）
     text = soup.get_text(separator='\n', strip=True)
     if text and len(text) > 5:
         lines = text.split('\n')
@@ -789,6 +961,82 @@ def extract_html_chapter(html_text: str) -> Optional[dict]:
         return {'title': sanitize_text(title), 'content': content}
 
     return None
+
+
+# ---- 通用块级页面提取器（calibre / Word 导出）----
+
+# 页面元信息与翻页导航行（不是正文）
+_PAGE_META_RE = re.compile(
+    r'^(?:书号|书名)\s*[：:]|^(?:回目录|返回目录|上一篇|下一篇|上一章|下一章|目录)$')
+
+
+def _extract_block_chapter(soup) -> Optional[dict]:
+    """通用块级页面：<h1~h6> 小节 + <p> 正文。
+
+    典型来源（2293 正确的姊妹、3177 在神行动中的移民）：calibre / Word 导出的
+    XHTML，没有 <div> 结构也没有 <header>，books 提取器拿不到内容，旧逻辑退化成
+    soup.get_text()，于是 <title>、『书号：xxx』『回目录/上一篇』都混进正文，
+    章节标题还变成『书名——分组丨分组』。
+    """
+    body = soup.find('body') or soup
+    BLOCK_TAGS = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'pre'}
+
+    blocks = []
+    for el in body.find_all(lambda t: getattr(t, 'name', None) in BLOCK_TAGS):
+        # 只取最内层块，避免容器重复输出
+        if el.find(lambda t: getattr(t, 'name', None) in BLOCK_TAGS):
+            continue
+        text = re.sub(r'[ \t\r\f\v]+', ' ', el.get_text('', strip=False)).strip()
+        if not text:
+            continue
+        cls = el.get('class') or []
+        if any(c in ('Z0', 'B0') for c in cls):
+            continue
+        if _PAGE_META_RE.match(text):
+            continue
+        blocks.append((el.name, text))
+
+    if not blocks:
+        return None
+
+    # 篇名：优先用页首连续两个标题里的第二个（第一个通常是分组名）；
+    # 否则用 <title>（Word 导出的 <p> 篇名行后面会按重复剔除）
+    title = ''
+    skip_first_title = -1
+    if len(blocks) >= 2 and blocks[0][0].startswith('h') and blocks[1][0].startswith('h'):
+        title = blocks[1][1]
+        skip_first_title = 1
+    else:
+        t = soup.find('title')
+        if t:
+            title = re.sub(r'\s+', ' ', t.get_text('', strip=False)).strip()
+    # 「书名——分组丨篇名」只取篇名
+    if '丨' in title:
+        title = title.rsplit('丨', 1)[-1].strip()
+
+    parts = []
+    _norm = lambda s: re.sub(r'\s+', '', s)  # noqa: E731
+    for idx, (name, text) in enumerate(blocks):
+        if idx == skip_first_title:
+            continue
+        if name.startswith('h'):
+            # 与篇名重复的标题不再重复输出
+            if title and _norm(text) == _norm(title):
+                continue
+            parts.append(f"\n## {text}\n")
+            continue
+        # 正文首行与篇名重复（Word 导出的「第一章　xxx」行）
+        if title and not parts and _norm(text) == _norm(title):
+            continue
+        _flush_text(text, parts)
+
+    content = '\n'.join(parts).strip()
+    if not content:
+        return None
+    return {
+        'title': sanitize_text(title),
+        'content': sanitize_text(content),
+    }
 
 
 # ---- books 系列提取器 ----
@@ -835,16 +1083,159 @@ def _extract_books_chapter(soup) -> Optional[dict]:
 
     content = sanitize_text(content)
     title = chapter_title or book_name
+    # 无 <header> 的页面（Word/calibre 导出）：标题回退到 <title>
+    if not title:
+        t = soup.find('title')
+        if t:
+            title = re.sub(r'\s+', ' ', t.get_text('', strip=False)).strip()
+    # <title> 形如「书名——分组丨篇名」时只取篇名
+    if '丨' in title:
+        title = title.rsplit('丨', 1)[-1].strip()
+
+    _lines = content.split('\n')
+    _norm = lambda s: re.sub(r'\s+', '', s)  # noqa: E731
+    # 正文首行本身就是「第X篇/章 …」时，以它为准（Word 导出的 <title> 常写错）
+    _CH_TITLE_RE = re.compile(r'^第[一二三四五六七八九十百\d]+[章篇节课]\s*')
+    if _lines:
+        first = _lines[0].strip()
+        if _CH_TITLE_RE.match(first):
+            if _norm(first) != _norm(title):
+                title = first
+            _lines = _lines[1:]
+            content = '\n'.join(_lines).strip()
+            if not content:
+                return None
+        elif title and _norm(_lines[0]) == _norm(title):
+            # 正文首行与篇名重复时剔除
+            content = '\n'.join(_lines[1:]).strip()
+            if not content:
+                return None
     return {
         'title': sanitize_text(title),
         'content': content,
     }
 
 
+# 纲目层级 div：源站用 class="l1".."l6" 表示纲目缩进层级
+_OUTLINE_LEVEL_RE = re.compile(r'^l([1-6])$')
+# 纲目序号标记的结束标点（出现则视为正文而非序号）
+_OUTLINE_PUNCT_RE = re.compile(r'[，。；：！？、）】」』》]')
+
+
+def _img_placeholder(img) -> str:
+    """图片占位文本。
+
+    源站图片没有随文本缓存落盘（yzs 缓存只有 HTML），无法离线还原；
+    至少标出「此处有图」和原始说明，避免插图章节只剩标题。
+    """
+    alt = (img.get('alt') or '').strip()
+    src = (img.get('src') or '').strip()
+    name = os.path.basename(src) if src else ''
+    if name.lower() in _NAV_IMG_NAMES:
+        return ''
+    if alt in ('回首页', '上一页', '下一页', '目录', '返回'):
+        return ''
+    label = alt or name
+    return f"[图：{label}]" if label else ''
+
+
+def _is_nav_div(div) -> bool:
+    """判断是否为上一章/下一章导航块。
+
+    源站结构：<div id="chap2"><a class="prevNext link" …></a>　第一篇　<a …></a></div>
+    只按 id 前缀 / prevNext 链接识别——正文小节标题里也可能出现
+    「第一章…第十三章」，不能凭文字判定为导航。
+    """
+    if (div.get('id') or '').startswith('chap'):
+        return True
+    # 只看直接子链接：正文容器的深层可能也嵌着 prevNext 链接，
+    # 用递归 find_all 会把整页正文误判为导航块。
+    for a in div.find_all('a', recursive=False):
+        if 'prevNext' in (a.get('class') or []):
+            return True
+    return False
+
+
+def _own_text(node) -> str:
+    """节点自身文本：含 span/b 等行内标签，排除子 div。
+
+    旧实现只收集直接 NavigableString，会丢掉 <span>说明：</span> 这类行内文字。
+    """
+    chunks = []
+    for child in node.children:
+        if isinstance(child, NavigableString):
+            chunks.append(str(child))
+        elif getattr(child, 'name', None) and child.name != 'div':
+            chunks.append(child.get_text('', strip=False))
+    return ''.join(chunks)
+
+
+def _flush_text(text: str, parts: list) -> None:
+    """把文本按换行切成段落行（<br> 在解析阶段已转成 \\n）。
+
+    同时剔除页面元信息/翻页导航行（书号：、书名：、回目录、上一篇…），
+    这类行在 Word/calibre 导出的页面里常混在正文开头。
+    """
+    if not text:
+        return
+    for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        line = re.sub(r'[ \t\r\f\v]+', ' ', line).strip()
+        if line and not _PAGE_META_RE.match(line):
+            parts.append(line)
+
+
+def _outline_level(div) -> int:
+    """返回纲目层级（1-6），非纲目节点返回 0"""
+    for cls in (div.get('class') or []):
+        m = _OUTLINE_LEVEL_RE.match(cls)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _flush_outline_segs(segs: list, parts: list) -> None:
+    """把单个纲目节点的片段合并为一行：短序号 + 正文"""
+    segs = [s for s in segs if s]
+    if not segs:
+        return
+    if len(segs) > 1 and len(segs[0]) <= 6 and not _OUTLINE_PUNCT_RE.search(segs[0]):
+        line = segs[0] + ' ' + ' '.join(segs[1:])
+    else:
+        line = ' '.join(segs)
+    line = line.strip()
+    if line:
+        parts.append(line)
+
+
+def _flush_node(el, parts: list) -> None:
+    """输出叶子节点的文本，并为其中的插图补占位行。"""
+    _flush_text(el.get_text('', strip=False), parts)
+    for img in el.find_all('img'):
+        ph = _img_placeholder(img)
+        if ph:
+            parts.append(ph)
+
+
+def _emit_outline_node(div, parts: list) -> None:
+    """输出一个纲目节点（含嵌套层级）。
+
+    源站结构：<div class="l2"><div>十</div><div>正文…</div></div>
+    旧实现对该容器调用 get_text(strip=True)，会把整个纲目压成一行。
+    """
+    segs = []
+    for sub in div.find_all('div', recursive=False):
+        if _outline_level(sub):
+            _flush_outline_segs(segs, parts)
+            segs = []
+            _emit_outline_node(sub, parts)
+        else:
+            _flush_text(sub.get_text('', strip=False), segs)
+    _flush_outline_segs(segs, parts)
+
+
 def _extract_content_div(div, parts: list):
     """
-    从 books 系列正文 div 提取文本内容。
-    优先三层嵌套，回退到扁平模式。
+    从 books 系列正文 div 提取文本内容（递归下探，不再压平整棵子树）。
 
     带 id 的 <div id="1_xx"> 是小节标题（如"一 神的意义"、"宇宙有多大"）。
     处理策略：
@@ -853,20 +1244,37 @@ def _extract_content_div(div, parts: list):
     3. 纯正文型（无直接文本，子 div 文本长）→ 递归提取正文
     4. 混合型（直接文本 + 子 div 正文）→ 先提取直接文本作为正文，
        再递归子 div 提取后续内容（如 GM 的读经/背经 + 纲目结构）
+    5. 纲目层级 div（class="l1".."l6"）→ 逐节点输出，序号与正文分行
+    6. 纯导航 div（如 <div id="chap2">　第一篇　</div>）→ 跳过
     """
     inner_divs = div.find_all('div', recursive=False)
-    has_nested = False
     initial_len = len(parts)
 
+    # 导航块（id="chap2" / prevNext 链接）不作为正文
+    if _is_nav_div(div):
+        return
+
+    # 叶子节点：整段文本按 <br>/换行切分（源站常用 <br> 分段）
+    if not inner_divs:
+        _flush_node(div, parts)
+        return
+
+    # 容器自身的直接文本（含 span 等行内标签，不含子 div），避免容器文字丢失
+    _flush_text(_own_text(div), parts)
+
     for inner in inner_divs:
+        # 纲目层级 div：逐节点输出
+        if _outline_level(inner):
+            _emit_outline_node(inner, parts)
+            continue
+
+        if _is_nav_div(inner):
+            continue
+
         if inner.get('id'):
             # 带 id 的 div：根据结构分类处理
-            # 获取直接文本（不包括子元素文本）
-            direct_text = ''
-            for child in inner.children:
-                if isinstance(child, NavigableString):
-                    direct_text += str(child)
-            direct_text = direct_text.strip()
+            # 获取直接文本（不包括子 div 文本，但含 span/b 行内文字）
+            direct_text = _own_text(inner).strip()
             # 获取子 div
             sub_divs = inner.find_all('div', recursive=False)
             sub_text = ''
@@ -881,23 +1289,19 @@ def _extract_content_div(div, parts: list):
                     parts.append(f"\n## {title_text}\n")
                 else:
                     # 文本过长，可能不是标题而是正文（罕见）
-                    text = re.sub(r'\s+', ' ', direct_text)
-                    parts.append(text)
+                    _flush_text(direct_text, parts)
                 continue
 
             if direct_text and sub_divs:
                 # 混合型：直接文本 + 子 div 正文
                 # 先输出直接文本作为正文段落
-                text = re.sub(r'\s+', ' ', direct_text)
-                if text:
-                    parts.append(text)
+                _flush_text(direct_text, parts)
                 # 再递归子 div 提取后续内容
-                has_nested = True
                 for sub in sub_divs:
                     _extract_content_div(sub, parts)
                 continue
 
-            if not direct_text and sub_divs:
+            if sub_divs:
                 # 无直接文本，内容全在子 div 内
                 if len(sub_text) < 100:
                     # 子 div 文本短 → 标题
@@ -905,7 +1309,6 @@ def _extract_content_div(div, parts: list):
                     parts.append(f"\n## {title_text}\n")
                 else:
                     # 子 div 文本长 → 递归正文
-                    has_nested = True
                     for sub in sub_divs:
                         _extract_content_div(sub, parts)
                 continue
@@ -913,25 +1316,14 @@ def _extract_content_div(div, parts: list):
             # 无直接文本，无子 div → 空节点，跳过
             continue
 
-        # 不带 id 的 div：递归或扁平提取
-        sub_divs = inner.find_all('div', recursive=False)
-        if sub_divs:
-            has_nested = True
-            for sub in sub_divs:
-                text = sub.get_text(strip=True)
-                if text:
-                    text = re.sub(r'\s+', ' ', text)
-                    parts.append(text)
+        # 不带 id 的 div：递归下探（旧实现此处 get_text 压平整棵子树）
+        if not inner.find_all('div', recursive=False):
+            _flush_node(inner, parts)
         else:
-            text = inner.get_text(strip=True)
-            if text and len(text) > 2:
-                text = re.sub(r'\s+', ' ', text)
-                parts.append(text)
+            _extract_content_div(inner, parts)
 
-    if not has_nested and len(parts) == initial_len:
-        text = div.get_text(separator='\n', strip=True)
-        if text:
-            parts.append(text)
+    if len(parts) == initial_len:
+        _flush_node(div, parts)
 
 
 # ---- smdj8 系列提取器 ----
@@ -1088,6 +1480,87 @@ def _extract_nee_chapter(soup) -> Optional[dict]:
 
     content = sanitize_text(content)
     title = chapter_title or book_name
+    return {
+        'title': sanitize_text(title),
+        'content': content,
+    }
+
+
+# ---- epub 转 XHTML 提取器（李文集 lee-* 等）----
+
+# 源站 epub 转换页的段落类名：A0/A1/A2 为标题，A3/A4/A7/A8 为正文
+_EPUB_HEADING_CLASSES = {'A0', 'A1', 'A2'}
+
+
+def _extract_epub_chapter(soup) -> Optional[dict]:
+    """epub 转 XHTML 的页面：
+      <h3>篇名</h3>
+      <p class="A1">说明</p> / <p class="A2">壹　基督是什么</p>   ← 小节标题
+      <p class="A3">正文段落</p> / <p class="A4|A8">读经：…</p> / <p class="A7">正文</p>
+
+    旧逻辑落到 books 提取器（只认 <header>+<div>），小节标题被当成普通段落，
+    整篇没有层级。此处按 A0/A1/A2 → ## 标题、其余 → 段落还原结构。
+    """
+    body = soup.find('body') or soup
+
+    # 篇名：首个 h1~h3（通常在 <h3><a>篇名</a></h3>）
+    title = ''
+    for h in body.find_all(['h1', 'h2', 'h3', 'h4']):
+        t = re.sub(r'\s+', ' ', h.get_text('', strip=False)).strip()
+        if t:
+            title = t
+            break
+
+    # 无 h1~h4 的页面：首个 A0/A1/A2 块就是篇名（如 <p class="A1">第一章 人内里的诸部分</p>）
+    if not title:
+        first_block = body.find(['p', 'li'])
+        if first_block is not None and any(
+                c in _EPUB_HEADING_CLASSES for c in (first_block.get('class') or [])):
+            title = re.sub(r'\s+', ' ', first_block.get_text('', strip=False)).strip()
+
+    BLOCK_TAGS = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'dt', 'dd'}
+    parts = []
+
+    def _walk(node):
+        for child in node.children:
+            name = getattr(child, 'name', None)
+            if not name:
+                continue
+            if name in BLOCK_TAGS:
+                # 容器（内含块级子节点）：递归，自身文字交由子节点输出
+                if child.find(lambda t: t.name in BLOCK_TAGS):
+                    _walk(child)
+                    continue
+                _emit_block(child)
+            elif name in ('div', 'section', 'article', 'blockquote', 'table', 'ul', 'ol'):
+                _walk(child)
+            elif name == 'img':
+                ph = _img_placeholder(child)
+                if ph:
+                    parts.append(ph)
+
+    def _emit_block(el):
+        text = el.get_text('', strip=False)
+        placeholder = _img_placeholder(el)
+        cls = (el.get('class') or [])
+        is_heading = el.name in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6') \
+            or any(c in _EPUB_HEADING_CLASSES for c in cls)
+        if is_heading:
+            t = re.sub(r'\s+', ' ', text).strip()
+            # 篇名标题已在页面顶部展示，正文里不再重复
+            if t and t != title:
+                parts.append(f"\n## {t}\n")
+        else:
+            _flush_text(text, parts)
+        if placeholder:
+            parts.append(placeholder)
+
+    _walk(body)
+
+    content = '\n'.join(parts).strip()
+    if not content:
+        return None
+    content = sanitize_text(content)
     return {
         'title': sanitize_text(title),
         'content': content,
@@ -1556,6 +2029,64 @@ def _assemble_lee8_series(data: dict, lookup: dict, verbose: bool,
                             'content': extracted['content'],
                         }],
                     })
+
+    # ── 第二轮：新版结构（level 5/6）的条目 ──────────────────────
+    # 追加在既有书之后，保证 lee8-01…lee8-NN 的 id 不变（用户的阅读进度/书签按 id 存储）。
+    linked_ids = set()
+    for b in books:
+        # 仅用于 link5 去重：记录已链接的 books 编号无从得知，这里按标题去重即可
+        linked_ids.add(b.get('title', ''))
+
+    for group in data.get('groups', []):
+        current_year = ''
+        for entry in group.get('entries', []):
+            if entry['type'] == 'year':
+                current_year = entry.get('year', '')
+
+            elif entry['type'] == 'link5':
+                book_id = entry.get('book_id', '')
+                title = entry.get('title', '')
+                linked_book = books_by_num.get(book_id)
+                if not linked_book or not linked_book.get('chapters'):
+                    continue
+                year_prefix = f"{current_year} " if current_year else ''
+                display_title = f"{year_prefix}{title}".strip()
+                if display_title in linked_ids:
+                    continue
+                linked_ids.add(display_title)
+                book_num += 1
+                books.append({
+                    'id': f"lee8-{book_num:02d}",
+                    'title': sanitize_text(display_title),
+                    'format': 'html',
+                    'chapters': linked_book['chapters'],
+                })
+
+            elif entry['type'] == 'book':
+                chapters = []
+                for ch in entry.get('chapters', []):
+                    extracted = _lookup_and_extract(ch.get('url', ''), lookup)
+                    if not extracted:
+                        continue
+                    # epub 的目录页不是正文（提取标题可能为空，需回退 Zo.txt 标题）
+                    if ((extracted.get('title') or ch.get('title') or '').strip() == '目录'):
+                        continue
+                    chapters.append({
+                        'number': len(chapters) + 1,
+                        'title': extracted.get('title') or ch.get('title', ''),
+                        'content': extracted['content'],
+                    })
+                if not chapters:
+                    continue
+                year_prefix = f"{current_year} " if current_year else ''
+                display_title = f"{year_prefix}{entry.get('title', '')}".strip()
+                book_num += 1
+                books.append({
+                    'id': f"lee8-{book_num:02d}",
+                    'title': sanitize_text(display_title),
+                    'format': 'html',
+                    'chapters': chapters,
+                })
 
     log.info(f"  lee8: {len(books)} 本书")
     return books

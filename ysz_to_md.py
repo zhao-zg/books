@@ -26,6 +26,7 @@ import sys
 import os
 import re
 import json
+import hashlib
 import logging
 import argparse
 import shutil
@@ -166,6 +167,39 @@ def generate_series_index(books_info: list, series_id: str) -> list:
             entry['category_prefix'] = b['category_prefix']
         index.append(entry)
     return index
+
+
+def _dedupe_chapters(book_data: dict) -> int:
+    """删除同一本书内「篇名 + 正文」完全相同的重复章节，返回被删章数。
+
+    源数据里有两类重复：
+      - books-1-1205：后半本是前半本的副本（同一批文章出现两次）
+      - books-2-2264：每一册末尾都附同一篇「如何以圣经之旅伴陪青少年」
+    只按「篇名 + 正文哈希」判定，篇名相同但正文不同的章节（多册同课名）一律保留。
+    删除后重新编号，保证章节号连续。
+    """
+    chapters = book_data.get('chapters') or []
+    if len(chapters) < 2:
+        return 0
+
+    seen = set()
+    kept = []
+    for ch in chapters:
+        content = ch.get('content')
+        payload = content if isinstance(content, str) else json.dumps(
+            content, ensure_ascii=False, sort_keys=True)
+        key = (ch.get('title') or '', hashlib.md5(payload.encode('utf-8')).hexdigest())
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(ch)
+
+    removed = len(chapters) - len(kept)
+    if removed:
+        for i, ch in enumerate(kept, 1):
+            ch['number'] = i
+        book_data['chapters'] = kept
+    return removed
 
 
 # ---------------------------------------------------------------------------
@@ -431,17 +465,30 @@ def build_all(input_dir: Path, books_src_dir: Path, merged_dir: Path,
         series_categories = {}  # prefix -> {name, count}
 
         for book_data in books:
-            # ── 同标题去重 ──
+            # ── 同标题重复去重 ──
+            # 仅当「标题相同 + 正文完全相同」才丢弃：李文集里「其他讲话记录」
+            # 「关于移民的交通」这类通用标题在不同年份重复出现，内容并不相同。
             book_id = book_data.get('id', '')
             title = book_data.get('title', '')
-            if title in dup_check:
-                first_id = dup_check[title]
+            _chapters = book_data.get('chapters') or []
+            _h = hashlib.md5(
+                json.dumps(_chapters, ensure_ascii=False, sort_keys=True).encode('utf-8')
+            ).hexdigest()
+            if title in dup_check and _h in dup_check[title]:
+                first_id = dup_check[title][_h]
                 log.warning(f'  跳过重复书籍: {title} '
                            f'(book_id={book_id}), '
                            f'保留已有 book_id={first_id}')
                 continue
-            else:
-                dup_check[title] = book_id
+            dup_check.setdefault(title, {}).setdefault(_h, book_id)
+
+            # ── 同书内重复章节合并 ──
+            # 源站/源文件里同一篇会出现两次（如 books-1-1205 后半本是前半本的副本、
+            # books-2-2264 每册末尾附同一篇「如何以圣经之旅伴陪青少年」）。
+            # 仅当「篇名 + 正文」完全相同才合并，保留首次出现的位置。
+            _removed = _dedupe_chapters(book_data)
+            if _removed:
+                log.info(f'  合并重复章节: {book_data.get("title", "")} 去掉 {_removed} 章')
 
             # ── 输出 ysz JSON ──
             if not dry_run:

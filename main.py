@@ -579,16 +579,29 @@ def main():
         _ysz_args.append('--skip-bundled')
     try:
         print("▶ 统一数据构建 (ysz → books + zl-merged) ...")
+        # 子进程日志是中文：显式指定 UTF-8 编解码，避免父进程按系统 GBK 解码时
+        # 在 subprocess 的 _readerthread 里抛 UnicodeDecodeError（会吞掉构建日志与告警）。
+        _ysz_env = dict(os.environ, PYTHONIOENCODING='utf-8')
         result = subprocess.run(
             _ysz_args,
-            capture_output=True, text=True, timeout=600
+            capture_output=True, text=True, timeout=600,
+            encoding='utf-8', errors='replace', env=_ysz_env,
         )
         if result.returncode == 0:
             print("✓ 数据构建完成")
-            if result.stdout:
-                lines = result.stdout.strip().splitlines()
+            # ysz_to_md.py 用 logging 输出（默认写 stderr），stdout 通常为空；
+            # 两个流都取，优先展示有内容的一方。
+            _log = (result.stdout or '').strip() or (result.stderr or '').strip()
+            if _log:
+                lines = _log.splitlines()
                 for line in lines[-8:]:
                     print(f"  {line}")
+            # 构建脚本的告警/错误必须透出，否则书籍丢失无感知
+            if result.stderr and result.stdout and result.stdout.strip():
+                warn_lines = [ln for ln in result.stderr.splitlines()
+                              if 'ERROR' in ln or 'WARNING' in ln]
+                for ln in warn_lines[-10:]:
+                    print(f"  {ln}")
         else:
             print(f"⚠ 数据构建警告 (exit={result.returncode})")
             if result.stderr:

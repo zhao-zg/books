@@ -358,7 +358,9 @@
             var bodyHtml = '<h1>' + _escXml(chapterTitle) + '</h1>\n';
             var content = chapter.content || [];
             if (typeof content === 'string') {
-                bodyHtml += '<p>' + _escXml(content).replace(/\n\n/g, '</p><p>') + '</p>\n';
+                // zl-data 章节正文以单个 \n 分隔段落（阅读器按行渲染），
+                // 导出时按 \n+ 切段，否则整章会被并成一个 <p>。
+                bodyHtml += '<p>' + _escXml(content).replace(/\n+/g, '</p><p>') + '</p>\n';
             } else {
                 for (var j = 0; j < content.length; j++) {
                     bodyHtml += _itemToXhtml(content[j]);
