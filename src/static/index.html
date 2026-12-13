@@ -1370,12 +1370,15 @@
 
     // ★ 方案B（v5）：应用资源只由进度条安装。SW 不再预缓存全量资源，
     //   更新时也不会顺带刷新应用代码，所以「存在等待中的新 SW」就等于
-    //   「部署了新构建」→ 提示安装（对话框带「稍后再说」，用户可推迟）。
+    //   「部署了新构建」→ 提示用户，由用户点「查看详情/立即更新」确认后才安装。
+    //   ★ 启动检查受「自动检查更新」开关门控：关闭时打开应用不检查、不提示，
+    //     仍保留设置页「检查更新」手动入口。
     function checkPendingSwBuild(reg){
         try{
             if(!reg || !reg.waiting) return;
             if(BK_ENV.isCapacitorApp) return;
             if(!('caches' in window)) return;
+            if(!(window.BK&&window.BK.shouldAllowNetworkRequest&&window.BK.shouldAllowNetworkRequest()))return;
             if(window.__bkUpdateInProgress) return;
             if(document.getElementById('bkInstallMask')) return;
             var stored=null; try{ stored=localStorage.getItem('bk_pwa_version'); }catch(e){}
@@ -1385,24 +1388,9 @@
             if(prompted) return; // 同一会话只提示一次，避免失败后反复弹
             try{ sessionStorage.setItem('bk_pending_sw_prompted','1'); }catch(e){}
 
-            function _start(ver){
-                window.__bkUpdateInProgress=true;
-                showMandatoryInstallDialog('update', ver, function(){
-                    // 安装包已写好：激活等待中的新 SW，再整页重载完成一次性切换
-                    window.__bkSwRefreshing=true;
-                    try{ if(window.__bkSwWaiting) window.__bkSwWaiting.postMessage({type:'SKIP_WAITING'}); }catch(e){}
-                    window.__bkSwWaiting=null;
-                    try{ localStorage.setItem('bk_pwa_version', ver); }catch(e){}
-                    window.__bkUpdateInProgress=false;
-                    setTimeout(function(){ window.location.replace('./'); },600);
-                });
-            }
-            // 版本号以远端为准（可能比当前页面新）；拿不到时退回构建注入值
-            var rvP=(window.BK.pwaCache&&window.BK.pwaCache.fetchRemoteVersion)
-                ? window.BK.pwaCache.fetchRemoteVersion()
-                : Promise.resolve('');
-            rvP.then(function(v){ _start(v||window.BK_APP_VERSION||''); })
-               .catch(function(){ _start(window.BK_APP_VERSION||''); });
+            // ★ 只弹出「发现新版本」提示（toast），不自动下载：
+            //   用户点「查看详情」→「立即更新」后才走安装流程。
+            _showPwaUpdateReady();
         }catch(e){ console.warn('[PWA] 新构建提示失败:', e && e.message); }
     }
 

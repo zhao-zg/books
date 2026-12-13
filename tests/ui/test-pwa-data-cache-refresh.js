@@ -299,62 +299,79 @@ describe('refreshLocalDataCaches：按数据版本门控', () => {
   });
 });
 
-describe('方案B：等待中的新 SW = 有新构建，提示安装', () => {
-  test('已安装过 + 有等待中的新 SW → 弹出 update 安装对话框（可稍后再说）', async () => {
+describe('方案B：等待中的新 SW = 有新构建，仅提示、不自动更新', () => {
+  test('开启自动检查 + 有等待中的新 SW → 只提示，不自动下载安装', async () => {
     const { win } = createIndexEnv();
     win.__bkCoreUrls = ['./a.json'];
+    win.localStorage.setItem('bk_auto_check_update', '1');
     win.localStorage.setItem('bk_pwa_version', '1.0.0');
-    let called = null;
-    win.BK.pwaCache.install = function (mode, onProgress, ver) {
-      called = { mode: mode, version: ver };
-      return Promise.resolve({ ok: 1, total: 1, failed: 1, version: ver, bucket: 'bk-data-' + ver });
+    let prompted = 0;
+    win.AppUpdate = { silentCheckUpdate() { prompted++; } };
+    let installed = false;
+    win.BK.pwaCache.install = function () {
+      installed = true;
+      return Promise.resolve({ ok: 1, total: 1, failed: 0, version: '1.2.3', bucket: 'bk-data-1.2.3' });
     };
-    let posted = null;
-    win.__bkSwWaiting = { postMessage: (m) => { posted = m.type; } };
+    win.__bkSwWaiting = { postMessage() {} };
 
     win.checkPendingSwBuild({ waiting: {} });
     await tick(80);
 
-    assert.ok(win.document.getElementById('bkInstallMask'), '应弹出安装对话框');
-    assert.ok(win.document.getElementById('bkInstallLater'), 'update 模式要能「稍后再说」');
-    assert.ok(called && called.mode === 'update', '应以 update 模式安装');
-    assert.equal(called.version, '1.2.3', '版本号应以远端 version.json 为准');
+    assert.equal(prompted, 1, '应提示用户发现新构建');
+    assert.equal(installed, false, '用户确认前不得自动下载更新');
+    assert.equal(win.document.getElementById('bkInstallMask'), null, '不得直接弹安装进度框');
+    assert.ok(!win.__bkUpdateInProgress, '不得提前进入安装流程');
+  });
 
-    // 稍后再说：不应发送 SKIP_WAITING，并释放安装锁
-    win.document.getElementById('bkInstallLater').click();
-    await tick(30);
-    assert.equal(posted, null);
-    assert.equal(win.__bkUpdateInProgress, false);
+  test('关闭自动检查更新 + 有等待中的新 SW → 启动不检查、不提示', async () => {
+    const { win } = createIndexEnv();
+    win.__bkCoreUrls = ['./a.json'];
+    win.localStorage.setItem('bk_pwa_version', '1.0.0');
+    let prompted = 0;
+    win.AppUpdate = { silentCheckUpdate() { prompted++; } };
+    let installed = false;
+    win.BK.pwaCache.install = function () {
+      installed = true;
+      return Promise.resolve({ ok: 1, total: 1, failed: 0, version: '1.2.3', bucket: 'bk-data-1.2.3' });
+    };
+
+    win.checkPendingSwBuild({ waiting: {} });
+    await tick(80);
+
+    assert.equal(prompted, 0, '未开启自动检查更新时不得发起更新检查');
+    assert.equal(installed, false);
     assert.equal(win.document.getElementById('bkInstallMask'), null);
   });
 
   test('首次安装（无本地版本）不触发「新构建」提示', async () => {
     const { win } = createIndexEnv();
     win.__bkCoreUrls = ['./a.json'];
+    win.localStorage.setItem('bk_auto_check_update', '1');
+    let prompted = 0;
+    win.AppUpdate = { silentCheckUpdate() { prompted++; } };
     let called = false;
     win.BK.pwaCache.install = function () { called = true; return Promise.resolve({ ok: 1, total: 1, failed: 0, version: '1', bucket: 'bk-data-1' }); };
     win.checkPendingSwBuild({ waiting: {} });
     await tick(50);
-    assert.equal(called, false, '首装交给首装流程，不应在这里弹');
+    assert.equal(prompted, 0, '首装交给首装流程，不应在这里提示');
+    assert.equal(called, false);
     assert.equal(win.document.getElementById('bkInstallMask'), null);
   });
 
-  test('同一会话只提示一次（避免失败后反复弹）', async () => {
+  test('同一会话只提示一次（避免反复打扰）', async () => {
     const { win } = createIndexEnv();
     win.__bkCoreUrls = ['./a.json'];
+    win.localStorage.setItem('bk_auto_check_update', '1');
     win.localStorage.setItem('bk_pwa_version', '1.0.0');
     let count = 0;
-    win.BK.pwaCache.install = function () { count++; return Promise.resolve({ ok: 0, total: 1, failed: 1, version: '1', bucket: 'bk-data-1' }); };
+    win.AppUpdate = { silentCheckUpdate() { count++; } };
+    win.BK.pwaCache.install = function () { return Promise.resolve({ ok: 1, total: 1, failed: 0, version: '1', bucket: 'bk-data-1' }); };
 
     win.checkPendingSwBuild({ waiting: {} });
-    await tick(60);
-    // 关掉对话框，模拟用户稍后再说
-    const later = win.document.getElementById('bkInstallLater');
-    if (later) later.click();
-    await tick(20);
+    await tick(40);
     win.checkPendingSwBuild({ waiting: {} });
     await tick(40);
-    assert.equal(count, 1, '同一会话第二次不应再弹');
+    assert.equal(count, 1, '同一会话第二次不应再提示');
   });
 });
 

@@ -465,9 +465,11 @@
             .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
             .then(function(v) {
                 var remoteVersion = v.version || v.apk_version || '';
+                // ★ 无本地版本记录时（如换设备/清过数据），远端只要有版本就视为可更新，
+                //   否则手动「检查更新」会误显示「已是最新版本」。
                 var comparison = currentVersion
                     ? AppUpdate.compareVersion(remoteVersion, currentVersion)
-                    : 0;
+                    : (remoteVersion ? 1 : 0);
 
                 if (comparison <= 0) {
                     statusEl.innerHTML = '✅ 已是最新版本<br>版本: v' + remoteVersion;
