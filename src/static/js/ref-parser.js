@@ -444,6 +444,9 @@
     var compare = false;
     var parenStart = -1;
     var parenHasRef = false;
+    // 括注紧跟在节号之后（「太十三31～32（十七20）」）＝同一引用组的补充，
+    // 括注内的裸数字沿用该引用；其余括注（含段首枚举「（2）」）不做无据推断
+    var parenAfterVerse = false;
     var parenStack = [];                 // E9：括号现场存档
     var parenDepth = 0;                  // 实际括号嵌套深度（data-paren 标记用）
     var bookScope = false;
@@ -518,7 +521,7 @@
         while (j >= 0 && text[j] === '\x02') j--;
         if (j >= 0 && ((text[j] >= '0' && text[j] <= '9') || '上下半'.indexOf(text[j]) >= 0)) {
           parenStack.push({ book: curBook, ch: curCh });
-          parenStart = pos; parenHasRef = false; pos++;
+          parenStart = pos; parenHasRef = false; parenAfterVerse = true; pos++;
           continue;
         }
         // E9：括注开 → 收口 + 存档现场。内容沿用运行书卷/章（books 口径：
@@ -527,7 +530,7 @@
         parenStack.push({ book: curBook, ch: curCh });
         close(pos);
         anchor = false; refLo = -1;
-        parenStart = pos; parenHasRef = false;
+        parenStart = pos; parenHasRef = false; parenAfterVerse = false;
         pos++;
         continue;
       }
@@ -544,6 +547,7 @@
         anchor = false; refLo = -1;
         parenStart = pos;                 // 裸章豁免起点（正版口径）
         parenHasRef = false;
+        parenAfterVerse = false;
         pos++;
         continue;
       }
@@ -561,6 +565,7 @@
             anchor = false; refLo = -1;
           }
           parenHasRef = false;
+          parenAfterVerse = false;
         }
         continue;
       }
@@ -798,6 +803,9 @@
       // ── 阿拉伯数字：节号候选 ──
       if (ch0 >= '0' && ch0 <= '9') {
         start = pos;
+        // 入账前的括注状态：下面读到数字本身会置 parenHasRef=true，
+        // 必须先快照，否则「（2）」这类枚举会给自己当证据
+        var _parenHadRef = parenHasRef;
         var rdv = this._readAscii(text, pos);
         var v = rdv[0];
         if (v == null) { pos = rdv[1] + 1; continue; }
@@ -864,7 +872,8 @@
           if (pos < n && (_jie2 ? '上下' : '上中下').indexOf(text[pos]) >= 0) { suf2 = text[pos]; pos++; }
         }
         if (pos < n && text[pos] === '节') { _jie = true; pos++; }
-        if (parenStart >= 0) parenHasRef = true;
+        // 注意：此处不能把本数字记入「括注已有引用」——门禁可能随后拒绝它
+        // （「（2）」的 2），只有下方 list/emit 真正产出引用时才记账
 
         // E4：裸数字+顿号列表「15、17节」「23、24节」——列表整体以单一「节」收尾
         // 才算；首数自带「节」时（「2节，3节」）各数为独立引用（不合并不吞并）
@@ -886,6 +895,7 @@
                 res.refs[res.refs.length - 1].jie = true;
               }
               refLo = -1;
+              if (parenStart >= 0) parenHasRef = true;
             }
             pos = _lp + 1;
           }
@@ -894,11 +904,24 @@
 
         if (curBook == null) { refLo = -1; continue; }
 
-        // 裸阿拉伯数字门禁（正文模式）：须有 节/位置后缀、紧跟书卷章号（fresh）、
-        // 顿号/逗号续接、或位于括号引用内；「12个」「1980年」「12页」等正文数字拒绝
+        // ── 正文模式：裸阿拉伯数字的「节号证据」门禁 ──────────────────
+        // 只有拿到阳性证据才按节号处理，否则 continue（保留纯文本）：
+        //   ① 节号/位置后缀（「2节」「3上」「5～6」）
+        //   ② fresh：紧跟显式书卷+章（「太五3」）
+        //   ③ 顿号/逗号续接（「太五3，4」）——仅当本段已有引用在案；
+        //      没有前序引用时「，3」只是正文/纲目里的并列编号
+        //   ④ 括注：紧接节号的补充括注（「太五3（5）」），或括注内已出现过
+        //      引用/书卷（「（太五3，5）」）——括注自身建立不了证据
+        // 反例：「12个」「1980年」「12页」等正文计数，以及附录/纲目编号
+        //       「2 教导门徒祷告」「（2）教导门徒」——编号不是经节。
+        // 注意：段首 start===0 时没有「前一个字符」，_prev 为空串；
+        //       而 ''.indexOf('') 恒为 0，若不断言非空，段首编号会被
+        //       误判为「逗号续接」并继承 ctx 章号，渲染成经文引用。
         var _prev = start > 0 ? text[start - 1] : '';
-        var _prevSep = '，、,'.indexOf(_prev) >= 0;
-        var _inParenBare = parenStart >= 0 && curCh != null;
+        var _prevSep = _prev !== '' && '，、,'.indexOf(_prev) >= 0
+                       && (res.refs.length > 0 || _parenHadRef);
+        var _inParenBare = parenStart >= 0 && curCh != null
+                           && (_parenHadRef || parenAfterVerse);
         var _nextIsClassifier = pos < n && CN_CLASSIFIERS.indexOf(text[pos]) >= 0;
         var _nextIsPage = pos < n && text[pos] === '页';
         if (!region && v2 == null && !_jie && !suf && !fresh && !_prevSep && !_inParenBare) {
@@ -918,6 +941,7 @@
         _emitVerseRef(curBook, chapter, v, v2 == null ? null : v2, suf, suf2,
                       _lo, pos);
         res.refs[res.refs.length - 1].jie = _jie;   // 裸节标记（span 合并用）
+        if (parenStart >= 0) parenHasRef = true;
         // 跨章节区间须写进同一条 Ref（chapter2）
         if (chapter2 != null && res.refs.length) {
           var _lr = res.refs[res.refs.length - 1];
