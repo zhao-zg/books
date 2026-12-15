@@ -17,7 +17,17 @@
         _silentCheckUpdate();
         return cached;
       }
-      // 无缓存 / 空缓存：首次启动必须联网
+      // 无缓存 / 空缓存：首次启动必须联网。优先走 release.json 哈希链；
+      // 旧站点尚未发布 release.json 时回退到旧的 books-index.json 下载。
+      if (typeof checkForUpdates === 'function') {
+        return checkForUpdates({ auto: false }).then(function (plan) {
+          if (plan && plan.skipped) return _fetchRemoteIndex();
+          if (plan && plan.index) return plan.index;
+          return _fetchRemoteIndex();
+        }).catch(function () {
+          return _fetchRemoteIndex();
+        });
+      }
       return _fetchRemoteIndex();
     });
   }
@@ -69,29 +79,8 @@
     if (win.__BK_LOCAL_DEV__) return;
     // ★ 未开启自动检查更新时，跳过网络请求
     if (!(win.BK && win.BK.shouldAllowNetworkRequest && win.BK.shouldAllowNetworkRequest())) return;
-    var url = buildUrl('manifest.json?t=' + Date.now());
-    // App/PWA 请求携带豁免头，避免被服务端伪装拦截（返回 200 + HTML 导致解析失败）
-    var _manifestOpts = { cache: 'no-cache' };
-    if (typeof _APP_CLIENT_HEADER !== 'undefined' && _APP_CLIENT_HEADER) {
-      _manifestOpts.headers = { 'X-BK-Client': _APP_CLIENT_HEADER };
-    }
-    fetch(url, _manifestOpts)
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (remoteManifest) {
-        if (!remoteManifest) return;
-        return storeGet(KEY_MANIFEST).then(function (localManifest) {
-          var remoteVer = remoteManifest.version || 0;
-          var localVer = (localManifest && localManifest.version) || 0;
-          if (remoteVer > localVer) {
-            console.log('[DataManager] 发现新版本（' + localVer + ' → ' + remoteVer + '），后台更新索引...');
-            _cachedManifest = remoteManifest;
-            // 切到新版本号，随后的索引请求会带新的 ?v=，绕过旧缓存
-            win.BK_DATA_VERSION = String(remoteVer);
-            storeSet(KEY_MANIFEST, remoteManifest);
-            _fetchRemoteIndex(false); // 非静默：数据更新后通知渲染器
-          }
-        });
-      })
+    if (typeof autoCheckDataUpdates !== 'function') return;
+    autoCheckDataUpdates({ throttle: true })
       .catch(function (e) {
         console.warn('[data-manager] 静默更新检查失败', e);
         // ★ 静默检查失败：清理竞速缓存，下次请求重新竞速
@@ -123,47 +112,59 @@
    * 发现新版本时：切换 BK_DATA_VERSION → 拉新索引 → 派发 zl:index-updated。
    * 返回 { needUpdate, updated, remoteVersion, localVersion }
    */
-  function checkIndexUpdate() {
+  function checkIndexUpdate(opts) {
+    opts = opts || {};
     if (win.__BK_LOCAL_DEV__) return Promise.resolve({ needUpdate: false, updated: false });
-    var url = buildUrl('manifest.json?t=' + Date.now());
-    console.log('[DataManager] 检查清单更新: ' + url);
-    return fetchWithRetry(url)
-      .then(function (r) { return r.json(); })
-      .then(function (remoteManifest) {
-        return storeGet(KEY_MANIFEST).then(function (localManifest) {
-          var remoteVer = remoteManifest.version || 0;
-          var localVer = (localManifest && localManifest.version) || 0;
-          var needUpdate = remoteVer > localVer;
-          console.log('[DataManager] 清单版本: 远程=' + remoteVer + ' 本地=' + localVer +
-            ' 需要更新=' + needUpdate);
-          _cachedManifest = remoteManifest;
-          return storeSet(KEY_MANIFEST, remoteManifest).then(function () {
-            if (!needUpdate) {
-              return {
-                needUpdate: false,
-                updated: false,
-                remoteVersion: remoteVer,
-                localVersion: localVer,
-                manifest: remoteManifest
-              };
-            }
-            // 切到新版本号，索引请求会带新的 ?v=，绕过旧缓存
-            win.BK_DATA_VERSION = String(remoteVer);
-            return _fetchRemoteIndex(false).then(function () {
-              return {
-                needUpdate: true,
-                updated: true,
-                remoteVersion: remoteVer,
-                localVersion: localVer,
-                manifest: remoteManifest
-              };
-            });
-          });
-        });
-      })
-      .catch(function (err) {
-        console.error('[DataManager] 检查清单更新失败:', err);
-        return { needUpdate: false, updated: false, remoteVersion: 0, localVersion: 0, error: err.message };
+    if (typeof checkForUpdates !== 'function') {
+      var missing = new Error('数据更新模块未加载');
+      return Promise.resolve({ needUpdate: false, updated: false, remoteVersion: 0, localVersion: 0, error: missing.message });
+    }
+    return checkForUpdates({ auto: false }).then(function (plan) {
+      if (!plan || plan.skipped) {
+        return {
+          needUpdate: false, updated: false, remoteVersion: 0,
+          localVersion: 0, skipped: !!(plan && plan.skipped),
+          legacyBooks: (plan && plan.legacy && plan.legacy.length) || 0
+        };
+      }
+      var remoteVer = (plan.manifest && plan.manifest.version) || 0;
+      var localVer = plan.previousLegacyVersion || 0;
+      // A manual check is the user's explicit confirmation to validate and
+      // update legacy (pre-metadata) cached books.  Marking that plan as
+      // needing an update lets the shared apply path handle it; automatic
+      // checks leave legacy items untouched.
+      var applyNeeded = !!plan.needUpdate ||
+        (!!opts.includeLegacy && !!(plan.legacy && plan.legacy.length));
+      if (!applyNeeded) {
+        return {
+          needUpdate: false, updated: false,
+          remoteVersion: remoteVer, localVersion: localVer,
+          dataVersion: plan.dataVersion, manifest: plan.manifest,
+          legacyBooks: (plan.legacy || []).length
+        };
+      }
+      var apply = typeof applyDataUpdate === 'function'
+        ? applyDataUpdate(plan, { includeLegacy: !!opts.includeLegacy })
+        : Promise.resolve({ success: 0, failed: 0, errors: [] });
+      return apply.then(function (result) {
+        // 书目索引已经由更新引擎在 apply 前写入；此时再通知阅读器/书架重绘。
+        if (plan.indexChanged) {
+          try { document.dispatchEvent(new CustomEvent('zl:index-updated')); } catch (e) {}
+        }
+        return {
+          needUpdate: true, updated: true,
+          remoteVersion: remoteVer, localVersion: localVer,
+          dataVersion: plan.dataVersion,
+          cancelled: !!(result && result.cancelled),
+          updatedBooks: result.success || 0,
+          failedBooks: result.failed || 0,
+          legacyBooks: (plan.legacy || []).length,
+          errors: result.errors || [],
+          manifest: plan.manifest
+        };
       });
+    }).catch(function (err) {
+      console.error('[DataManager] 检查清单更新失败:', err);
+      return { needUpdate: false, updated: false, remoteVersion: 0, localVersion: 0, error: err && err.message ? err.message : String(err) };
+    });
   }
-

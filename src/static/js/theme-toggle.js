@@ -151,50 +151,8 @@
             }
         }
 
-        // ── 延迟探测赞助图片（不阻塞启动，不影响按钮可见性）────────
-        setTimeout(function probeSponsor() {
-            var sponsorEnabled = !(window.BK_SERVERS && window.BK_SERVERS.sponsor_enabled === false);
-            // ★ 优先检查本地缓存的远程覆盖值（au-init.js 可能尚未加载）
-            try {
-                var _cachedSponsor = localStorage.getItem('bk_remote_sponsor_enabled');
-                if (_cachedSponsor === '0') sponsorEnabled = false;
-                else if (_cachedSponsor === '1') sponsorEnabled = true;
-            } catch(e) {}
-            if (!sponsorEnabled) return;
-            // ★ 赞助探测为轻量只读可达性检查，独立于「自动检查更新」开关；
-            //   不依赖 bk_auto_check_update，避免按钮被无关开关误隐藏。
-            try {
-                var firstUse = parseInt(localStorage.getItem('bk_first_use') || '0', 10);
-                var elapsed = firstUse ? (Date.now() - firstUse) : 0;
-                if (elapsed < 5 * 60 * 1000 || window._bkSponsorProbed) return;
-                window._bkSponsorProbed = true;
-                var servers = (window.BK_SERVERS && window.BK_SERVERS.cloudflare) || [];
-                var probeFile = 'images/zanzhu-wx.png';
-                var tried = 0;
-                var PROBE_TIMEOUT = 6000;
-                (function tryNext() {
-                    if (tried >= servers.length) return;
-                    var url = servers[tried++] + probeFile + '?t=' + Date.now();
-                    var img = new Image();
-                    var timer = setTimeout(function() {
-                        img.onload = img.onerror = null;
-                        img.src = '';
-                        tryNext();
-                    }, PROBE_TIMEOUT);
-                    img.onload = function() {
-                        clearTimeout(timer);
-                        window._bkSponsorReady = true;
-                        var sponsorBtn = document.getElementById('bkSponsorBtn');
-                        if (sponsorBtn) sponsorBtn.style.display = '';
-                    };
-                    img.onerror = function() {
-                        clearTimeout(timer);
-                        tryNext();
-                    };
-                    img.src = url;
-                })();
-            } catch(e) {}
-        }, 3000);
+        // ── 顾念微工入口：定时开放 + 累计使用时长（对齐 cx 实现）────────
+        initSponsorRuntime();
     }
 
     /**
@@ -344,6 +302,8 @@
                     var fontSize = localStorage.getItem('globalFontSize');
                     var highlights = localStorage.getItem('bk_highlights');
                     var firstUse = localStorage.getItem('bk_first_use');
+                    // 累计使用时长决定顾念微工入口何时出现，清理数据不应重置它
+                    var activeMs = localStorage.getItem('bk_active_ms');
                     for (var i = localStorage.length - 1; i >= 0; i--) {
                         var k = localStorage.key(i); if (k) localStorage.removeItem(k);
                     }
@@ -351,6 +311,7 @@
                     if (fontSize)   localStorage.setItem('globalFontSize', fontSize);
                     if (highlights) localStorage.setItem('bk_highlights', highlights);
                     if (firstUse)   localStorage.setItem('bk_first_use', firstUse);
+                    if (activeMs)   localStorage.setItem('bk_active_ms', activeMs);
                 } catch(ex) {}
                 Promise.all(steps).then(function() {
                     try{sessionStorage.setItem('bk_recache_after_clear','1');}catch(e){}
@@ -699,10 +660,46 @@
     }
     window.showFeedbackDialog = showFeedbackDialog;
 
+    // ── 顾念微工：活跃时长 + 定时开放 + 入口显隐（通用逻辑见 sponsor-core.js，三端同一份）──
+    window.BK = window.BK || {};
+    if (!window.BK.sponsor) {
+        window.BK.sponsor = window.CXSponsor.createSponsor({
+            servers: function () { return window.BK_SERVERS || {}; },
+            entryId: 'bkSponsorBtn',
+            entryDisplay: '',
+            closeId: 'bkSponsorClose',
+            activeKey: 'bk_active_ms',
+            linkClass: 'bk-sponsor-link',
+            linksClass: 'bk-sponsor-links',
+            onOpen: function () { showSponsorDialog(); }
+        });
+        window.BK.activeTimeTracker = window.BK.sponsor.tracker;
+        window.BK.isSponsorOpen = function () { return window.BK.sponsor.isOpen(); };
+        window.BK.sponsorEntryVisible = function () { return window.BK.sponsor.entryVisible(); };
+        window.BK.evaluateSponsor = function () {
+            window.BK.sponsor.evaluate();
+            window._bkSponsorReady = window.BK.sponsor.entryVisible();
+            return window._bkSponsorReady;
+        };
+        window.BK.sponsor.start();
+    }
+
+    function initSponsorRuntime() {
+        // 启动时按当前配置先算一次（页面渲染后由 renderer 再调用一次）
+        window.BK.evaluateSponsor();
+    }
+
     // 赞助对话框（顾念微工）
     function showSponsorDialog() {
+        // 定时窗口外 / 使用时长未达标 / 服务器关闭时，入口本身是隐藏的；这里再兜底一次
+        if (window.BK.isSponsorOpen && !window.BK.isSponsorOpen()) return;
+
         var SPONSOR_SERVERS = (window.BK_SERVERS && window.BK_SERVERS.cloudflare) || [];
-        var imgFiles = { wx: 'images/zanzhu-wx.png', zfb: 'images/zanzhu-zfb.jpg' };
+        var bundled = (window.BK_SERVERS && (window.BK_SERVERS.sponsorImages || window.BK_SERVERS.sponsor_images)) || {};
+        var imgFiles = {
+            wx: bundled.wx || 'images/zanzhu-wx.png',
+            zfb: bundled.zfb || 'images/zanzhu-zfb.jpg'
+        };
 
         var dlg = window.BK.openDialog({
             id: 'bkSponsorMask',
@@ -716,15 +713,22 @@
                 '    <button class="bk-sponsor-tab" data-type="zfb">🔵 支付宝</button>',
                 '  </div>',
                 '  <div class="bk-sponsor-img-wrap" id="bkSponsorImgWrap"></div>',
+                window.BK.sponsor.linksHtml(),
                 '</div>'
             ].join('')
         });
         if (!dlg) return;
 
-        // 关闭 & 标签切换
+        // 关闭 & 标签切换 & 维护链接
         dlg.mask.addEventListener('click', function(e) {
             var t = e.target;
             if (t.id === 'bkSponsorClose') { dlg.close(); return; }
+            var link = t.closest ? t.closest('.bk-sponsor-link') : null;
+            if (link) {
+                e.preventDefault();
+                window.BK.sponsor.openLink(parseInt(link.getAttribute('data-idx'), 10) || 0);
+                return;
+            }
             var tab = t.closest ? t.closest('.bk-sponsor-tab') : (t.classList.contains('bk-sponsor-tab') ? t : null);
             if (tab && tab.dataset.type) {
                 dlg.mask.querySelectorAll('.bk-sponsor-tab').forEach(function(b) { b.classList.remove('active'); });
@@ -748,11 +752,6 @@
                         img.addEventListener('click', function() {
                             if (window.openImageViewer) window.openImageViewer(img.src);
                         });
-                    },
-                    onError: function() {
-                        // 所有服务器图片均加载失败，隐藏按钮避免再次点击
-                        var sponsorBtn = document.getElementById('bkSponsorBtn');
-                        if (sponsorBtn) sponsorBtn.style.display = 'none';
                     }
                 }
             );

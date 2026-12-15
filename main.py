@@ -14,7 +14,7 @@ import subprocess
 import yaml
 from pathlib import Path
 
-from src.generator import BooksGenerator
+from src.generator import BooksGenerator, normalize_sponsor_schedule
 
 
 def load_config(config_path='config.yaml'):
@@ -217,9 +217,34 @@ def generate_remote_config(config: dict, output_dir: str = 'output'):
         elif isinstance(value, str):
             encoded[key] = base64.b64encode(value.encode('utf-8')).decode('utf-8')
 
-    # 赞助功能开关（布尔值，不编码，直接透传）
-    sponsor_enabled = config.get('sponsor_enabled', True)
-    encoded['sponsor_enabled'] = sponsor_enabled
+    # 赞助功能（顾念微工）：开关 / 使用时长门槛 / 图片 / 链接 / 定时窗口
+    # 字符串按 cx 的做法逐项 base64 编码，前端用递归 _deep() 解码
+    def _b64(value):
+        return base64.b64encode(str(value).encode('utf-8')).decode('utf-8')
+
+    def _deep(value):
+        if isinstance(value, str):
+            return _b64(value)
+        if isinstance(value, (bool, int, float)) or value is None:
+            return value
+        if isinstance(value, dict):
+            return {k: _deep(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_deep(v) for v in value]
+        return value
+
+    encoded['sponsor_enabled'] = config.get('sponsor_enabled', True)
+    try:
+        sponsor_show_minutes = int(config.get('sponsor_show_minutes', 30))
+    except (TypeError, ValueError):
+        sponsor_show_minutes = 30
+    encoded['sponsorShowMinutes'] = max(0, sponsor_show_minutes)
+    encoded['sponsorImages'] = _deep(config.get('sponsor_images') or {
+        'wx': 'images/zanzhu-wx.png',
+        'zfb': 'images/zanzhu-zfb.jpg',
+    })
+    encoded['sponsorLinks'] = _deep(config.get('sponsor_links') or [])
+    encoded['sponsorSchedule'] = normalize_sponsor_schedule(config)
 
     # 下载竞速测速配置（数值/字符串，不编码，直接透传）
     st_cfg = config.get('speedtest', {})
@@ -243,16 +268,37 @@ def generate_remote_config(config: dict, output_dir: str = 'output'):
   function _d(v) {{
     if (typeof v !== 'string') return v;
     if (!/^[A-Za-z0-9+/=]+$/.test(v)) return v;
-    try {{ return atob(v); }} catch(e) {{ return v; }}
+    try {{
+      var bin = atob(v);
+      // atob 得到的是 latin1 字节串，中文内容需按 UTF-8 还原
+      if (typeof TextDecoder !== 'undefined') {{
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8').decode(bytes);
+      }}
+      return decodeURIComponent(escape(bin));
+    }} catch(e) {{ return v; }}
+  }}
+
+  // 递归解码（sponsorLinks 等嵌套对象里的字符串同样需要还原）
+  function _deep(v) {{
+    if (typeof v === 'string') return _d(v);
+    if (Array.isArray(v)) {{
+      var arr = [];
+      for (var i = 0; i < v.length; i++) arr.push(_deep(v[i]));
+      return arr;
+    }}
+    if (v && typeof v === 'object') {{
+      var obj = {{}};
+      for (var key in v) obj[key] = _deep(v[key]);
+      return obj;
+    }}
+    return v;
   }}
 
   var config = {{}};
   for (var k in _c) {{
-    if (Array.isArray(_c[k])) {{
-      config[k] = _c[k].map(_d);
-    }} else {{
-      config[k] = _d(_c[k]);
-    }}
+    config[k] = _deep(_c[k]);
   }}
 
   window.REMOTE_CONFIG = config;
@@ -353,7 +399,8 @@ def inject_data_version(output_dir: str = 'output'):
 
     前端用它给数据请求拼 `?v=<版本>`：同一版本内 URL 稳定，浏览器 / Service Worker /
     CDN 都能缓存命中；数据重建后版本变化，URL 自动失效。
-    必须在 prepare_zl_data() 之后调用（manifest.json 此时才在 zl-data 下）。
+    优先使用内容寻址的 dataVersion；旧 manifest 只有 version 时保持兼容。
+    必须在 prepare_zl_data() 和 build_release() 之后调用。
     """
     index_path = os.path.join(output_dir, 'index.html')
     manifest_path = os.path.join(output_dir, 'zl-data', 'manifest.json')
@@ -365,12 +412,13 @@ def inject_data_version(output_dir: str = 'output'):
         return
     try:
         with open(manifest_path, 'r', encoding='utf-8') as f:
-            version = str(json.load(f).get('version', '')).strip()
+            _manifest = json.load(f)
+            version = str(_manifest.get('dataVersion') or _manifest.get('version') or '').strip()
     except Exception as e:
         print(f"⚠ 读取数据版本失败，跳过注入: {e}")
         return
     if not version:
-        print("⚠ manifest.json 中没有 version，跳过数据版本注入")
+        print("⚠ manifest.json 中没有 dataVersion/version，跳过数据版本注入")
         return
 
     with open(index_path, 'r', encoding='utf-8') as f:
@@ -460,6 +508,10 @@ def copy_static_images(config: dict, output_dir: str):
     """
     sponsor_enabled = config.get('sponsor_enabled', True)
     _SPONSOR_IMAGE_FILES = {'zanzhu-wx.png', 'zanzhu-zfb.jpg'}
+    # config.yaml 里自定义了二维码文件名时，一并纳入定时拦截/开关控制
+    for _v in (config.get('sponsor_images') or {}).values():
+        if _v:
+            _SPONSOR_IMAGE_FILES.add(os.path.basename(str(_v)))
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     static_img_src = os.path.join(script_dir, 'src', 'static', 'image')
@@ -686,9 +738,6 @@ def main():
     # 准备 zl-data（将 output/zl-merged/ 重命名为 output/zl-data/）
     prepare_zl_data(output_dir)
 
-    # 注入数据版本（必须在 zl-data 就绪后：前端据此给数据请求加 ?v=）
-    inject_data_version(output_dir)
-
     # ── 系列打包：将每个系列的 JSON 打包为 ZIP（减少 HTTP 请求次数）────
     print("── 系列打包 ──")
     _pack_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'pack_series.py')
@@ -704,6 +753,28 @@ def main():
             print("⚠ zl-data 目录不存在，跳过系列打包")
     else:
         print("⚠ src/pack_series.py 未找到，跳过系列打包")
+
+    # ── 发布清单：打包完成后才能计算 ZIP 的 SHA-256 ────────────────────
+    # 生成 zl-data/manifests/*.json、schema 2 manifest.json 与 release.json；
+    # 之后再把内容寻址版本号注入 index.html。
+    print("── 生成数据发布清单 ──")
+    zl_data_dir = os.path.join(output_dir, 'zl-data')
+    if os.path.isdir(zl_data_dir):
+        try:
+            from src.build_manifest import build_release
+            _release = build_release(zl_data_dir, output_dir)
+            print("✓ release.json 已生成: dataVersion=%s version=%s" %
+                  (_release.get('dataVersion'), _release.get('version')))
+        except Exception as e:
+            # 带增量更新引擎的客户端依赖 release.json → manifest → shard
+            # 的完整校验链；清单生成失败时继续部署会发布无法校验的数据。
+            print(f"✗ 数据发布清单生成失败: {e}")
+            raise
+    else:
+        print("⚠ zl-data 目录不存在，跳过数据发布清单")
+
+    # 注入数据版本（必须在打包和 manifest 生成后：前端据此给数据请求加 ?v=）
+    inject_data_version(output_dir)
 
     # resource/books/ 下的源文件已由 ysz_to_md.py 在构建时处理并入 zl-merged
     # 此开关仅用于本地调试时需要直接访问原始文件（EPUB/MD/TXT）的场景

@@ -72,6 +72,11 @@
   //   各调用点（dm-download.js / search.js / renderer-city-helpers.js）均通过此常量
   //   或各模块本地同名常量比较，避免字符串拼写不一致导致的隐性 bug。
   var ERR_CANCELLED = 'CANCELLED';
+  // 增量更新协议的可区分失败：只有“旧站点没有 release.json”允许跳过
+  // 单本校验；release 存在但分片缺失/损坏必须中止下载，不能静默写入未经
+  // 校验的正文。
+  var ERR_RELEASE_UNAVAILABLE = 'RELEASE_UNAVAILABLE';
+  var ERR_SHARD_UNAVAILABLE = 'SHARD_UNAVAILABLE';
 
   // ── 内存缓存 ──────────────────────────────────────────────────────────
   var _cachedIndex = null;
@@ -561,4 +566,3 @@
   function _invalidateBookSizeCache() {
     _bookBytesCache = null;
   }
-

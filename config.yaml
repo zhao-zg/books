@@ -45,8 +45,42 @@ remote_servers:
     - https://myip.ipip.net
     - https://ipinfo.io/json
 
-# 赞助功能开关（true=启用顾念微工，false=完全不加载）
+# ── 赞助功能（顾念微工）────────────────────────────────────────────
+# 结构与此项目 cx / bible 保持一致：构建时写入 remote-config.js、version.json 与
+# functions/_middleware.js；运行时也可由服务器下发的 config.json / version.json 覆盖。
+
+# 总开关（true=启用顾念微工，false=完全不加载：按钮隐藏 + 二维码不复制 + 中间件移除）
 sponsor_enabled: true
+
+# 累计使用多少分钟后才显示入口（0=不限制；按前台累计使用时长计，非安装时长）
+sponsor_show_minutes: 30
+
+# 多链接竞速：点任意一个都自动选当前最快的可用站点
+sponsor_links:
+  - text: 软件维护合辑
+    url: https://apk.xzdjx.dpdns.org/
+  - text: 软件维护合辑
+    url: https://apk.1189.dpdns.org/
+  - text: 软件维护合辑
+    url: https://apk.zzgxxx.eu.org/
+  - text: 软件维护合辑
+    url: https://apk.bxg.dpdns.org/
+
+# 二维码图片：站点相对路径（随构建产物部署，中间件按这里的文件名拦截）
+sponsor_images:
+  wx: images/zanzhu-wx.png
+  zfb: images/zanzhu-zfb.jpg
+
+# 定时开放时间窗（与 src/static/js/sponsor-schedule.js、functions/_middleware.js 规则一致）
+# 前台：超出时间窗隐藏入口；后端：中间件对二维码图片直接返回 404（连请求都拦截）
+# 时间窗按 timezone_offset 指定的时区判断（默认 8 = 北京时间），allow_days 中 0=周日
+sponsor_schedule:
+  enabled: false        # 定时开关（false = 全天开放，与旧行为一致）
+  timezone_offset: 8    # 时区偏移（小时）
+  allow_start: 1        # 每天开放起始小时（含）
+  allow_end: 23         # 每天开放结束小时（不含）
+  allow_days: [0, 1, 2, 3, 4, 5, 6]  # 允许开放的星期
+  daily_schedule: {}    # 按星期单独覆盖，如 { 6: { start: 6, end: 24 } }
 
 # 下载竞速测速文件配置
 # 构建时生成指定大小的测速文件，部署到 CF 后供 APK 下载竞速使用

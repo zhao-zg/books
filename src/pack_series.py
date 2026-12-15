@@ -81,21 +81,31 @@ def _write_pack(packs_dir: str, zip_filename: str, series_dir: str,
         { file, size, bookCount, sha256 }
     """
     zip_path = os.path.join(packs_dir, zip_filename)
-    sha256 = hashlib.sha256()
 
+    # Deterministic ZIP output: the part hash is used as a content address by
+    # the client, so rebuilds with identical books must produce identical ZIPs.
+    # writestr() with a bare filename embeds the current time, so build an
+    # explicit ZipInfo with a fixed timestamp instead.
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for fn, _ in book_files:
             fp = os.path.join(series_dir, fn)
             with open(fp, 'rb') as f:
                 data = f.read()
-            zf.writestr(fn, data)
-            sha256.update(data)
+            info = zipfile.ZipInfo(fn, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
+    with open(zip_path, 'rb') as f:
+        zip_sha256 = hashlib.sha256(f.read()).hexdigest()
 
     return {
         'file': zip_filename,
         'size': os.path.getsize(zip_path),
         'bookCount': len(book_files),
-        'sha256': sha256.hexdigest(),
+        # SHA-256 of the actual ZIP file bytes; the client verifies the entire
+        # downloaded part against this value before extracting.
+        'sha256': zip_sha256,
     }
 
 

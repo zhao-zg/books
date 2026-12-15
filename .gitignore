@@ -135,3 +135,6 @@ android-sdk/
 *.keystore.b64
 *.b64
 *.jks
+
+# 构建生成的顾念微工定时中间件（由 config.yaml sponsor_schedule 生成）
+functions/_middleware.js

@@ -12,14 +12,8 @@
             return fetch(url, { cache: 'no-cache' })
                 .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
                 .then(function(data) {
-                    if (data && typeof data.sponsor_enabled === 'boolean') {
-                        // 写入 localStorage，供 theme-toggle.js 赞助探测读取
-                        try { localStorage.setItem('bk_remote_sponsor_enabled', data.sponsor_enabled ? '1' : '0'); } catch(e) {}
-                        // 覆盖 window.BK_SERVERS
-                        if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = data.sponsor_enabled;
-                        // 动态应用：隐藏/显示赞助按钮
-                        AppUpdate.applySponsorOverride(data.sponsor_enabled);
-                    }
+                    // 运行时配置：开关 / 使用时长门槛 / 图片 / 链接 / 定时窗口
+                    AppUpdate.applySponsorConfig(data);
                     return data;
                 })
                 .catch(function() { return tryFetch(idx + 1); });
@@ -33,34 +27,41 @@
         }).catch(function() {});
     };
 
-    // 应用 sponsor_enabled 覆盖：false 时隐藏赞助按钮，true 时恢复
-    AppUpdate.applySponsorOverride = function(enabled) {
-        var btn = document.getElementById('bkSponsorBtn');
-        if (!btn) return;
-        if (!enabled) {
-            // 隐藏按钮并清理探测状态
-            btn.style.display = 'none';
-            window._bkSponsorReady = false;
-            window._bkSponsorProbed = true;
-        } else {
-            // 赞助已启用：如果探测已完成且就绪，显示按钮
-            if (window._bkSponsorReady === true) {
-                btn.style.display = '';
-            }
-            // 否则等待探测完成后由 theme-toggle.js 显示
-        }
+    // 应用远程赞助配置（config.json / version.json 均可）：覆盖到 BK_SERVERS 并缓存
+    // 字段映射与定时判断实现见 sponsor-core.js，三端同一份
+    AppUpdate.applySponsorConfig = function(data) {
+        if (!data || typeof data !== 'object') return;
+        window.BK_SERVERS = window.BK_SERVERS || {};
+        if (!window.CXSponsor || !window.CXSponsor.applySponsorConfig) return;
+        var patch = window.CXSponsor.applySponsorConfig(window.BK_SERVERS, data);
+        if (!patch) return;
+        try { localStorage.setItem('bk_remote_sponsor_cfg', JSON.stringify(patch)); } catch(e) {}
+        try {
+            var off = window.BK_SERVERS.sponsorEnabled === false || window.BK_SERVERS.sponsor_enabled === false;
+            localStorage.setItem('bk_remote_sponsor_enabled', off ? '0' : '1');
+        } catch(e) {}
+        if (window.BK && window.BK.evaluateSponsor) window.BK.evaluateSponsor();
     };
 
-    // 启动时立即应用本地缓存的 sponsor_enabled（避免远程配置未返回时按钮闪烁）
+    // 兼容旧调用：仅覆盖开关
+    AppUpdate.applySponsorOverride = function(enabled) {
+        AppUpdate.applySponsorConfig({ sponsor_enabled: !!enabled });
+    };
+
+    // 启动时立即应用本地缓存的远程赞助配置（避免远程配置未返回时按钮闪烁/时间窗错乱）
     AppUpdate.applyCachedSponsor = function() {
         try {
+            var raw = localStorage.getItem('bk_remote_sponsor_cfg');
+            if (raw) {
+                var patch = JSON.parse(raw);
+                window.BK_SERVERS = window.BK_SERVERS || {};
+                for (var k in patch) window.BK_SERVERS[k] = patch[k];
+                if (window.BK && window.BK.evaluateSponsor) window.BK.evaluateSponsor();
+                return;
+            }
             var cached = localStorage.getItem('bk_remote_sponsor_enabled');
-            if (cached === '0') {
-                if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = false;
-                AppUpdate.applySponsorOverride(false);
-            } else if (cached === '1') {
-                if (window.BK_SERVERS) window.BK_SERVERS.sponsor_enabled = true;
-                AppUpdate.applySponsorOverride(true);
+            if (cached === '0' || cached === '1') {
+                AppUpdate.applySponsorOverride(cached === '1');
             }
         } catch(e) {}
     };
@@ -85,6 +86,8 @@
             getCurrentApkVersion().then(function(currentVersion) {
                 Race.version().then(function(result) {
                     if (!result) return;
+                    // version.json 同样可覆盖顾念微工配置（与 cx 一致：检查更新即下发）
+                    AppUpdate.applySponsorConfig(result.data);
                     var latest = result.data.apk_version || result.data.version || '';
                     if (!latest) return;
                     var cmp = AppUpdate.compareVersion(latest.replace('v', ''), currentVersion.replace('v', ''));
@@ -103,6 +106,7 @@
             fetch(root + 'version.json?t=' + Date.now(), { cache: 'no-cache' })
                 .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
                 .then(function(v) {
+                    AppUpdate.applySponsorConfig(v);
                     var latest = v.version || v.apk_version || '';
                     if (!latest) return;
                     var cmp = currentPwa

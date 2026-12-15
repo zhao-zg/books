@@ -255,10 +255,24 @@
               var _doCheck = function() {
                 // ★ 数据索引也是缓存优先，手动检查时一并刷新（否则重启仍读旧索引）
                 if (win.DataManager && win.DataManager.checkIndexUpdate) {
-                  win.DataManager.checkIndexUpdate().then(function (r) {
-                    if (r && r.updated) console.log('[BK] 数据索引已更新: ' + r.remoteVersion);
+                  win.DataManager.checkIndexUpdate({ includeLegacy: true }).then(function (r) {
+                    if (r && r.error) {
+                      if (typeof _toast === 'function') _toast('检查资源更新失败，请稍后重试');
+                      return;
+                    }
+                    if (r && r.updated) {
+                      console.log('[BK] 数据索引已更新: ' + r.remoteVersion);
+                      // 有书籍更新/失败时，dm-update 的 zl:data-updated 监听器
+                      // 已负责提示，这里只在“仅索引变化”时补一句，避免双弹。
+                      if (!r.updatedBooks && !r.failedBooks && typeof _toast === 'function') {
+                        _toast('资源索引已更新');
+                      }
+                    } else if (r && r.legacyBooks > 0 && typeof _toast === 'function') {
+                      _toast('有 ' + r.legacyBooks + ' 本旧缓存待校验，请稍后重试');
+                    }
                   }).catch(function (e) {
                     console.warn('[BK] 数据索引检查失败:', e && e.message);
+                    if (typeof _toast === 'function') _toast('检查资源更新失败，请稍后重试');
                   });
                 }
                 // ★ 拉取远程配置，维护 sponsor_enabled
@@ -318,10 +332,9 @@
         else if (!on && win.BKDevConsole) win.BKDevConsole.destroy();
       });
 
-      // 赞助按钮：如果探测已完成且就绪，直接显示
-      if (window._bkSponsorReady === true) {
-        var spBtn = document.getElementById('bkSponsorBtn');
-        if (spBtn) spBtn.style.display = '';
+      // 赞助入口：按服务器开关 + 定时窗口 + 累计使用时长统一判定
+      if (win.BK && win.BK.evaluateSponsor) {
+        win.BK.evaluateSponsor();
       }
 
       // 异步填充统计卡
@@ -954,4 +967,3 @@
     _initTocDrawerEvents();
     _bindResyncHandler();
   }
-

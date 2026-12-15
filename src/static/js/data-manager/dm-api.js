@@ -40,14 +40,17 @@
     return store.keys().then(function (keys) {
       var bookKeys = [];
       var ciKeys = [];
+      var metaKeys = [];
       for (var i = 0; i < keys.length; i++) {
         if (keys[i].indexOf(KEY_BOOK_PREFIX) === 0) {
           bookKeys.push(keys[i]);
         } else if (keys[i].indexOf(KEY_CONTENT_INDEX_PREFIX) === 0 || keys[i] === KEY_CONTENT_INDEX_IDS) {
           ciKeys.push(keys[i]);
+        } else if (keys[i].indexOf('zl_meta:') === 0) {
+          metaKeys.push(keys[i]);
         }
       }
-      var allKeys = bookKeys.concat(ciKeys);
+      var allKeys = bookKeys.concat(ciKeys, metaKeys);
       var removePromises = allKeys.map(function (key) {
         return storeRemove(key);
       });
@@ -98,6 +101,14 @@
         var k = keys[i];
         if (k === KEY_INDEX || k === KEY_MANIFEST) {
           removeKeys.push(k);
+          continue;
+        }
+        if (k.indexOf('zl_meta:') === 0) {
+          // 更新元数据与正文一一对应：书城书的元数据一并删除，
+          // 导入书（imported-）的元数据保留。
+          if (k.slice('zl_meta:'.length).indexOf('imported-') !== 0) {
+            removeKeys.push(k);
+          }
           continue;
         }
         if (k.indexOf(KEY_BOOK_PREFIX) === 0) {
@@ -442,6 +453,29 @@
     resumeDownload: resumeDownload,
     cancelDownload: cancelDownload,
     getDownloadStatus: getDownloadStatus,
+    checkForUpdates: function (opts) {
+      return (typeof checkForUpdates === 'function')
+        ? checkForUpdates(opts)
+        : Promise.reject(new Error('数据更新模块未加载'));
+    },
+    applyDataUpdate: function (plan, opts) {
+      return (typeof applyDataUpdate === 'function')
+        ? applyDataUpdate(plan, opts)
+        : Promise.reject(new Error('数据更新模块未加载'));
+    },
+    autoCheckDataUpdates: function (opts) {
+      return (typeof autoCheckDataUpdates === 'function')
+        ? autoCheckDataUpdates(opts)
+        : Promise.resolve({ skipped: true, reason: 'update-module-missing' });
+    },
+    cancelDataUpdate: function () {
+      if (typeof cancelDataUpdate === 'function') cancelDataUpdate();
+    },
+    getDataUpdateState: function () {
+      return (typeof getDataUpdateState === 'function')
+        ? getDataUpdateState()
+        : Promise.resolve({});
+    },
     // zl-data store 实例（供 BK.SyncShared.getBookData 依赖注入；
     // store 定义于 dm-shared.js 全局作用域，先于本文件加载）
     getZlStore: function () { return store; },
@@ -460,4 +494,3 @@
     _getBaseUrl: function () { return DATA_BASE_URL; },
     _getBaseUrls: function () { return DATA_BASE_URLS.slice(); }
   };
-

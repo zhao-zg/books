@@ -262,6 +262,15 @@ function isDataCDN(url) {
   } catch (e) { return false; }
 }
 
+// /release.json 与 /zl-data/* 都由页面更新引擎自己校验并管理，
+// SW 不拦截、不缓存，避免 Cache Storage 里残留旧 manifest / 旧分片。
+function isDataRequest(url) {
+  try {
+    const u = new URL(url);
+    return isDataCDN(url) || u.pathname === '/release.json' || u.pathname.endsWith('/release.json');
+  } catch (e) { return false; }
+}
+
 // 应用外壳特征：真实 index.html 必然包含（用不带引号的裸词，避免构建改写引号后失效）。
 // ★ 必须先按外壳特征放行，再做特征串判定：
 //   真实页面内嵌了伪装维护页（#bkMaintenance），文案里同样有「请下载APK离线使用」
@@ -287,38 +296,6 @@ async function _isDisguiseHtml(response) {
   } catch (e) { return false; }
 }
 
-/**
- * stale-while-revalidate：先返回缓存，同时后台更新缓存
- * 缓存操作使用不含 query string 的 URL，避免 DataManager 的 ?t= 时间戳导致缓存不命中
- * ★ 伪装页污染防御：缓存命中但内容为伪装页 HTML 时丢弃，走网络取真实内容
- */
-async function staleWhileRevalidate(request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cacheUrl = request.url.replace(/\?.*$/, '');
-  const cached = await cache.match(cacheUrl);
-  const cachedPolluted = cached ? await _isDisguiseHtml(cached) : false;
-
-  const fetchPromise = fetch(request).then(async response => {
-    // 伪装页（HTML）绝不写入缓存，防止污染扩散
-    if (response && response.status === 200 && !(await _isDisguiseHtml(response))) {
-      // 用不含 query 的 URL 写缓存，确保下次匹配命中
-      cache.put(cacheUrl, response.clone()).catch(() => {});
-    }
-    return response;
-  }).catch(() => {
-    // 网络失败：仅当缓存有效（非污染）时降级，否则抛错
-    if (cached && !cachedPolluted) return cached;
-    throw new Error('网络失败且无有效缓存');
-  });
-
-  // 如果有有效缓存，立即返回并后台更新；否则等待网络
-  if (cached && !cachedPolluted) {
-    fetchPromise.catch(() => {}); // 忽略后台更新错误
-    return cached;
-  }
-  return fetchPromise;
-}
-
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
 
@@ -342,18 +319,14 @@ self.addEventListener('fetch', event => {
     //   ERR_INTERNET_DISCONNECTED（SW 缓存明明有页面也用不上）。
     if (request.cache === 'no-cache' && request.mode !== 'navigate') return;
 
-    // ── data CDN 请求处理 ─────────────────────────────────────────────
-    // 书籍数据由 data-manager.js 通过 localforage 管理，SW 仅在索引层面提供缓存加速
-    if (isDataCDN(request.url)) {
+    // ── 数据请求处理 ─────────────────────────────────────────────────
+    // 书籍数据由 data-manager.js 通过 localforage 管理，更新引擎自己负责
+    // release→manifest→索引/分片哈希链；SW 对 /zl-data/ 与 /release.json
+    // 直接透传，绝不写入 Cache Storage。
+    if (isDataRequest(request.url)) {
       event.respondWith((async () => {
         try {
-          const url = new URL(request.url);
-          // books-index.json、manifest.json：stale-while-revalidate，确保索引尽量最新
-          if (url.pathname.endsWith('books-index.json') || url.pathname.endsWith('manifest.json')) {
-            return await staleWhileRevalidate(request, CACHE_NAME);
-          }
-          // 其他 CDN 请求（书籍 JSON 等）：不缓存，直接透传给 data-manager.js 处理
-          return await fetch(request);
+          return await fetch(request, { cache: 'no-store' });
         } catch (e) {
           // 数据请求失败：让请求正常失败，由 data-manager.js 处理离线逻辑
           return new Response(

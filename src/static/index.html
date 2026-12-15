@@ -257,12 +257,15 @@
     <!-- ⚠ defer 脚本在 DOM 解析后执行，内联脚本中仅可在事件回调/路由处理器中引用其 API -->
     <script src="vendor/localforage.min.js"></script>
     <script src="js/remote-config.js"></script>
+    <script src="js/sponsor-schedule.js"></script>
+  <script src="js/sponsor-core.js"></script>
     <script src="js/webdav-presets.js"></script>
     <script src="js/data-manager/dm-shared.js"></script>
     <script src="js/data-manager/dm-storage.js"></script>
     <script src="js/data-manager/dm-index.js"></script>
     <script src="js/data-manager/dm-download.js"></script>
     <script src="js/data-manager/dm-book-ops.js"></script>
+    <script src="js/data-manager/dm-update.js"></script>
     <script src="js/data-manager/dm-api.js"></script>
     <script src="js/data-manager/dm-pack-download.js"></script>
     <script src="js/background-download.js"></script>
@@ -453,8 +456,8 @@
         './js/bottom-tab-bar.js','./js/pwa-banner.js',
         './js/scripture-popup/sp-shared.js','./js/scripture-popup/sp-dom.js','./js/scripture-popup/sp-render.js','./js/scripture-popup/sp-events.js','./js/scripture-popup/sp-annotate.js','./js/scripture-popup/sp-init.js',
         './js/nav-stack/nav-back.js','./js/nav-stack/nav-float-bar.js','./js/bible-dict.js','./js/highlight/highlight-shared.js','./js/highlight/highlight-core.js','./js/highlight/highlight-apply.js','./js/highlight/highlight-crud.js','./js/highlight/highlight-ui.js','./js/highlight/highlight-events.js','./js/bookmark.js',        './js/export/export-core.js','./js/sync/sync-shared.js','./js/sync/book-convert.js','./js/export/export-book.js','./js/sync/sync-data-collect.js','./js/sync/sync-core.js','./js/sync/lan-sync-qr.js','./js/sync/lan-sync.js','./js/sync/lan-sync-panel.js','./js/sync/lan-sync-webrtc.js','./js/sync/lan-sync-webrtc-ui.js','./js/sync/sync-webdav.js','./js/sync/sync-webdav-trigger.js','./js/sync/data-sync-page.js','./js/export/export-pdf-annotated.js','./js/note-summary.js',
-        './js/resource-pack/rp-shared.js','./js/resource-pack/rp-dialogs.js','./js/resource-pack/rp-import.js','./js/data-manager/dm-shared.js','./js/data-manager/dm-storage.js','./js/data-manager/dm-index.js','./js/data-manager/dm-download.js','./js/data-manager/dm-book-ops.js','./js/data-manager/dm-api.js','./js/data-manager/dm-pack-download.js','./js/background-download.js',
-        './js/remote-config.js','./js/webdav-presets.js','./js/app-lifecycle.js','./js/image-utils.js',
+        './js/resource-pack/rp-shared.js','./js/resource-pack/rp-dialogs.js','./js/resource-pack/rp-import.js','./js/data-manager/dm-shared.js','./js/data-manager/dm-storage.js','./js/data-manager/dm-index.js','./js/data-manager/dm-download.js','./js/data-manager/dm-book-ops.js','./js/data-manager/dm-update.js','./js/data-manager/dm-api.js','./js/data-manager/dm-pack-download.js','./js/background-download.js',
+        './js/remote-config.js','./js/sponsor-schedule.js','./js/sponsor-core.js','./js/webdav-presets.js','./js/app-lifecycle.js','./js/image-utils.js',
         './js/import-manager/import-shared.js','./js/import-manager/import-file-picker.js','./js/import-manager/import-txt.js',
         './js/import-manager/import-epub.js','./js/import-manager/import-epub-style.js','./js/import-manager/import-html-converter.js',
         './js/import-manager/import-markdown.js','./js/import-manager/import-pdf.js','./js/import-manager/import-storage.js',
@@ -480,12 +483,8 @@
         // 约 8.3MB，只在安装/更新时下载一次；SW 侧不再重复预缓存（见 generator.py）。
         './data/bible-text.json','./data/bible-notes.json','./data/bible-xrefs.json'
     ];
-    // zl-data 核心索引校验项：
-    // 1) 始终追加本地相对路径（构建产物 output/zl-data/ 随部署下发，本地 fetch 零延迟、不依赖网络）
-    // 2) 远程 CDN 路径仅用于数据源切换时校验，不纳入 PWA 缓存完整性校验
-    //    （远程 fetch 可能因网络/超时失败，导致安装对话框误报"缺少核心资源"）
-    window.__bkCoreUrls.push('./zl-data/books-index.json');
-    window.__bkCoreUrls.push('./zl-data/manifest.json');
+    // 书城数据（/zl-data/）不进入 PWA 安装包：书籍有独立的 localforage
+    // 存储与哈希校验更新引擎，避免安装/升级应用时销毁用户的已下载正文。
 
     // 构建注入的 vendor 清单（cmaps / standard_fonts / KaTeX 字体）并入安装包：
     // v5 起 SW 不再预缓存，这些资源必须由进度条安装，否则首次离线打开中文 PDF 会缺字。
@@ -1151,13 +1150,10 @@
         }catch(e){ return Promise.resolve(false); }
     }
 
-    // ★ 重新缓存/更新后刷新本地数据层缓存（索引 + 书城书籍正文）。
-    //   Cache Storage 里的数据桶换新了，但 DataManager 的 localforage 缓存
-    //   （zl_index / zl_manifest / zl_book:* / zl_ci:*）不会随之更新，
-    //   表现为"缓存已是最新，书城条目/正文却还是旧的"。
-    //   只清数据缓存，用户数据（划线、进度、设置、导入书）保留。
-    //   门控：仅当数据版本（构建注入的 BK_DATA_VERSION）变化时才清，
-    //        数据没变的小版本更新不应清掉用户已下载的书籍正文。
+    // ★ 重新缓存/更新后刷新本地数据层（索引 + 书城书籍正文）。
+    //   不再清空 localforage：交给统一更新引擎校验 release/manifest/分片哈希，
+    //   只替换内容发生变化的已下载书，用户导入书、进度、划线等全部保留。
+    //   门控：仅当数据版本（构建注入的 BK_DATA_VERSION）变化时才触发检查。
     function refreshLocalDataCaches(){
         var cur = '';
         try{ cur = (window.BK_DATA_VERSION || '').toString().trim(); }catch(e){}
@@ -1174,13 +1170,21 @@
         }
         try{
             var dm = window.DataManager;
-            if(dm && typeof dm.purgeDataCache === 'function'){
-                return dm.purgeDataCache().then(function(r){
+            if(dm && typeof dm.checkIndexUpdate === 'function'){
+                // 走统一更新引擎：校验哈希链并只更新变化的已下载书籍，
+                // 不清空书库、不删除用户导入书。
+                return dm.checkIndexUpdate().then(function(r){
+                    // 只有完整成功才能写“已应用版本”标记。失败、取消、
+                    // 跳过或无有效结果都必须保留旧标记，下次启动才能重试。
+                    if(!r || r.error || r.skipped || r.cancelled || r.failedBooks > 0){
+                        console.warn('[PWA缓存] 数据层更新检查失败:', r.error);
+                        return false;
+                    }
                     try{ localStorage.setItem('bk_data_version', cur); }catch(e) {}
-                    console.log('[PWA缓存] 数据层缓存已刷新（' + (prev || '无记录') + ' → ' + cur + '）:', r);
-                    return true;
+                    console.log('[PWA缓存] 数据层已交由更新引擎处理（' + (prev || '无记录') + ' → ' + cur + '）:', r);
+                    return !!(r && (r.updated || r.needUpdate));
                 }).catch(function(e){
-                    console.warn('[PWA缓存] 本地数据缓存刷新失败:', e && e.message);
+                    console.warn('[PWA缓存] 本地数据更新失败:', e && e.message);
                     return false;
                 });
             }

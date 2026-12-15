@@ -31,6 +31,13 @@
   Cache-Control: no-cache, no-store, must-revalidate
   Access-Control-Allow-Origin: *
 
+# 数据更新入口与数据文件：不缓存（哈希链与逐本校验由客户端负责）
+/release.json
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/zl-data/*
+  Cache-Control: no-cache, no-store, must-revalidate
+
 # config.json: 不缓存 + CORS（APK 内检查更新需要跨域访问，动态覆盖 sponsor_enabled 等）
 /config.json
   Cache-Control: no-cache, no-store, must-revalidate

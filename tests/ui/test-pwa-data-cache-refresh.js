@@ -9,7 +9,8 @@
  *  2) 有资源下载失败时，安装对话框不得再走「跨桶校验」误报「缓存完整」。
  *  3) 校验只认本次写入的桶：新桶缺失/残缺时，旧桶齐全也不算成功。
  *  4) 清理数据后的重建流程必须同步弹出进度框，不再等 navigator.serviceWorker.ready。
- *  5) DataManager.purgeDataCache() 清书城书索引/正文/下载登记，保留 imported- 导入书。
+ *  5) 数据版本变化时 refreshLocalDataCaches 走增量更新（checkIndexUpdate），不再清空已下载正文。
+ *  6) DataManager.purgeDataCache() 清书城书索引/正文/下载登记，保留 imported- 导入书。
  *
  * 背景（真实反馈）：重新缓存不会清理数据缓存 → 内容不是最新；清理数据能更新到
  * 最新，但点完要过好几秒才弹缓存进度条。
@@ -269,10 +270,10 @@ describe('清理数据后重建缓存：进度框不再迟到', () => {
 });
 
 describe('refreshLocalDataCaches：按数据版本门控', () => {
-  test('无数据版本 / 版本未变 → 不动已下载书籍正文', async () => {
+  test('无数据版本 / 版本未变 → 不触发更新', async () => {
     const { win } = createIndexEnv();
     let calls = 0;
-    win.DataManager = { purgeDataCache() { calls++; return Promise.resolve({ books: 1 }); } };
+    win.DataManager = { checkIndexUpdate() { calls++; return Promise.resolve({ updated: true }); } };
 
     assert.equal(await win.refreshLocalDataCaches(), false, '无版本号时应保守跳过');
     assert.equal(calls, 0);
@@ -283,10 +284,10 @@ describe('refreshLocalDataCaches：按数据版本门控', () => {
     assert.equal(calls, 0);
   });
 
-  test('数据版本变化 → 清一次并记录版本，重复调用不再清', async () => {
+  test('数据版本变化 → 增量更新一次并记录版本，重复调用不再触发', async () => {
     const { win } = createIndexEnv();
     let calls = 0;
-    win.DataManager = { purgeDataCache() { calls++; return Promise.resolve({ books: 2 }); } };
+    win.DataManager = { checkIndexUpdate() { calls++; return Promise.resolve({ updated: true }); } };
     win.BK_DATA_VERSION = '2026121400';
     win.localStorage.setItem('bk_data_version', '2026121304');
 
@@ -295,7 +296,46 @@ describe('refreshLocalDataCaches：按数据版本门控', () => {
     assert.equal(win.localStorage.getItem('bk_data_version'), '2026121400');
 
     assert.equal(await win.refreshLocalDataCaches(), false);
-    assert.equal(calls, 1, '同版本重复调用不得重复清理');
+    assert.equal(calls, 1, '同版本重复调用不得重复更新');
+  });
+
+  test('检查失败/部分失败/取消/跳过 → 不写已应用版本，下次启动仍会重试', async () => {
+    const { win } = createIndexEnv();
+    win.BK_DATA_VERSION = '2026121500';
+    win.localStorage.setItem('bk_data_version', '2026121400');
+
+    const results = [
+      { updated: false, error: 'network' },
+      { updated: true, failedBooks: 1 },
+      { updated: true, cancelled: true },
+      { updated: false, skipped: true },
+      null,
+    ];
+    for (const result of results) {
+      win.DataManager = { checkIndexUpdate() { return Promise.resolve(result); } };
+      assert.equal(await win.refreshLocalDataCaches(), false);
+      assert.equal(win.localStorage.getItem('bk_data_version'), '2026121400',
+        '未完整成功不得写入版本标记: ' + JSON.stringify(result));
+      assert.equal(await win.refreshLocalDataCaches(), false, '版本标记未变，下次仍应触发检查');
+    }
+  });
+
+  test('检查完成但没有需要更新的内容 → 记录版本且不重复检查', async () => {
+    const { win } = createIndexEnv();
+    let calls = 0;
+    win.DataManager = {
+      checkIndexUpdate() {
+        calls++;
+        return Promise.resolve({ updated: false, needUpdate: false });
+      },
+    };
+    win.BK_DATA_VERSION = '2026121500';
+    win.localStorage.setItem('bk_data_version', '2026121400');
+
+    assert.equal(await win.refreshLocalDataCaches(), false);
+    assert.equal(win.localStorage.getItem('bk_data_version'), '2026121500');
+    await win.refreshLocalDataCaches();
+    assert.equal(calls, 1, '已确认最新版本后不应再次进入数据层更新');
   });
 });
 

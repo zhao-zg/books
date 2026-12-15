@@ -320,6 +320,8 @@
    * @param {Object} skipSet 跳过的书籍 ID 集合
    * @param {Object} opts { shouldAbort, shouldPause, onBookStored }
    *   - onBookStored(bookId) 每本书入库成功后触发，供外部实时更新进度
+   *   - bookHashes 可选：shard 里的 {id:{sha256,size,file}} 校验表
+   *   - seriesId 可选：用于写 per-book metadata
    * @returns {Promise<{success:number, failed:number, errors:Array}>}
    */
   function _extractAndStore(zipBuffer, skipSet, opts) {
@@ -351,9 +353,15 @@
           for (var i = startIdx; i < endIdx; i++) {
             (function (filePath) {
               batchPromises.push(
-                zip.file(filePath).async('string').then(function (jsonText) {
+                zip.file(filePath).async('uint8array').then(function (rawBytes) {
                   var rawBook;
-                  try { rawBook = JSON.parse(jsonText); } catch (ex) {
+                  var sha256 = '';
+                  try {
+                    var jsonText = (typeof _dmBytesToText === 'function')
+                      ? _dmBytesToText(rawBytes)
+                      : new TextDecoder('utf-8').decode(rawBytes);
+                    rawBook = JSON.parse(jsonText);
+                  } catch (ex) {
                     failed++;
                     errors.push({ file: filePath, error: 'JSON 解析失败' });
                     return;
@@ -364,21 +372,48 @@
 
                   if (skipSet[bookId]) return;
 
-                  var converted = convertBookData(rawBook);
-                  return storeSet(KEY_BOOK_PREFIX + bookId, converted)
-                    .then(function () { return addDownloadedId(bookId); })
-                    .then(function () {
-                      buildContentIndex(converted);
-                      addToBookIndex(converted);
-                      _invalidateBookSizeCache();
-                      success++;
-                      // ★ 每本书入库成功后通知外部，供实时更新已完成本数和"已缓存"计数
-                      if (opts.onBookStored) opts.onBookStored(bookId);
-                    })
-                    .catch(function (err) {
+                  var expected = opts.bookHashes && opts.bookHashes[bookId];
+                  if (!expected) {
+                    failed++;
+                    errors.push({ id: bookId, error: '缺少分片校验项' });
+                    return;
+                  }
+                  var shaPromise = (typeof _dmSha256Hex === 'function')
+                    ? _dmSha256Hex(rawBytes)
+                    : Promise.resolve('');
+                  return shaPromise.then(function (actualSha) {
+                    sha256 = actualSha;
+                    if (expected.size !== rawBytes.length ||
+                        (expected.sha256 && expected.sha256 !== sha256)) {
                       failed++;
-                      errors.push({ id: bookId, error: err.message || '写入失败' });
-                    });
+                      errors.push({ id: bookId, error: 'SHA-256/大小校验失败' });
+                      return;
+                    }
+                    var converted = convertBookData(rawBook);
+                    return storeSet(KEY_BOOK_PREFIX + bookId, converted)
+                      .then(function () { return addDownloadedId(bookId); })
+                      .then(function () {
+                        buildContentIndex(converted);
+                        addToBookIndex(converted);
+                        _invalidateBookSizeCache();
+                        if (typeof _dmWriteBookMeta === 'function') {
+                          return _dmWriteBookMeta(bookId, opts.seriesId || '', sha256, rawBytes.length, {
+                            file: (expected && expected.file) || filePath,
+                            dataVersion: (win.BK_DATA_VERSION || ''),
+                            source: 'pack'
+                          });
+                        }
+                      })
+                      .then(function () {
+                        success++;
+                        // ★ 每本书入库成功后通知外部，供实时更新已完成本数和"已缓存"计数
+                        if (opts.onBookStored) opts.onBookStored(bookId);
+                      })
+                      .catch(function (err) {
+                        failed++;
+                        errors.push({ id: bookId, error: err.message || '写入失败' });
+                      });
+                  });
                 })
               );
             })(bookFiles[i]);
@@ -449,13 +484,30 @@
         var extractOpts = {
           shouldAbort: opts.shouldAbort,
           shouldPause: opts.shouldPause,
-          onBookStored: opts.onBookStored
+          onBookStored: opts.onBookStored,
+          seriesId: seriesId
         };
-        var chain = Promise.resolve();
+        // Per-book shard hashes from the signed release chain.  The ZIP path
+        // must not store unverified book bytes, so a missing shard table makes
+        // this channel fail and lets downloadSeries fall back to per-book
+        // downloads (which validate each book independently).
+        var bookHashesPromise = (typeof getSeriesShardMap === 'function')
+          ? getSeriesShardMap(seriesId).then(function (map) {
+              if (!map) {
+                var err = new Error('系列缺少分片校验表，不能使用 ZIP 通道');
+                err.code = 'PACK_SHARD_UNAVAILABLE';
+                throw err;
+              }
+              return map;
+            })
+          : Promise.reject(new Error('缺少分片校验模块，不能使用 ZIP 通道'));
+        var chain = bookHashesPromise.then(function (bookHashes) {
+          extractOpts.bookHashes = bookHashes;
+          var pchain = Promise.resolve();
 
         for (var fi = 0; fi < files.length; fi++) {
           (function (zipFile, partIndex) {
-            chain = chain.then(function () {
+            pchain = pchain.then(function () {
               if (opts.shouldAbort && opts.shouldAbort()) {
                 var e = new Error('下载已取消');
                 e.code = 'CANCELLED';
@@ -492,9 +544,30 @@
                     throw e2;
                   }
 
-                  // 解压+入库（90-99%）
-                  if (opts.onProgress) opts.onProgress(90, label + '解压入库...');
-                  return _extractAndStore(buffer, skipSet, extractOpts);
+                  // 校验整个 ZIP 分片的 SHA-256 后再解压；之后还会逐本比对
+                  // shard 中记录的原始 JSON 哈希。
+                  var partDesc = null;
+                  var parts = packInfo.parts || [];
+                  for (var pi = 0; pi < parts.length; pi++) {
+                    if (parts[pi].file === zipFile) { partDesc = parts[pi]; break; }
+                  }
+                  var partCheck = Promise.resolve();
+                  if (partDesc && partDesc.sha256 && typeof _dmSha256Hex === 'function') {
+                    if (partDesc.size && buffer.byteLength !== partDesc.size) {
+                      return Promise.reject(new Error('ZIP 分片大小校验失败: ' + zipFile));
+                    }
+                    partCheck = _dmSha256Hex(new Uint8Array(buffer)).then(function (actual) {
+                      if (actual !== partDesc.sha256) {
+                        throw new Error('ZIP 分片 SHA-256 校验失败: ' + zipFile);
+                      }
+                    });
+                  }
+
+                  return partCheck.then(function () {
+                    // 解压+入库（90-99%）
+                    if (opts.onProgress) opts.onProgress(90, label + '解压入库...');
+                    return _extractAndStore(buffer, skipSet, extractOpts);
+                  });
                 })
                 .then(function (result) {
                   accResult.success += result.success;
@@ -507,6 +580,8 @@
             });
           })(files[fi], fi);
         }
+          return pchain;
+        });
 
         return chain.then(function () {
           if (opts.onProgress) opts.onProgress(100, '系列包下载完成');

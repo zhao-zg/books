@@ -7,9 +7,11 @@
    * @param {string} url
    * @param {function} [onByteProgress] (received, total) => {}
    * @param {function} [shouldAbort] () => true 表示已取消
-   * @returns {Promise<object>} 解析后的 JSON 对象
+   * @returns {Promise<{data:object, sha256:string, size:number}>}
+   *   原始响应字节的 SHA-256/size 是数据更新引擎写入元数据、以及校验整包内
+   *   每本书是否与服务端 shard 一致的依据。绝不能对转换后的对象重新计算。
    */
-  function fetchJsonStreamed(url, onByteProgress, shouldAbort) {
+  function fetchJsonStreamedRaw(url, onByteProgress, shouldAbort) {
     if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
     var fetchOpts = { cache: 'no-cache' };
     if (_APP_CLIENT_HEADER) fetchOpts.headers = { 'X-BK-Client': _APP_CLIENT_HEADER };
@@ -25,12 +27,36 @@
         var total = parseInt(r.headers.get('Content-Length') || '0', 10) || 0;
         var received = 0;
         var chunks = [];
+        function finish(bytes) {
+          if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
+          var text;
+          try {
+            text = (typeof TextDecoder !== 'undefined')
+              ? new TextDecoder('utf-8').decode(bytes)
+              : decodeURIComponent(escape(String.fromCharCode.apply(null, bytes)));
+          } catch (e) {
+            throw new Error('书籍数据解码失败：' + e.message);
+          }
+          var data;
+          try {
+            data = JSON.parse(text);
+          } catch (e) {
+            throw new Error('书籍数据解析失败：' + e.message);
+          }
+          var shaPromise = (typeof _dmSha256Hex === 'function')
+            ? _dmSha256Hex(bytes)
+            : Promise.resolve('');
+          return shaPromise.then(function (sha256) {
+            return { data: data, sha256: sha256, size: bytes.length };
+          });
+        }
         // 不支持 ReadableStream 时 fallback 到 r.text()（仍触发一次进度）
         if (!r.body || typeof r.body.getReader !== 'function') {
-          return r.text().then(function (text) {
+          return r.arrayBuffer().then(function (buf) {
             if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
-            if (onByteProgress) onByteProgress(text.length, total || text.length);
-            return JSON.parse(text);
+            var bytes = new Uint8Array(buf);
+            if (onByteProgress) onByteProgress(bytes.length, total || bytes.length);
+            return finish(bytes);
           });
         }
         var reader = r.body.getReader();
@@ -41,16 +67,13 @@
               throw _makeCancelledErr();
             }
             if (result.done) {
-              // 流读取结束：组装 Blob → text → JSON.parse
-              var blob = new Blob(chunks, { type: 'application/json' });
-              return blob.text().then(function (text) {
-                if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
-                try {
-                  return JSON.parse(text);
-                } catch (e) {
-                  throw new Error('书籍数据解析失败：' + e.message);
-                }
-              });
+              var all = new Uint8Array(received);
+              var pos = 0;
+              for (var ci = 0; ci < chunks.length; ci++) {
+                all.set(chunks[ci], pos);
+                pos += chunks[ci].length;
+              }
+              return finish(all);
             }
             received += result.value.length;
             if (onByteProgress) onByteProgress(received, total);
@@ -80,7 +103,7 @@
           }
           var newUrl = DATA_BASE_URL.replace(/\/+$/, '') + '/' + relativePath;
           if (shouldAbort && shouldAbort()) throw _makeCancelledErr();
-          return fetchJsonStreamed(newUrl, onByteProgress, shouldAbort);
+          return fetchJsonStreamedRaw(newUrl, onByteProgress, shouldAbort);
         }
         // ★ 所有地址均失败：清理竞速缓存，下次请求自动重新竞速
         _invalidateRaceCache();
@@ -88,6 +111,14 @@
           ? new Error('该书籍数据文件在所有服务器上均不存在')
           : err;
       });
+  }
+
+  /**
+   * 兼容旧调用方：只返回解析后的 JSON 对象。
+   */
+  function fetchJsonStreamed(url, onByteProgress, shouldAbort) {
+    return fetchJsonStreamedRaw(url, onByteProgress, shouldAbort)
+      .then(function (res) { return res.data; });
   }
 
   /**
@@ -168,10 +199,38 @@
 
       _dlStage = '下载中';
 
-      return fetchJsonStreamed(url, _onByteProgress, function () {
+      // 初次下载同样用 shard 里的原始字节哈希校验，避免 CDN 抖动时把旧正文
+      // 写成最新快照。只有旧站点明确没有 release.json 时才降级为不校验；
+      // release 存在但分片缺失/获取失败必须失败，不能写入未校验的正文。
+      return fetchJsonStreamedRaw(url, _onByteProgress, function () {
         return myToken !== _singleDlToken;
       })
-        .then(function (rawBook) {
+        .then(function (res) {
+          // 正文下载成功后再取分片校验表：正文失败时不会留下一个无人
+          // 处理的 shard reject，避免浏览器报 unhandledrejection。
+          var shardMapPromise = (typeof getSeriesShardMap === 'function')
+            ? getSeriesShardMap(resolvedSeries).catch(function (err) {
+                if (err && err.code === 'RELEASE_UNAVAILABLE') {
+                  console.warn('[DataManager] 旧站点未提供 release.json，跳过单本校验:', err.message);
+                  return null;
+                }
+                throw err;
+              })
+            : Promise.resolve(null);
+          return shardMapPromise.then(function (shardMap) {
+            var expected = shardMap && shardMap[bookId];
+            if (shardMap && !expected) {
+              throw new Error('书籍缺少分片校验项，无法安全下载: ' + bookId);
+            }
+            if (expected && (res.size !== expected.size ||
+                (expected.sha256 && res.sha256 !== expected.sha256))) {
+              throw new Error('书籍数据 SHA-256/大小校验失败，请重试: ' + bookId);
+            }
+            return res;
+          });
+        })
+        .then(function (res) {
+          var rawBook = res.data;
           // ★ 校验取消（流式读取期间可能已被取消）
           if (myToken !== _singleDlToken) {
             delete _activeTasks[taskId];
@@ -208,8 +267,20 @@
               addToBookIndex(converted);
               // 失效占用缓存（书籍数据已变更）
               _invalidateBookSizeCache();
+              // 元数据最后写：正文/索引/下载登记都已成功后，才把这本书标记为
+              // 某个 dataVersion 的有效快照。中途失败时下次更新会重新下载。
+              if (typeof _dmWriteBookMeta === 'function') {
+                return _dmWriteBookMeta(bookId, resolvedSeries, res.sha256, res.size, {
+                  file: resolvedSeries + '/' + bookId + '.json',
+                  dataVersion: win.BK_DATA_VERSION || '',
+                  source: 'download'
+                });
+              }
+            })
+            .then(function () {
+              var slotNow = _activeTasks[taskId];
               // ★ 并发适配：在删除 slot 前读取字节总量，供 onTaskComplete 累加 _dlBatchBytesReceived
-              var _bookBytesForBatch = slot ? slot.total : 0;
+              var _bookBytesForBatch = slotNow ? slotNow.total : (res.size || 0);
               delete _activeTasks[taskId];
               _dlStage = '完成';
               if (onProgress) onProgress(100, '下载完成');
@@ -897,4 +968,3 @@
       });
     }); // _raceBaseUrl().then()
   }
-

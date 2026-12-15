@@ -88,6 +88,9 @@
         return removeDownloadedId(bookId);
       })
       .then(function () {
+        if (typeof _dmRemoveBookMeta === 'function') return _dmRemoveBookMeta(bookId);
+      })
+      .then(function () {
         // 同步清理内容索引和书目索引
         removeContentIndex(bookId);
         removeFromBookIndex(bookId);
@@ -323,4 +326,3 @@
       }
     };
   }
-

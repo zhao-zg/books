@@ -12,6 +12,21 @@ from datetime import datetime
 from pathlib import Path
 
 
+# 顾念微工：配置归一化 / 中间件生成的通用实现在项目根目录 sponsor_schedule.py（三端共用同一份源码）
+from sponsor_schedule import (
+    build_middleware_js,
+    normalize_sponsor_schedule as _normalize_sponsor_schedule,
+    sponsor_images_from_config,
+    sync_middleware,
+)
+
+
+def normalize_sponsor_schedule(config: dict) -> dict:
+    """把 config.yaml 的 sponsor_schedule 归一化为前端/中间件共用的结构（通用实现见 sponsor_schedule.py）。"""
+    raw = (config or {}).get('sponsor_schedule')
+    return _normalize_sponsor_schedule(raw)
+
+
 class BooksGenerator:
     """电子书静态站点生成器"""
 
@@ -231,6 +246,8 @@ class BooksGenerator:
 
         # Pages Functions（服务端伪装拦截）
         # 将项目根 functions/ 目录复制到 output/functions/，部署到 CF Pages 后自动生效
+        # 先按 sponsor_schedule 生成/清理定时中间件，保证复制到的是最新文件
+        self.generate_sponsor_middleware()
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         functions_src = os.path.join(project_root, 'functions')
         functions_dst = os.path.join(self.output_dir, 'functions')
@@ -274,6 +291,11 @@ class BooksGenerator:
             if key in app_config:
                 version_data[key] = app_config[key]
 
+        # 顾念微工运行时配置：检查更新下发的 version.json 可直接覆盖构建时的配置
+        sponsor_cfg = self.get_sponsor_config()
+        version_data['sponsor_enabled'] = sponsor_cfg['enabled']
+        version_data['sponsor_schedule'] = sponsor_cfg['schedule']
+
         json_path = os.path.join(self.output_dir, 'version.json')
         with open(json_path, 'w', encoding='utf-8') as f:
             json.dump(version_data, f, ensure_ascii=False, indent=2)
@@ -281,8 +303,57 @@ class BooksGenerator:
         print(f"✓ version.json 已生成 (v{version_data['version']})")
 
     # ------------------------------------------------------------------
-    # CSS 样式
+    # 顾念微工配置
     # ------------------------------------------------------------------
+
+    def get_sponsor_config(self) -> dict:
+        """归一化顾念微工配置（结构与 cx/bible 保持一致）"""
+        cfg = self.config or {}
+        images = cfg.get('sponsor_images') or {}
+        if not isinstance(images, dict):
+            images = {}
+        links = cfg.get('sponsor_links') or []
+        if not isinstance(links, list):
+            links = []
+        clean_links = []
+        for item in links:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get('url') or '').strip()
+            if not url:
+                continue
+            clean_links.append({'text': str(item.get('text') or item.get('label') or ''),
+                                'url': url})
+        try:
+            show_minutes = int(cfg.get('sponsor_show_minutes', 30))
+        except (TypeError, ValueError):
+            show_minutes = 30
+        return {
+            'enabled': bool(cfg.get('sponsor_enabled', True)),
+            'show_minutes': max(0, show_minutes),
+            'images': {
+                'wx': str(images.get('wx') or 'images/zanzhu-wx.png'),
+                'zfb': str(images.get('zfb') or 'images/zanzhu-zfb.jpg'),
+            },
+            'links': clean_links,
+            'schedule': normalize_sponsor_schedule(cfg),
+        }
+
+    def generate_sponsor_middleware(self):
+        """生成 functions/_middleware.js（仅拦截顾念微工二维码图片）。
+
+        必须在复制 functions/ 到 output/ 之前调用。
+        关闭 sponsor_enabled 或定时未开启时删除该文件，恢复为不拦截。
+        """
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sponsor_cfg = self.get_sponsor_config()
+        return sync_middleware(
+            sponsor_cfg['schedule'],
+            [os.path.join(project_root, 'functions', '_middleware.js')],
+            image_prefix='/images/',
+            image_names=sponsor_images_from_config(self.config or {}),
+            sponsor_enabled=sponsor_cfg['enabled'],
+        )
 
     def generate_css(self):
         """从独立 CSS 文件生成 style.css"""

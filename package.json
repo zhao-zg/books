@@ -12,7 +12,7 @@
     "cap:open": "npx cap open android",
     "android:build": "npm run build && npm run cap:sync && cd android && ./gradlew assembleRelease",
     "android:dev": "npm run build && npm run cap:sync && npm run cap:open",
-    "test:ui": "node --test tests/ui/test-*.js"
+    "test:ui": "node --test tests/ui"
   },
   "dependencies": {
     "@capacitor-community/text-to-speech": "^5.1.0",
