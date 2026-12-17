@@ -32,6 +32,9 @@
     AppUpdate.applySponsorConfig = function(data) {
         if (!data || typeof data !== 'object') return;
         window.BK_SERVERS = window.BK_SERVERS || {};
+        if (window.CXUsage && window.CXUsage.applyUsageStatsConfig) {
+            window.CXUsage.applyUsageStatsConfig(window.BK_SERVERS, data);
+        }
         if (!window.CXSponsor || !window.CXSponsor.applySponsorConfig) return;
         var patch = window.CXSponsor.applySponsorConfig(window.BK_SERVERS, data);
         if (!patch) return;

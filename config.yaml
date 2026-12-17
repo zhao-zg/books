@@ -82,6 +82,17 @@ sponsor_schedule:
   allow_days: [0, 1, 2, 3, 4, 5, 6]  # 允许开放的星期
   daily_schedule: {}    # 按星期单独覆盖，如 { 6: { start: 6, end: 24 } }
 
+# ── 匿名使用统计（每天首次打开上报，设备 ID 随系统）──────────────────
+# enabled=false 时完全不发送；运行时可被 config.json / version.json 覆盖。
+usage_stats:
+  enabled: false
+  # 按顺序尝试；主域名失败时自动回退到后续域名（最多 8 个）。
+  endpoints:
+    - "https://usage.1189.dpdns.org/v1/report"
+    - "https://usage.zhaozg.dpdns.org/v1/report"
+  interval_days: 1      # 至少间隔 N 天再上报一次（1-30）
+  timezone_offset: 8    # 本地日界线时区（北京时间 = 8）
+
 # 下载竞速测速文件配置
 # 构建时生成指定大小的测速文件，部署到 CF 后供 APK 下载竞速使用
 speedtest:

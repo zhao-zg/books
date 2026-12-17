@@ -27,6 +27,101 @@ def normalize_sponsor_schedule(config: dict) -> dict:
     return _normalize_sponsor_schedule(raw)
 
 
+DEFAULT_USAGE_STATS_ENDPOINT = 'https://usage.1189.dpdns.org/v1/report'
+DEFAULT_USAGE_STATS_ENDPOINTS = [
+    DEFAULT_USAGE_STATS_ENDPOINT,
+    'https://usage.zhaozg.dpdns.org/v1/report',
+]
+MAX_USAGE_STATS_ENDPOINTS = 8
+
+
+def _normalize_usage_stats_endpoint(value):
+    """校验单个上报地址；非法时返回空字符串。"""
+    if not isinstance(value, str):
+        return ''
+    endpoint = value.strip()
+    if (not endpoint or len(endpoint) > 500
+            or not (endpoint.startswith('http://') or endpoint.startswith('https://'))
+            or any(ch.isspace() for ch in endpoint)):
+        return ''
+    return endpoint
+
+
+def normalize_usage_stats_config(config: dict) -> dict:
+    """归一化 config.yaml 的 usage_stats（snake_case 构建配置）。"""
+    raw = (config or {}).get('usage_stats') or {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    enabled_raw = raw.get('enabled', False)
+    if isinstance(enabled_raw, str):
+        enabled = enabled_raw.strip().lower() in ('1', 'true', 'yes', 'on')
+    else:
+        enabled = bool(enabled_raw)
+
+    endpoints = []
+
+    def add_endpoint(value):
+        endpoint_value = _normalize_usage_stats_endpoint(value)
+        if (endpoint_value and len(endpoints) < MAX_USAGE_STATS_ENDPOINTS
+                and endpoint_value not in endpoints):
+            endpoints.append(endpoint_value)
+
+    raw_endpoint = raw.get('endpoint')
+    if isinstance(raw_endpoint, (list, tuple)):
+        for item in raw_endpoint:
+            add_endpoint(item)
+        raw_endpoint = raw_endpoint[0] if raw_endpoint else None
+    raw_endpoints = raw.get('endpoints')
+    if isinstance(raw_endpoints, (list, tuple)):
+        for item in raw_endpoints:
+            add_endpoint(item)
+    elif raw_endpoints is not None:
+        add_endpoint(raw_endpoints)
+
+    endpoint = _normalize_usage_stats_endpoint(raw_endpoint)
+    if not endpoint and endpoints:
+        endpoint = endpoints[0]
+    if not endpoint:
+        endpoint = DEFAULT_USAGE_STATS_ENDPOINT
+    if not endpoints:
+        endpoints = list(DEFAULT_USAGE_STATS_ENDPOINTS)
+    if endpoint not in endpoints:
+        endpoints.insert(0, endpoint)
+        endpoints = endpoints[:MAX_USAGE_STATS_ENDPOINTS]
+
+    try:
+        interval_days = int(raw.get('interval_days', 1))
+    except (TypeError, ValueError):
+        interval_days = 1
+    interval_days = max(1, min(30, interval_days))
+
+    try:
+        timezone_offset = int(raw.get('timezone_offset', 8))
+    except (TypeError, ValueError):
+        timezone_offset = 8
+    timezone_offset = max(-12, min(14, timezone_offset))
+
+    return {
+        'enabled': enabled,
+        'endpoint': endpoint,
+        'endpoints': endpoints,
+        'interval_days': interval_days,
+        'timezone_offset': timezone_offset,
+    }
+
+
+def usage_stats_remote_config(usage_cfg: dict) -> dict:
+    """把归一化配置转成 remote-config.js 使用的 camelCase 结构。"""
+    return {
+        'enabled': bool(usage_cfg.get('enabled', False)),
+        'endpoint': usage_cfg.get('endpoint', DEFAULT_USAGE_STATS_ENDPOINT),
+        'endpoints': list(usage_cfg.get('endpoints') or DEFAULT_USAGE_STATS_ENDPOINTS),
+        'intervalDays': usage_cfg.get('interval_days', 1),
+        'timezoneOffset': usage_cfg.get('timezone_offset', 8),
+    }
+
+
 class BooksGenerator:
     """电子书静态站点生成器"""
 
@@ -295,6 +390,7 @@ class BooksGenerator:
         sponsor_cfg = self.get_sponsor_config()
         version_data['sponsor_enabled'] = sponsor_cfg['enabled']
         version_data['sponsor_schedule'] = sponsor_cfg['schedule']
+        version_data['usage_stats'] = normalize_usage_stats_config(self.config or {})
 
         json_path = os.path.join(self.output_dir, 'version.json')
         with open(json_path, 'w', encoding='utf-8') as f:

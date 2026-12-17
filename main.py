@@ -14,7 +14,12 @@ import subprocess
 import yaml
 from pathlib import Path
 
-from src.generator import BooksGenerator, normalize_sponsor_schedule
+from src.generator import (
+    BooksGenerator,
+    normalize_sponsor_schedule,
+    normalize_usage_stats_config,
+    usage_stats_remote_config,
+)
 
 
 def load_config(config_path='config.yaml'):
@@ -245,6 +250,8 @@ def generate_remote_config(config: dict, output_dir: str = 'output'):
     })
     encoded['sponsorLinks'] = _deep(config.get('sponsor_links') or [])
     encoded['sponsorSchedule'] = normalize_sponsor_schedule(config)
+    encoded['usageStats'] = _deep(
+        usage_stats_remote_config(normalize_usage_stats_config(config)))
 
     # 下载竞速测速配置（数值/字符串，不编码，直接透传）
     st_cfg = config.get('speedtest', {})
@@ -727,13 +734,23 @@ def main():
     else:
         print("⚠ changelog.json 未找到，跳过复制")
 
-    # 复制 config.json 到 output/（运行时远程配置覆盖源，可动态开关 sponsor_enabled 等）
+    # 生成 config.json 到 output/（保留运行时可覆盖的源字段，并合入构建期 usage_stats）
     config_json_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+    runtime_config = {}
     if os.path.exists(config_json_src):
-        shutil.copy2(config_json_src, os.path.join(output_dir, 'config.json'))
-        print("✓ config.json 已复制到 output/")
+        try:
+            with open(config_json_src, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                runtime_config = loaded
+        except (OSError, ValueError) as e:
+            print(f"⚠ 读取 config.json 失败，使用空配置: {e}")
     else:
-        print("⚠ config.json 未找到，跳过复制")
+        print("⚠ config.json 未找到，使用空配置")
+    runtime_config['usage_stats'] = normalize_usage_stats_config(config)
+    with open(os.path.join(output_dir, 'config.json'), 'w', encoding='utf-8') as f:
+        json.dump(runtime_config, f, ensure_ascii=False, indent=2)
+    print("✓ config.json 已生成到 output/")
 
     # 准备 zl-data（将 output/zl-merged/ 重命名为 output/zl-data/）
     prepare_zl_data(output_dir)
