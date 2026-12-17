@@ -221,7 +221,7 @@
              * 获取目录数据：直接通过 loadBook 获取章节数据，不依赖旧 TOC 抽屉 DOM
              */
             getItems: function () {
-                // 优先从旧抽屉 DOM 读取（已打开过的场景；data-wc 携带原始字数）
+                // 优先从旧抽屉 DOM 读取（已打开过的场景）
                 var chapterItems = document.querySelectorAll('.bk-toc-chapter-item');
                 var bookId = _getCurrentBookId();
                 if (chapterItems.length > 0 &&
@@ -237,7 +237,6 @@
                         if (el.classList.contains('bk-toc-hidden')) continue;
                         var numEl = el.querySelector('.bk-toc-chapter-num');
                         var titleEl = el.querySelector('.bk-toc-chapter-title');
-                        var wcAttr = parseInt(el.getAttribute('data-wc') || '', 10);
                         var itemNum = numEl ? parseInt(numEl.textContent.trim(), 10) : (i + 1);
                         items.push({
                             id: el.getAttribute('data-toc-nav') || el.getAttribute('href') || ('toc-' + i),
@@ -246,7 +245,6 @@
                             depth: 0,
                             position: i,
                             isActive: _curChNum ? (itemNum === _curChNum) : el.classList.contains('bk-toc-current'),
-                            wordCount: isNaN(wcAttr) ? 0 : wcAttr,
                             element: el
                         });
                     }
@@ -275,8 +273,6 @@
                     var progress = pathParts[0] === bookId && pathParts[1]
                         ? parseInt(pathParts[1], 10)
                         : (typeof getReadingProgress === 'function' ? getReadingProgress(bookId) : 0);
-                    // 章节字数（renderer-utils 全局函数，晚于本文件加载但运行时可用）
-                    var wcFn = (typeof _chapterWordCount === 'function') ? _chapterWordCount : null;
                     var items = [];
                     for (var k = 0; k < unique.length; k++) {
                         var c = unique[k];
@@ -288,7 +284,6 @@
                             depth: 0,
                             position: k,
                             isActive: (num === progress),
-                            wordCount: wcFn ? (wcFn(c) || 0) : 0,
                             chapterNum: num,
                             bookId: bookId
                         });
@@ -558,7 +553,8 @@
                             note: bm.note || '',
                             path: bm.path,
                             scrollY: bm.scrollY,
-                            bookId: bm.bookId
+                            bookId: bm.bookId,
+                            chapterNum: bm.chapterNum || 0  // 撤销恢复(add 快照)需要
                         };
                     });
                 });

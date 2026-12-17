@@ -60,7 +60,7 @@
   color: var(--text-muted, #888);
   margin-top: 2px;
 }
-/* 全书汇总（章数 · 字数） */
+/* 全书汇总（章数） */
 .bk-toc-drawer-stats {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -186,17 +186,17 @@
   flex-direction: column;
 }
 .bk-toc-chapter-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  text-decoration: none;
-  color: var(--text, #1A1918);
-  font-size: var(--text-base);
-  border-bottom: 1px solid var(--border, #E5E2DD);
-  transition: background 0.15s;
-  -webkit-tap-highlight-color: transparent;
-  cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px 8px;
+    text-decoration: none;
+    color: var(--text, #1A1918);
+    font-size: var(--text-base);
+    border-bottom: 1px solid var(--border, #E5E2DD);
+    transition: background 0.15s;
+    -webkit-tap-highlight-color: transparent;
+    cursor: pointer;
 }
 .bk-toc-chapter-item:active { background: var(--nav-hover, #ECEAE5); }
 .bk-toc-chapter-item.bk-toc-current {
@@ -225,24 +225,15 @@
   flex-shrink: 0;
 }
 .bk-toc-chapter-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1em;
-  line-height: 1.4;
+    flex: 1;
+    min-width: 0;
+    /* 标题全称多行换行显示（不再单行省略） */
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-size: 1em;
+    line-height: 1.5;
 }
-/* 章节字数（右侧徽标，当前章高亮下保持弱化不抢视觉） */
-.bk-toc-chapter-count {
-  font-size: var(--text-xs);
-  font-family: var(--num-font-family);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted, #888);
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.bk-toc-chapter-item.bk-toc-current .bk-toc-chapter-count { color: var(--brand, #3D8A5A); opacity: .78; }
 .bk-toc-chapter-badge {
   font-size: var(--text-xs);
   background: var(--brand, #3D8A5A);

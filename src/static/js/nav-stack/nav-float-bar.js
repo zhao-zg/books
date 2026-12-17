@@ -215,11 +215,11 @@
                     }
                     return;
                 }
-                // 书签按钮 → 打开统一标记面板（默认书签 Tab）
+                // 书签按钮 → 打开统一标记面板（标记 Tab 预选书签筛选；书签已并入标记 Tab）
                 if (t.hasAttribute && t.hasAttribute('data-float-bookmark')) {
                     e.preventDefault();
                     if (window.BK && window.BK.MarkPanel) {
-                        window.BK.MarkPanel.open('bookmark');
+                        window.BK.MarkPanel.open('mark', { filter: 'bookmark' });
                     } else if (window.BKNoteSummary && window.BKNoteSummary.show) {
                         window.BKNoteSummary.show({ tab: 'bookmark', showAddBookmark: true });
                     } else if (window.BKBookmark && window.BKBookmark.showList) {

@@ -195,9 +195,9 @@
         _bmPressTimer = setTimeout(function () {
           _bmLongPressed = true;
           _bmPressTimer = null;
-          // 长按 → 打开 MarkPanel 书签 Tab
+          // 长按 → 打开 MarkPanel 标记 Tab（预选书签筛选；书签已并入标记 Tab）
           if (win.BK && win.BK.MarkPanel) {
-            win.BK.MarkPanel.open('bookmark');
+            win.BK.MarkPanel.open('mark', { filter: 'bookmark' });
           } else {
             var bm = win.BKPdf._internal.bookmark;
             if (bm && bm.show) bm.show();
@@ -232,12 +232,12 @@
       _updateBookmarkBtnState();
     }
 
-    // 高亮列表按钮 → 打开 MarkPanel 标记 Tab
+    // 高亮列表按钮 → 打开 MarkPanel 标记 Tab（预选高亮筛选）
     var highlightBtn = _bottomBar.querySelector('.bk-pdf-tb-highlight');
     if (highlightBtn) {
       highlightBtn.addEventListener('click', function () {
         if (win.BK && win.BK.MarkPanel) {
-          win.BK.MarkPanel.toggle('mark');
+          win.BK.MarkPanel.toggle('mark', { filter: 'highlight' });
         } else {
           var hl = win.BKPdf._internal.highlight;
           if (hl && hl.toggle) hl.toggle();

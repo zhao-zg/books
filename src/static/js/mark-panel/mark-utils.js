@@ -22,7 +22,8 @@
         highlight:     '高亮',
         underline:     '下划线',
         strikethrough: '删除线',
-        note:          '批注'
+        note:          '批注',
+        bookmark:      '书签'
     };
 
     var MarkUtils = {

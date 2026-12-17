@@ -112,20 +112,20 @@ test('字符串章节按渲染后的标题提取纲目', async () => {
   dom.window.close();
 });
 
-test('展开当前章节时按阅读位置高亮对应纲目', () => {
+test('纲目页签按阅读位置高亮对应纲目', () => {
   const dom = setup(`
     <body>
       <div id="chapterContent">
         <h2 class="bk-heading">第二纲</h2>
         <h2 class="bk-heading">第三纲</h2>
       </div>
-      <li class="bk-mp-toc-current">
-        <ul class="bk-mp-toc-outline">
-          <li class="bk-mp-toc-outline-item" data-outline-index="0"><span class="bk-mp-toc-outline-text">第一纲</span></li>
-          <li class="bk-mp-toc-outline-item" data-outline-index="1"><span class="bk-mp-toc-outline-text">第二纲</span></li>
-          <li class="bk-mp-toc-outline-item" data-outline-index="2"><span class="bk-mp-toc-outline-text">第三纲</span></li>
+      <div id="bk-mp-pane-outline">
+        <ul class="bk-mp-outline-list">
+          <li class="bk-mp-outline-item" data-outline-index="0"><span class="bk-mp-outline-text">第一纲</span></li>
+          <li class="bk-mp-outline-item" data-outline-index="1"><span class="bk-mp-outline-text">第二纲</span></li>
+          <li class="bk-mp-outline-item" data-outline-index="2"><span class="bk-mp-outline-text">第三纲</span></li>
         </ul>
-      </li>
+      </div>
     </body>
   `);
   const win = dom.window;
@@ -134,12 +134,12 @@ test('展开当前章节时按阅读位置高亮对应纲目', () => {
     headings[index].getBoundingClientRect = () => ({ top });
   });
   load(win, ['mark-panel', 'mark-panel.js']);
+  win.BK.MarkPanel._readerType = 'epub';
 
-  const chapter = win.document.querySelector('.bk-mp-toc-current');
-  const outline = win.document.querySelector('.bk-mp-toc-outline');
-  win.BK.MarkPanel._highlightCurrentOutline(chapter, outline);
+  const pane = win.document.getElementById('bk-mp-pane-outline');
+  win.BK.MarkPanel._highlightCurrentOutlineItem(pane);
 
-  const items = outline.querySelectorAll('.bk-mp-toc-outline-item');
+  const items = pane.querySelectorAll('.bk-mp-outline-item');
   assert.equal(items[0].classList.contains('is-current'), false);
   assert.equal(items[1].classList.contains('is-current'), true);
   assert.equal(items[1].getAttribute('aria-current'), 'location');

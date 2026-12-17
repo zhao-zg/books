@@ -380,12 +380,12 @@
         },
 
         /**
-         * 显示书签列表弹框（桥接到 MarkPanel）
+         * 显示书签列表弹框（桥接到 MarkPanel；书签已并入标记 Tab，预选书签筛选）
          */
         showList: function () {
             // 优先使用 MarkPanel
             if (win.BK && win.BK.MarkPanel) {
-                win.BK.MarkPanel.open('bookmark');
+                win.BK.MarkPanel.open('mark', { filter: 'bookmark' });
                 return;
             }
             BKBookmark.getAll().then(function (arr) {

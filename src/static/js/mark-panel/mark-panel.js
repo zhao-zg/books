@@ -1,6 +1,9 @@
 /**
  * MarkPanel 统一标记面板 — 主控
- * 左侧抽屉 + 3 Tab（目录|书签|标记）+ 适配器桥接
+ * 左侧抽屉 + 3 Tab（目录|纲目|标记）+ 适配器桥接
+ * - 目录：章节全称平铺（不显示字数、不内嵌纲目）
+ * - 纲目：当前章节的 heading 列表（EPUB 专属；PDF 的目录本身就是大纲树，不设此 Tab）
+ * - 标记：书签 + 高亮/下划线/批注 合并列表（原「书签」Tab 已并入）
  *
  * 依赖: BK.MarkUtils, BK.MarkList, BK.MarkPanelAdapters.EpubAdapter, BK.MarkPanelAdapters.PdfAdapter
  */
@@ -8,9 +11,14 @@
     'use strict';
     win.BK = win.BK || {};
 
-    var TABS = ['toc', 'bookmark', 'mark'];
-    var TAB_LABELS = { toc: '目录', bookmark: '书签', mark: '标记' };
+    var TAB_LABELS = { toc: '目录', outline: '纲目', mark: '标记' };
+    var ALL_PANES = ['toc', 'outline', 'mark'];  // 全部 pane（PDF 不渲染纲目按钮，pane 保留无害）
     var LAST_TAB_KEY = 'bk_mp_last_tab';
+
+    /** 按阅读器类型返回可用 Tab */
+    function _getTabs() {
+        return (MarkPanel._readerType === 'pdf') ? ['toc', 'mark'] : ['toc', 'outline', 'mark'];
+    }
 
     var MarkPanel = {
         _drawer: null,
@@ -21,7 +29,8 @@
         _readerType: null,  // 'epub' | 'pdf'
         _autoCloseTimer: null,
         _bookTitle: '',
-        _dirtyTabs: { toc: true, bookmark: true, mark: true },
+        _tabsBuiltFor: '',  // Tab 栏当前对应阅读器类型（epub/pdf 切换时重建按钮）
+        _dirtyTabs: { toc: true, outline: true, mark: true },
         _inBackStack: false,  // 面板是否已推入 BK.backStack（防重复 push / 双重消耗）
         _scrollCleanup: null,  // lockOverlayScroll 的 cleanup 函数
         _lastBookId: '',  // 记录最近一次面板感知的书籍 ID，用于切换书籍时重置目录/标记缓存
@@ -31,14 +40,19 @@
 
         /**
          * 打开面板
-         * @param {string} [tab] - 指定打开的 tab: 'toc'|'bookmark'|'mark'
+         * @param {string} [tab] - 指定打开的 tab: 'toc'|'outline'|'mark'（兼容旧值 'bookmark'）
+         * @param {Object} [opts]
+         * @param {string} [opts.filter] - 标记 Tab 预选筛选（'bookmark'|'highlight'|'all'…）
          */
-        open: function (tab) {
-            if (MarkPanel._isOpen && MarkPanel._activeTab === (tab || 'toc')) return;
+        open: function (tab, opts) {
+            opts = opts || {};
+            var filterIntent = opts.filter || '';
+            // 兼容旧入口：书签 Tab 已并入标记 Tab
+            if (tab === 'bookmark') { tab = 'mark'; if (!filterIntent) filterIntent = 'bookmark'; }
 
             MarkPanel._detectReaderType();
             MarkPanel._getAdapter();
-            // 切换书籍时重置目录/标记脏标记（避免显示上一本书的残留数据）
+            // 切换书籍时重置目录/纲目/标记脏标记（避免显示上一本书的残留数据）
             MarkPanel._syncBookContext();
             MarkPanel._ensureDOM();
 
@@ -46,9 +60,28 @@
             MarkPanel._bookTitle = (MarkPanel._adapter && MarkPanel._adapter.getBookTitle) ? MarkPanel._adapter.getBookTitle() : '';
             MarkPanel._titleEl.textContent = MarkPanel._bookTitle || document.title || '';
 
-            // 确定打开的 Tab
+            // 确定打开的 Tab（PDF 无纲目 Tab；存量持久化值 'bookmark' 归一化）
+            var tabs = _getTabs();
             var targetTab = tab || localStorage.getItem(LAST_TAB_KEY) || 'toc';
-            if (TABS.indexOf(targetTab) < 0) targetTab = 'toc';
+            if (targetTab === 'bookmark') targetTab = 'mark';
+            if (tabs.indexOf(targetTab) < 0) targetTab = 'toc';
+
+            // 已打开且停在同一 Tab：仅同步筛选意图，不重开
+            if (MarkPanel._isOpen && MarkPanel._activeTab === targetTab) {
+                if (filterIntent && MarkPanel._activeFilter !== filterIntent) {
+                    MarkPanel._activeFilter = filterIntent;
+                    MarkPanel._renderFilterBar();
+                    MarkPanel._renderMarks();
+                    MarkPanel._updateMarkFooter(MarkPanel._allMarks);
+                }
+                return;
+            }
+
+            if (filterIntent) {
+                MarkPanel._activeFilter = filterIntent;
+                // 预选筛选需强制重载，否则未脏的标记 Tab 会沿用旧筛选渲染
+                MarkPanel._dirtyTabs.mark = true;
+            }
 
             MarkPanel._activeTab = targetTab;
             MarkPanel._isOpen = true;
@@ -130,11 +163,11 @@
         /**
          * 切换打开/关闭
          */
-        toggle: function (tab) {
+        toggle: function (tab, opts) {
             if (MarkPanel._isOpen) {
                 MarkPanel.close();
             } else {
-                MarkPanel.open(tab);
+                MarkPanel.open(tab, opts);
             }
         },
 
@@ -142,9 +175,8 @@
          * 监听外部标记变更
          */
         refresh: function () {
-            // 无论面板是否打开，都标记所有相关 Tab 为脏
+            // 无论面板是否打开，都标记相关 Tab 为脏
             // 这样下次打开面板或切换 Tab 时会重新加载数据
-            MarkPanel._dirtyTabs.bookmark = true;
             MarkPanel._dirtyTabs.mark = true;
             if (!MarkPanel._isOpen) return;
             MarkPanel._loadTabData(MarkPanel._activeTab);
@@ -181,7 +213,7 @@
 
         /**
          * 检测书籍是否已切换（相对上一次面板感知的书籍）。
-         * 切换时重置目录(toc)与标记(mark)脏标记，确保下次加载的是新书数据，
+         * 切换时重置目录(toc)/纲目(outline)/标记(mark)脏标记，确保下次加载的是新书数据，
          * 避免连续切换书籍查看目录时显示上一本书的残留内容。
          * 返回 true 表示书籍发生变化并已重置；false 表示无变化或无法判断。
          */
@@ -191,8 +223,9 @@
             if (bookId === MarkPanel._lastBookId) return false;
             MarkPanel._lastBookId = bookId;
             MarkPanel._lastChapterNum = 0;  // 切书后章节感知重置
-            // 书籍切换：目录与标记均为新书数据，强制重新加载
+            // 书籍切换：目录/纲目/标记均为新书数据，强制重新加载
             MarkPanel._dirtyTabs.toc = true;
+            MarkPanel._dirtyTabs.outline = true;
             MarkPanel._dirtyTabs.mark = true;
             // 清空纲目缓存（适配器内部）
             if (MarkPanel._adapter && MarkPanel._adapter.clearOutlineCache) {
@@ -202,7 +235,11 @@
         },
 
         _ensureDOM: function () {
-            if (MarkPanel._drawer) return;
+            if (MarkPanel._drawer) {
+                // 已建 DOM：阅读器类型变化时重建 Tab 栏（EPUB↔PDF 可用 Tab 不同）
+                MarkPanel._renderTabBar();
+                return;
+            }
 
             // Overlay（触摸穿透防护 + 点空白关闭统一由 lockOverlayScroll 处理）
             MarkPanel._overlay = document.createElement('div');
@@ -230,17 +267,9 @@
             // 不添加关闭按钮，用户可通过点击遮罩层或滑动关闭
             MarkPanel._drawer.appendChild(header);
 
-            // Tab 栏
+            // Tab 栏（按钮由 _renderTabBar 按阅读器类型动态填充）
             var tabs = document.createElement('div');
             tabs.className = 'bk-mp-tabs';
-            TABS.forEach(function (tabId) {
-                var btn = document.createElement('button');
-                btn.className = 'bk-mp-tab-btn';
-                btn.setAttribute('data-tab', tabId);
-                btn.textContent = TAB_LABELS[tabId];
-                btn.addEventListener('click', function () { MarkPanel._switchTab(tabId); });
-                tabs.appendChild(btn);
-            });
             MarkPanel._drawer.appendChild(tabs);
 
             // 搜索框（目录 Tab）
@@ -297,8 +326,8 @@
             var content = document.createElement('div');
             content.className = 'bk-mp-content';
 
-            // 三个 Tab Pane
-            TABS.forEach(function (tabId) {
+            // 三个 Tab Pane（目录/纲目/标记；PDF 不渲染纲目按钮，pane 保留无害）
+            ALL_PANES.forEach(function (tabId) {
                 var pane = document.createElement('div');
                 pane.className = 'bk-mp-tab-pane';
                 pane.id = 'bk-mp-pane-' + tabId;
@@ -316,6 +345,29 @@
             MarkPanel._drawer.appendChild(footer);
 
             document.body.appendChild(MarkPanel._drawer);
+
+            // Tab 栏按阅读器类型渲染（EPUB：目录|纲目|标记；PDF：目录|标记）
+            MarkPanel._renderTabBar();
+        },
+
+        /**
+         * 按阅读器类型渲染 Tab 按钮（epub/pdf 切换时重建）
+         */
+        _renderTabBar: function () {
+            var tabsEl = MarkPanel._drawer && MarkPanel._drawer.querySelector('.bk-mp-tabs');
+            if (!tabsEl) return;
+            var buildFor = MarkPanel._readerType || 'epub';
+            if (MarkPanel._tabsBuiltFor === buildFor) return;
+            MarkPanel._tabsBuiltFor = buildFor;
+            tabsEl.innerHTML = '';
+            _getTabs().forEach(function (tabId) {
+                var btn = document.createElement('button');
+                btn.className = 'bk-mp-tab-btn';
+                btn.setAttribute('data-tab', tabId);
+                btn.textContent = TAB_LABELS[tabId];
+                btn.addEventListener('click', function () { MarkPanel._switchTab(tabId); });
+                tabsEl.appendChild(btn);
+            });
         },
 
         _switchTab: function (tabId) {
@@ -329,7 +381,7 @@
             });
 
             // 切换 Pane 显示
-            TABS.forEach(function (t) {
+            ALL_PANES.forEach(function (t) {
                 var pane = document.getElementById('bk-mp-pane-' + t);
                 if (pane) pane.classList.toggle('active', t === tabId);
             });
@@ -340,8 +392,8 @@
             // 筛选栏只在标记 Tab 显示
             MarkPanel._filterEl.style.display = (tabId === 'mark') ? 'flex' : 'none';
 
-            // Footer 只在书签/标记 Tab 显示
-            MarkPanel._footerEl.style.display = (tabId === 'toc') ? 'none' : 'flex';
+            // Footer 只在标记 Tab 显示（书签已并入，统计 + 添加书签按钮）
+            MarkPanel._footerEl.style.display = (tabId === 'mark') ? 'flex' : 'none';
 
             // 加载数据（仅在脏标记为 true 时加载）
             MarkPanel._loadTabData(tabId);
@@ -355,8 +407,8 @@
 
             if (tabId === 'toc') {
                 MarkPanel._loadToc();
-            } else if (tabId === 'bookmark') {
-                MarkPanel._loadBookmarks();
+            } else if (tabId === 'outline') {
+                MarkPanel._loadOutlineTab();
             } else if (tabId === 'mark') {
                 MarkPanel._loadMarks();
             }
@@ -370,7 +422,7 @@
                 MarkPanel._dirtyTabs[tabId] = true;
             } else {
                 // 无参数时全部标记脏
-                MarkPanel._dirtyTabs = { toc: true, bookmark: true, mark: true };
+                MarkPanel._dirtyTabs = { toc: true, outline: true, mark: true };
             }
         },
 
@@ -400,53 +452,117 @@
                 } else {
                     MarkPanel._renderEpubToc(pane, items);
                 }
-
-                // ★ 自动展开当前章节的纲目并定位，便于看到当前读到的具体纲目。
-                //   仅在目录初次加载/切章刷新时触发，用户手动展开的其他章节不受影响。
-                MarkPanel._autoExpandCurrentChapter(pane);
             });
         },
 
         /**
-         * 目录渲染后，自动展开当前章节的纲目子列表，并滚动到可见。
-         * 定位当前读到的章节内具体位置。
-         * @param {HTMLElement} pane 目录 pane
+         * 纲目 Tab：加载当前章节的 heading 列表（层级缩进、当前阅读处高亮）。
+         * 纲目不再内嵌在目录列表中，独立成页签。
          */
-        _autoExpandCurrentChapter: function (pane) {
-            if (!pane || MarkPanel._readerType !== 'epub') return;
-            var currentLi = pane.querySelector('.bk-mp-toc-current');
-            if (!currentLi) return;
-            var li = currentLi.closest ? currentLi.closest('.bk-mp-toc-item-wrapper') : null;
-            if (!li) return;
-            // 仅当尚未加载纲目时才自动展开；已展开则直接滚动定位
-            var existing = li.querySelector('.bk-mp-toc-outline');
-            if (!existing) {
-                var toggle = li.querySelector('.bk-mp-toc-toggle');
-                if (toggle) {
-                    var _item = null;
-                    // 从已渲染数据反查当前章节 item（toggle 上暂未存引用，直接构造）
-                    // 复用以渲染的 DOM 数据构造最小 item
-                    var numEl = li.querySelector('.bk-mp-toc-num');
-                    var titleEl = li.querySelector('.bk-mp-toc-title');
-                    var bookId = MarkPanel._getCurrentBookId();
-                    var num = numEl ? parseInt(numEl.textContent.trim(), 10) : 0;
-                    _item = { bookId: bookId, chapterNum: num, num: num, title: titleEl ? titleEl.textContent.trim() : '' };
-                    MarkPanel._toggleOutline(li, _item);
-                }
-            } else {
-                if (existing.style.display !== 'none') {
-                    MarkPanel._highlightCurrentOutline(li, existing);
-                }
-                li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        _loadOutlineTab: function () {
+            var pane = document.getElementById('bk-mp-pane-outline');
+            if (!pane) return;
+            var adapter = MarkPanel._adapter.toc;
+            if (!adapter || !adapter.getOutlines) {
+                pane.innerHTML = '<div class="bk-mp-empty">当前阅读器不支持纲目</div>';
+                return;
             }
+
+            var bookId = MarkPanel._getCurrentBookId();
+            var pathParts = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+            var chNum = pathParts.length >= 2 ? parseInt(pathParts[1], 10) : 0;
+            if (!bookId || !chNum) {
+                pane.innerHTML = '<div class="bk-mp-empty">进入章节后可查看纲目</div>';
+                return;
+            }
+
+            // 章节标题：渲染器已维护当前章标题（切章时同步更新）
+            var chTitle = (MarkPanel._readerType === 'epub' && win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
+            pane.innerHTML = '<div class="bk-mp-toc-loading-hint">加载中</div>';
+
+            adapter.getOutlines(bookId, chNum).then(function (outlines) {
+                pane.innerHTML = '';
+
+                // 头部：当前章节信息
+                var header = document.createElement('div');
+                header.className = 'bk-mp-outline-header';
+                var numEl = document.createElement('div');
+                numEl.className = 'bk-mp-outline-chapter';
+                numEl.textContent = '第 ' + chNum + ' 章';
+                header.appendChild(numEl);
+                if (chTitle) {
+                    var titleEl = document.createElement('div');
+                    titleEl.className = 'bk-mp-outline-title';
+                    titleEl.textContent = chTitle;
+                    header.appendChild(titleEl);
+                }
+                pane.appendChild(header);
+
+                if (!outlines || outlines.length === 0) {
+                    var empty = document.createElement('div');
+                    empty.className = 'bk-mp-empty';
+                    empty.textContent = '本章无纲目';
+                    pane.appendChild(empty);
+                    return;
+                }
+
+                var list = document.createElement('ul');
+                list.className = 'bk-mp-outline-list';
+
+                outlines.forEach(function (outline) {
+                    var li = document.createElement('li');
+                    li.className = 'bk-mp-outline-item';
+                    li.setAttribute('data-outline-index', outline.index);
+                    li.setAttribute('data-outline-level', outline.level);
+                    li.style.paddingLeft = (14 + (outline.level - 1) * 14) + 'px';
+
+                    var dot = document.createElement('span');
+                    dot.className = 'bk-mp-outline-dot';
+                    dot.textContent = '\u00b7';
+
+                    var text = document.createElement('span');
+                    text.className = 'bk-mp-outline-text';
+                    text.textContent = outline.text;
+
+                    li.appendChild(dot);
+                    li.appendChild(text);
+
+                    li.addEventListener('click', function () {
+                        if (adapter.navigateOutline) adapter.navigateOutline(bookId, chNum, outline.index);
+                        MarkPanel.close({ navigate: true });
+                    });
+
+                    list.appendChild(li);
+                });
+
+                pane.appendChild(list);
+
+                // ★ 高亮当前阅读位置对应的纲目，并滚动到可见。
+                MarkPanel._highlightCurrentOutlineItem(pane);
+                var currentItem = pane.querySelector('.bk-mp-outline-item.is-current');
+                if (currentItem) {
+                    setTimeout(function () {
+                        currentItem.scrollIntoView({ block: 'center', behavior: 'auto' });
+                    }, 50);
+                }
+            }).catch(function () {
+                pane.innerHTML = '<div class="bk-mp-empty">纲目加载失败</div>';
+            });
         },
 
-        _highlightCurrentOutline: function (chapterItem, outlineList) {
-            if (!chapterItem.classList.contains('bk-mp-toc-current')) return;
+        /**
+         * 按阅读位置高亮纲目列表中的当前条目。
+         * 阅读容器内最后一个越过视口上部（top <= 96px）的标题即当前所在纲目；
+         * 优先按标题文本匹配；纲目列表完整时（非懒渲染部分渲染）可按索引兑底。
+         * @param {HTMLElement} pane 纲目 pane
+         */
+        _highlightCurrentOutlineItem: function (pane) {
+            if (!pane || MarkPanel._readerType !== 'epub') return;
             var contentEl = document.getElementById('chapterContent');
             if (!contentEl) return;
             var headings = contentEl.querySelectorAll('.bk-heading');
-            if (!headings.length) return;
+            var items = pane.querySelectorAll('.bk-mp-outline-item');
+            if (!items.length || !headings.length) return;
 
             var activeHeading = null;
             var activeIndex = -1;
@@ -458,13 +574,17 @@
                     break;
                 }
             }
+            if (!activeHeading && headings.length) {
+                // 章节顶部（尚未滚过任何标题）：当前即第一个纲目
+                activeHeading = headings[0];
+                activeIndex = 0;
+            }
 
-            var items = outlineList.querySelectorAll('.bk-mp-toc-outline-item');
             var activeText = activeHeading ? activeHeading.textContent.replace(/\s+/g, ' ').trim() : '';
             var hasCompleteHeadingList = headings.length === items.length;
             var currentItem = null;
             for (var j = 0; j < items.length; j++) {
-                var textEl = items[j].querySelector('.bk-mp-toc-outline-text');
+                var textEl = items[j].querySelector('.bk-mp-outline-text');
                 var itemText = textEl ? textEl.textContent.replace(/\s+/g, ' ').trim() : '';
                 if (activeText && itemText === activeText) {
                     currentItem = items[j];
@@ -492,17 +612,12 @@
             var ul = document.createElement('ul');
             ul.className = 'bk-mp-toc-list';
 
-            // 全书汇总行（章数 + 字数；搜索结果视图不显示汇总）
+            // 全书汇总行（章数；搜索结果视图不显示汇总）
             if (!MarkPanel._searchQuery) {
-                var total = 0;
-                for (var si = 0; si < items.length; si++) {
-                    total += (items[si].wordCount || 0);
-                }
                 if (items.length > 0) {
                     var summary = document.createElement('div');
                     summary.className = 'bk-mp-toc-summary';
-                    summary.textContent = items.length + ' 章' +
-                        (total > 0 ? ' · ' + (win.BKStats ? win.BKStats.fmtWordCount(total) : total + '字') : '');
+                    summary.textContent = items.length + ' 章';
                     pane.appendChild(summary);
                 }
             }
@@ -511,14 +626,10 @@
                 var li = document.createElement('li');
                 li.className = 'bk-mp-toc-item-wrapper';
 
-                // 章节行（含展开箭头）
+                // 章节行（标题全称多行换行显示，不显示字数）
                 var row = document.createElement('div');
                 row.className = 'bk-mp-toc-item';
                 if (item.isActive) row.classList.add('bk-mp-toc-current');
-
-                var toggle = document.createElement('button');
-                toggle.className = 'bk-mp-toc-toggle';
-                toggle.textContent = '\u25b8';
 
                 var num = document.createElement('span');
                 num.className = 'bk-mp-toc-num';
@@ -528,16 +639,8 @@
                 title.className = 'bk-mp-toc-title';
                 title.textContent = item.title;
 
-                row.appendChild(toggle);
                 row.appendChild(num);
                 row.appendChild(title);
-                // 章节字数（>0 才显示；renderer-utils 的 BKStats.fmtWordCount）
-                if (item.wordCount > 0) {
-                    var wc = document.createElement('span');
-                    wc.className = 'bk-mp-toc-count';
-                    wc.textContent = (win.BKStats && win.BKStats.fmtWordCount) ? win.BKStats.fmtWordCount(item.wordCount) : (item.wordCount + '字');
-                    row.appendChild(wc);
-                }
                 li.appendChild(row);
 
                 // 搜索上下文片段（全文搜索结果才有）
@@ -548,17 +651,10 @@
                     li.appendChild(ctx);
                 }
 
-                // 点击章节标题区域 → 跳转
-                row.addEventListener('click', function (e) {
-                    if (e.target === toggle || (e.target.closest && e.target.closest('.bk-mp-toc-toggle'))) return;
+                // 点击章节行 → 跳转
+                row.addEventListener('click', function () {
                     MarkPanel._adapter.toc.navigate(item);
                     MarkPanel.close({ navigate: true });
-                });
-
-                // 点击展开箭头 → 加载/切换纲目子列表
-                toggle.addEventListener('click', function (e) {
-                    e.stopPropagation();
-                    MarkPanel._toggleOutline(li, item);
                 });
 
                 ul.appendChild(li);
@@ -669,84 +765,6 @@
             MarkPanel._renderEpubToc(pane, items);
         },
 
-        // ─── 纲目展开 ──────────────────────────────────────────────────
-
-        _toggleOutline: function (li, chapterItem) {
-            var existing = li.querySelector('.bk-mp-toc-outline');
-            if (existing) {
-                // 已有子列表：切换显示
-                var isExpanded = existing.style.display !== 'none';
-                existing.style.display = isExpanded ? 'none' : 'block';
-                li.classList.toggle('bk-mp-toc-expanded', !isExpanded);
-                if (!isExpanded) MarkPanel._highlightCurrentOutline(li, existing);
-                // 箭头旋转由 CSS transform 处理，不再切换字符
-                return;
-            }
-
-            // 无子列表：异步加载
-            var toggle = li.querySelector('.bk-mp-toc-toggle');
-            if (toggle) { toggle.disabled = true; }
-            // 显示加载提示（在 toggle 下方插入临时元素）
-            var loadingHint = document.createElement('div');
-            loadingHint.className = 'bk-mp-toc-loading-hint';
-            loadingHint.textContent = '\u52a0\u8f7d\u4e2d';
-            li.appendChild(loadingHint);
-
-            var bookId = chapterItem.bookId || MarkPanel._getCurrentBookId();
-            var chapterNum = chapterItem.chapterNum || chapterItem.num;
-
-            MarkPanel._adapter.toc.getOutlines(bookId, chapterNum).then(function (outlines) {
-                // 移除加载提示
-                if (loadingHint && loadingHint.parentNode) {
-                    loadingHint.parentNode.removeChild(loadingHint);
-                }
-                if (!outlines || outlines.length === 0) {
-                    // 无纲目：隐藏箭头
-                    if (toggle) { toggle.textContent = ''; toggle.style.visibility = 'hidden'; toggle.disabled = false; }
-                    return;
-                }
-
-                var sub = document.createElement('ul');
-                sub.className = 'bk-mp-toc-outline';
-
-                outlines.forEach(function (outline) {
-                    var subLi = document.createElement('li');
-                    subLi.className = 'bk-mp-toc-outline-item';
-                    subLi.setAttribute('data-outline-index', outline.index);
-                    subLi.setAttribute('data-outline-level', outline.level);
-                    subLi.style.paddingLeft = (28 + (outline.level - 1) * 12) + 'px';
-
-                    var dot = document.createElement('span');
-                    dot.className = 'bk-mp-toc-outline-dot';
-                    dot.textContent = '\u00b7';
-
-                    var text = document.createElement('span');
-                    text.className = 'bk-mp-toc-outline-text';
-                    text.textContent = outline.text;
-
-                    subLi.appendChild(dot);
-                    subLi.appendChild(text);
-
-                    subLi.addEventListener('click', function () {
-                        MarkPanel._adapter.toc.navigateOutline(bookId, chapterNum, outline.index);
-                        MarkPanel.close({ navigate: true });
-                    });
-
-                    sub.appendChild(subLi);
-                });
-
-                li.appendChild(sub);
-                li.classList.add('bk-mp-toc-expanded');
-                if (toggle) { toggle.disabled = false; }
-                MarkPanel._highlightCurrentOutline(li, sub);
-
-                // 若是当前章节（自动展开定位场景），展开后滚动到可见
-                if (li.querySelector('.bk-mp-toc-current')) {
-                    li.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                }
-            });
-        },
-
         // ─── 搜索高亮辅助 ──────────────────────────────────────────────
 
         _highlightContext: function (text, query) {
@@ -770,119 +788,6 @@
         /** 正则转义（与 search.js 的 escRe 一致） */
         _escRe: function (s) {
             return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        },
-
-        // ─── 书签 Tab ──────────────────────────────────────────────────
-
-        _loadBookmarks: function () {
-            var adapter = MarkPanel._adapter.bookmark;
-            var pane = document.getElementById('bk-mp-pane-bookmark');
-            if (!pane || !adapter) return;
-
-            adapter.getItems().then(function (items) {
-                // 更新标题
-                MarkPanel._titleEl.textContent = MarkPanel._bookTitle || document.title || '';
-
-                win.BK.MarkList.render(pane, items, {
-                    defaultColor: win.BK.MarkUtils.COLOR_MAP.bookmark,
-                    emptyText: '暂无书签',
-                    onNavigate: function (item) {
-                        adapter.navigate(item);
-                        MarkPanel.close({ navigate: true });
-                    },
-                    onDelete: function (item, li) {
-                        if (li._deleting) return;
-                        li._deleting = true;
-                        // 保存快照用于撤销恢复
-                        var snapshot = Object.assign({}, item);
-                        adapter.remove(item.id).then(function () {
-                            win.BK.MarkList.removeItem(li);
-                            // 延迟触发全局刷新，避免截断删除动画
-                            setTimeout(function () {
-                                MarkPanel._fireMarksChanged();
-                                MarkPanel._updateBookmarkFooter();
-                            }, 280);
-                            win.BK.MarkList.showUndoToast('书签已删除', function () {
-                                // 撤销：重新添加
-                                (adapter.addFromSnapshot || adapter.add)(snapshot).then(function () {
-                                    MarkPanel._fireMarksChanged();
-                                    MarkPanel._loadBookmarks();
-                                });
-                            });
-                        });
-                    },
-                    onEdit: function (item) {
-                        MarkPanel._showBookmarkEditMenu(item);
-                    }
-                });
-
-                MarkPanel._updateBookmarkFooter();
-            });
-        },
-
-        _updateBookmarkFooter: function () {
-            var footer = MarkPanel._footerEl;
-            if (!footer) return;
-
-            var adapter = MarkPanel._adapter.bookmark;
-            if (!adapter) return;
-
-            adapter.hasCurrentPage().then(function (hasBookmark) {
-                footer.innerHTML = '';
-
-                var btn = document.createElement('button');
-                btn.className = 'bk-mp-add-btn' + (hasBookmark ? ' bk-mp-add-active' : '');
-                btn.textContent = hasBookmark ? '移除当前页书签' : '添加当前页书签';
-                btn.addEventListener('click', function () {
-                    if (hasBookmark) {
-                        // 删除当前页书签：先获取完整快照，再 toggle
-                        var snapshotPromise = adapter.getItems ? adapter.getItems().then(function (items) {
-                            var curr = items && items.filter(function (it) { return adapter.hasCurrentPage ? true : it.id; });
-                            return (curr && curr[0]) ? Object.assign({}, curr[0]) : null;
-                        }) : Promise.resolve(null);
-
-                        snapshotPromise.then(function (snapshot) {
-                            var toggleP = adapter.toggleCurrentPage ? adapter.toggleCurrentPage() : Promise.resolve();
-                            toggleP.then(function () {
-                                MarkPanel._fireMarksChanged();
-                                MarkPanel._loadBookmarks();
-                                win.BK.MarkList.showUndoToast('书签已删除', function () {
-                                    // 撤销：优先用快照恢复，否则用 titleInfo 重建
-                                    if (snapshot) {
-                                        (adapter.addFromSnapshot || adapter.add)(snapshot).then(function () {
-                                            MarkPanel._fireMarksChanged();
-                                            MarkPanel._loadBookmarks();
-                                        });
-                                    } else {
-                                        var titleInfo = { bookTitle: MarkPanel._bookTitle || '' };
-                                        if (MarkPanel._readerType === 'epub') {
-                                            titleInfo.chapterTitle = (win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
-                                        }
-                                        adapter.add(titleInfo).then(function () {
-                                            MarkPanel._fireMarksChanged();
-                                            MarkPanel._loadBookmarks();
-                                        });
-                                    }
-                                });
-                            });
-                        });
-                    } else {
-                        // 传入 titleInfo 以生成正确的书签标题
-                        var titleInfo = {
-                            bookTitle: MarkPanel._bookTitle || ''
-                        };
-                        // EPUB: 补充 chapterTitle
-                        if (MarkPanel._readerType === 'epub') {
-                            titleInfo.chapterTitle = (win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
-                        }
-                        adapter.add(titleInfo).then(function () {
-                            MarkPanel._loadBookmarks();
-                            MarkPanel._fireMarksChanged();
-                        });
-                    }
-                });
-                footer.appendChild(btn);
-            });
         },
 
         _showBookmarkEditMenu: function (item) {
@@ -944,11 +849,11 @@
                 MarkPanel._adapter.bookmark.remove(item.id).then(function () {
                     menu.remove();
                     MarkPanel._fireMarksChanged();
-                    MarkPanel._loadBookmarks();
+                    MarkPanel._loadMarks();
                     win.BK.MarkList.showUndoToast('书签已删除', function () {
                         (MarkPanel._adapter.bookmark.addFromSnapshot || MarkPanel._adapter.bookmark.add)(snapshot).then(function () {
                             MarkPanel._fireMarksChanged();
-                            MarkPanel._loadBookmarks();
+                            MarkPanel._loadMarks();
                         });
                     });
                 });
@@ -971,7 +876,8 @@
                     }
                 }).then(function () {
                     menu.remove();
-                    MarkPanel._loadBookmarks();
+                    MarkPanel._fireMarksChanged();
+                    MarkPanel._loadMarks();
                 });
             });
 
@@ -986,26 +892,61 @@
             titleInput.focus();
         },
 
-        // ─── 标记 Tab ──────────────────────────────────────────────────
+        // ─── 标记 Tab（书签 + 高亮/下划线/批注 合并列表）──────────────
 
         _loadMarks: function () {
-            var adapter = MarkPanel._adapter.mark;
             var pane = document.getElementById('bk-mp-pane-mark');
-            if (!pane || !adapter) return;
+            if (!pane) return;
+            var markAdapter = MarkPanel._adapter.mark;
+            if (!markAdapter) return;
 
-            // 根据适配器动态渲染筛选栏
+            // 根据适配器动态渲染筛选栏（已注入「书签」筛选）
             MarkPanel._renderFilterBar();
 
-            adapter.getItems().then(function (items) {
-                MarkPanel._allMarks = items || [];
+            // 合并加载：标记 + 书签（书签已并入标记 Tab）
+            var bmAdapter = MarkPanel._adapter.bookmark;
+            var pMarks = markAdapter.getItems();
+            var pBookmarks = (bmAdapter && bmAdapter.getItems) ? bmAdapter.getItems() : Promise.resolve([]);
+            Promise.all([pMarks, pBookmarks]).then(function (results) {
+                var marks = (results[0] || []).map(function (m) {
+                    m.kind = 'mark';
+                    return m;
+                });
+                var bookmarks = (results[1] || []).map(function (b) {
+                    b.kind = 'bookmark';
+                    b.type = 'bookmark';  // 筛选 + 类型标签
+                    return b;
+                });
+                MarkPanel._allMarks = marks.concat(bookmarks);
+                // 按章节/页码升序，同级按时间升序（与原两个 Tab 的阅读序一致）
+                MarkPanel._allMarks.sort(function (a, b) {
+                    var pa = MarkPanel._markPosKey(a);
+                    var pb = MarkPanel._markPosKey(b);
+                    if (pa !== pb) return pa - pb;
+                    return (a.timestamp || 0) - (b.timestamp || 0);
+                });
                 MarkPanel._renderMarks();
-                MarkPanel._updateMarkFooter(items);
+                MarkPanel._updateMarkFooter(MarkPanel._allMarks);
             });
         },
 
+        /** 合并列表排序键：章节号（EPUB）或页码（PDF） */
+        _markPosKey: function (item) {
+            var p = item.position;
+            if (typeof p === 'number' && isFinite(p)) return p;
+            var s = String(p == null ? '' : p).trim();
+            if (/^\d+$/.test(s)) return parseInt(s, 10);
+            var parts = s.replace(/^\/+/, '').split('/').filter(Boolean);
+            if (parts.length >= 2) {
+                var ch = parseInt(parts[1], 10);
+                if (!isNaN(ch)) return ch;
+            }
+            return 0;
+        },
+
         /**
-         * 根据适配器返回的 getFilterTypes() 动态渲染筛选栏
-         * EPUB 无删除线，PDF 有删除线
+         * 根据适配器返回的 getFilterTypes() 动态渲染筛选栏，并注入「书签」筛选。
+         * EPUB 无删除线，PDF 有删除线；书签已并入本 Tab。
          */
         _renderFilterBar: function () {
             var filter = MarkPanel._filterEl;
@@ -1014,6 +955,16 @@
             if (!adapter || !adapter.getFilterTypes) return;
 
             var filterTypes = adapter.getFilterTypes();
+            // 书签已并入标记 Tab：注入「书签」筛选（插在「全部」之后）
+            if (MarkPanel._adapter.bookmark && MarkPanel._adapter.bookmark.getItems) {
+                var withBm = filterTypes.slice();
+                var allIdx = -1;
+                for (var fi = 0; fi < withBm.length; fi++) {
+                    if (withBm[fi].key === 'all') { allIdx = fi; break; }
+                }
+                withBm.splice(allIdx + 1, 0, { key: 'bookmark', label: '\uD83D\uDCCD书签' });
+                filterTypes = withBm;
+            }
             filter.innerHTML = '';
 
             filterTypes.forEach(function (ft) {
@@ -1036,6 +987,7 @@
             if (!pane) return;
 
             var adapter = MarkPanel._adapter.mark;
+            var bmAdapter = MarkPanel._adapter.bookmark;
             var items = MarkPanel._allMarks || [];
 
             // 按筛选类型过滤
@@ -1045,27 +997,32 @@
 
             win.BK.MarkList.render(pane, items, {
                 showColorBar: true,
-                emptyText: '暂无标记',
+                emptyText: (MarkPanel._activeFilter === 'bookmark') ? '暂无书签' : '暂无标记',
                 onNavigate: function (item) {
-                    adapter.navigate(item);
+                    var itemAdapter = (item.kind === 'bookmark') ? bmAdapter : adapter;
+                    itemAdapter.navigate(item);
                     MarkPanel.close({ navigate: true });
                 },
                 onDelete: function (item, li) {
                     if (li._deleting) return;
                     li._deleting = true;
                     var snapshot = Object.assign({}, item);
-                    adapter.remove(item.id).then(function () {
+                    var isBm = item.kind === 'bookmark';
+                    var itemAdapter = isBm ? bmAdapter : adapter;
+                    itemAdapter.remove(item.id).then(function () {
                         win.BK.MarkList.removeItem(li);
                         // 从缓存中移除
-                        MarkPanel._allMarks = (MarkPanel._allMarks || []).filter(function (m) { return m.id !== item.id; });
+                        MarkPanel._allMarks = (MarkPanel._allMarks || []).filter(function (m) {
+                            return !(m.id === item.id && m.kind === item.kind);
+                        });
                         // 延迟触发全局刷新，避免截断删除动画
                         setTimeout(function () {
                             MarkPanel._fireMarksChanged();
                             MarkPanel._updateMarkFooter(MarkPanel._allMarks);
                         }, 280);
-                        win.BK.MarkList.showUndoToast('标记已删除', function () {
+                        win.BK.MarkList.showUndoToast(isBm ? '书签已删除' : '标记已删除', function () {
                             // 撤销：重新添加
-                            (adapter.addFromSnapshot || adapter.add)(snapshot).then(function () {
+                            (itemAdapter.addFromSnapshot || itemAdapter.add)(snapshot).then(function () {
                                 MarkPanel._fireMarksChanged();
                                 MarkPanel._loadMarks();
                             });
@@ -1073,23 +1030,112 @@
                     });
                 },
                 onEdit: function (item) {
-                    MarkPanel._showMarkEditMenu(item);
+                    if (item.kind === 'bookmark') {
+                        MarkPanel._showBookmarkEditMenu(item);
+                    } else {
+                        MarkPanel._showMarkEditMenu(item);
+                    }
                 }
             });
         },
 
+        /**
+         * 标记 Tab 页脚：统计（含书签/批注数）+ 添加/移除当前页书签按钮（书签已并入）。
+         */
         _updateMarkFooter: function (items) {
             var footer = MarkPanel._footerEl;
             if (!footer) return;
 
             var total = (items || []).length;
+            var bmCount = (items || []).filter(function (m) { return m.type === 'bookmark'; }).length;
             var noteCount = (items || []).filter(function (m) { return m.note; }).length;
 
             footer.innerHTML = '';
             var stats = document.createElement('span');
             stats.className = 'bk-mp-stats';
-            stats.textContent = '共 ' + total + ' 条标记' + (noteCount > 0 ? (' · ' + noteCount + ' 条批注') : '');
+            stats.textContent = '共 ' + total + ' 条' +
+                (bmCount > 0 ? (' · 书签 ' + bmCount) : '') +
+                (noteCount > 0 ? (' · 批注 ' + noteCount) : '');
             footer.appendChild(stats);
+
+            var bmAdapter = MarkPanel._adapter && MarkPanel._adapter.bookmark;
+            if (!bmAdapter || !bmAdapter.hasCurrentPage) return;
+            bmAdapter.hasCurrentPage().then(function (hasBookmark) {
+                var btn = document.createElement('button');
+                btn.className = 'bk-mp-add-btn' + (hasBookmark ? ' bk-mp-add-active' : '');
+                btn.textContent = hasBookmark ? '移除当前页书签' : '添加当前页书签';
+                btn.addEventListener('click', function () {
+                    MarkPanel._onFooterBookmarkToggle(hasBookmark);
+                });
+                footer.appendChild(btn);
+            });
+        },
+
+        /** 页脚书签按钮：添加/移除（带撤销）当前页书签 */
+        _onFooterBookmarkToggle: function (hasBookmark) {
+            var bmAdapter = MarkPanel._adapter && MarkPanel._adapter.bookmark;
+            if (!bmAdapter) return;
+
+            if (!hasBookmark) {
+                // 传入 titleInfo 以生成正确的书签标题
+                var titleInfo = { bookTitle: MarkPanel._bookTitle || '' };
+                if (MarkPanel._readerType === 'epub') {
+                    titleInfo.chapterTitle = (win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
+                }
+                bmAdapter.add(titleInfo).then(function () {
+                    MarkPanel._fireMarksChanged();
+                    MarkPanel._loadMarks();
+                });
+                return;
+            }
+
+            // 删除当前页书签：先取完整快照（供撤销），再 toggle
+            MarkPanel._findCurrentBookmark().then(function (snapshot) {
+                var toggleP = bmAdapter.toggleCurrentPage ? bmAdapter.toggleCurrentPage() : Promise.resolve();
+                toggleP.then(function () {
+                    MarkPanel._fireMarksChanged();
+                    MarkPanel._loadMarks();
+                    win.BK.MarkList.showUndoToast('书签已删除', function () {
+                        // 撤销：优先用快照恢复，否则用 titleInfo 重建
+                        if (snapshot) {
+                            (bmAdapter.addFromSnapshot || bmAdapter.add)(snapshot).then(function () {
+                                MarkPanel._fireMarksChanged();
+                                MarkPanel._loadMarks();
+                            });
+                        } else {
+                            var titleInfo = { bookTitle: MarkPanel._bookTitle || '' };
+                            if (MarkPanel._readerType === 'epub') {
+                                titleInfo.chapterTitle = (win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
+                            }
+                            bmAdapter.add(titleInfo).then(function () {
+                                MarkPanel._fireMarksChanged();
+                                MarkPanel._loadMarks();
+                            });
+                        }
+                    });
+                });
+            });
+        },
+
+        /** 查找当前页书签（EPUB 按 path、PDF 按页号），供删除前快照 */
+        _findCurrentBookmark: function () {
+            var bmAdapter = MarkPanel._adapter && MarkPanel._adapter.bookmark;
+            if (!bmAdapter || !bmAdapter.getItems) return Promise.resolve(null);
+            var isPdf = MarkPanel._readerType === 'pdf';
+            var curPath = win.__bkCurrentPath || '';
+            var curPage = 0;
+            if (isPdf) {
+                var s = win.BKPdf && win.BKPdf._internal && win.BKPdf._internal.state;
+                curPage = (s && s.currentPage) ? s.currentPage() : 0;
+            }
+            return bmAdapter.getItems().then(function (bms) {
+                var found = null;
+                (bms || []).forEach(function (b) {
+                    var match = isPdf ? (b.position === curPage) : (b.path === curPath);
+                    if (match) found = Object.assign({}, b);
+                });
+                return found;
+            });
         },
 
         _showMarkEditMenu: function (item) {
@@ -1139,7 +1185,9 @@
                 var snapshot = Object.assign({}, item);
                 MarkPanel._adapter.mark.remove(item.id).then(function () {
                     menu.remove();
-                    MarkPanel._allMarks = (MarkPanel._allMarks || []).filter(function (m) { return m.id !== item.id; });
+                    MarkPanel._allMarks = (MarkPanel._allMarks || []).filter(function (m) {
+                        return !(m.id === item.id && m.kind === 'mark');
+                    });
                     MarkPanel._fireMarksChanged();
                     MarkPanel._renderMarks();
                     MarkPanel._updateMarkFooter(MarkPanel._allMarks);
@@ -1206,8 +1254,7 @@
          * 派发 marks-changed 事件，通知其他组件（如书架统计等）
          */
         _fireMarksChanged: function () {
-            // 数据变更后标记书签和标记 Tab 为脏
-            MarkPanel._dirtyTabs.bookmark = true;
+            // 数据变更后标记（书签已并入）Tab 为脏
             MarkPanel._dirtyTabs.mark = true;
             try {
                 document.dispatchEvent(new CustomEvent('marks-changed'));
@@ -1244,16 +1291,16 @@
             if (!e.detail || !e.detail.contentHighlightsCurrent) MarkPanel._refreshContentHighlights();
         });
 
-        // 监听页面变化（PDF 翻页 / EPUB 切章），刷新书签 footer 按钮状态
+        // 监听页面变化（PDF 翻页 / EPUB 切章），刷新标记 footer 状态
         document.addEventListener('reader-page-change', function (e) {
-            // 书籍切换时重置目录/标记脏标记（本次面板感知的书籍与上次不同）
+            // 书籍切换时重置目录/纲目/标记脏标记（本次面板感知的书籍与上次不同）
             var _bookChanged = MarkPanel._syncBookContext();
-            // 翻页后当前页的书签状态可能变化，标记 bookmark 为脏
-            MarkPanel._dirtyTabs.bookmark = true;
-            // ★ EPUB 切章：目录高亮需跟随当前章节（同书不同章）
+            // 翻页后当前页的书签状态可能变化，标记 mark 为脏（书签已并入标记 Tab）
+            MarkPanel._dirtyTabs.mark = true;
+            // ★ EPUB 切章：目录高亮/纲目内容需跟随当前章节（同书不同章）
             //   reader-page-change 在切章/翻页时派发。检测到当前章节号变化时，
-            //   将目录(toc)标记为脏，确保下次打开或切到目录 Tab 时重新计算高亮，
-            //   避免目录一直停留在"抽屉打开那一刻"的章节。
+            //   将目录(toc)与纲目(outline)标记为脏，确保下次打开或切到对应 Tab 时
+            //   重新加载，避免一直停留在"面板打开那一刻"的章节。
             if (MarkPanel._readerType === 'epub') {
                 var _path = (e && e.detail && e.detail.path) || win.__bkCurrentPath || '';
                 var _parts = String(_path).split('/').filter(Boolean);
@@ -1261,23 +1308,29 @@
                 if (_chNum && _chNum !== MarkPanel._lastChapterNum) {
                     MarkPanel._lastChapterNum = _chNum;
                     MarkPanel._dirtyTabs.toc = true;
-                    // 面板开着且正停在目录 Tab 时，重渲染以更新高亮。
+                    MarkPanel._dirtyTabs.outline = true;
+                    // 面板开着且正停在目录/纲目 Tab 时，重渲染以更新高亮与内容。
                     // ★ 延迟到渲染器完成章节切换后再加载（reader-page-change 在
                     //   dispatch 时同步派发，此刻 loadBook/carousel 数据可能尚未更新，
                     //   立即调用会拿到旧数据渲染成"暂无目录"）。
-                    if (MarkPanel._isOpen && MarkPanel._activeTab === 'toc') {
-                        setTimeout(function () { MarkPanel._loadTabData('toc'); }, 150);
+                    if (MarkPanel._isOpen &&
+                        (MarkPanel._activeTab === 'toc' || MarkPanel._activeTab === 'outline')) {
+                        var _reloadTab = MarkPanel._activeTab;
+                        setTimeout(function () {
+                            if (MarkPanel._isOpen && MarkPanel._activeTab === _reloadTab) {
+                                MarkPanel._loadTabData(_reloadTab);
+                            }
+                        }, 150);
                     }
                 }
             }
-            if (MarkPanel._isOpen && MarkPanel._activeTab === 'bookmark') {
-                MarkPanel._updateBookmarkFooter();
+            if (MarkPanel._isOpen && MarkPanel._activeTab === 'mark') {
+                MarkPanel._updateMarkFooter(MarkPanel._allMarks);
             }
-            // ★ 切书后面板若开着且停在书签/标记 Tab，重新加载列表：
-            //   两个 Tab 均按当前书过滤数据，切书后旧书数据会残留
+            // ★ 切书后面板若开着且停在标记 Tab，重新加载列表：
+            //   标记 Tab（含书签）按当前书过滤数据，切书后旧书数据会残留
             //   （同步 _syncBookContext 已置脏，这里延迟到渲染完成后再加载）
-            if (_bookChanged && MarkPanel._isOpen &&
-                (MarkPanel._activeTab === 'mark' || MarkPanel._activeTab === 'bookmark')) {
+            if (_bookChanged && MarkPanel._isOpen && MarkPanel._activeTab === 'mark') {
                 var _openTab = MarkPanel._activeTab;
                 setTimeout(function () {
                     if (MarkPanel._isOpen && MarkPanel._activeTab === _openTab) {

@@ -22,34 +22,26 @@
     return loadBook(bookId).then(function (book) {
       var chapters = _getUniqueChapters(book.chapters || []);
       var progress = getReadingProgress(bookId);
-      // 全书字数（去重章节汇总，带缓存）；章节字数逐项计算
-      var bookWordCount = 0;
-      try { bookWordCount = _ensureBookWordCountCache(book); } catch (e) {}
 
       // 填充标题
       if (titlesEl) {
         titlesEl.innerHTML = '<div class="bk-toc-drawer-book-title">' + escText(book.title) + '</div>' +
           (book.author ? '<div class="bk-toc-drawer-author">' + escText(book.author) + '</div>' : '') +
-          (chapters.length ? '<div class="bk-toc-drawer-stats">' + chapters.length + ' 章' +
-            (bookWordCount > 0 ? ' · ' + _fmtWordCount(bookWordCount) : '') + '</div>' : '');
+          (chapters.length ? '<div class="bk-toc-drawer-stats">' + chapters.length + ' 章</div>' : '');
       }
 
-      // 填充章节列表
+      // 填充章节列表（标题全称换行显示，不显示字数）
       var html = '<div class="bk-toc-chapter-list">';
       for (var i = 0; i < chapters.length; i++) {
         var ch = chapters[i];
         var chNum = ch.number || (i + 1);
         var isCurrent = chNum === progress;
-        var chWordCount = 0;
-        try { chWordCount = _chapterWordCount(ch); } catch (e) {}
         // ★ 不用 href="#/..." 原生导航——原生 <a> 绕过 BKRouter.navigate()，
         //   导致 __bkForwardNavPending 标记未设置，PWA 中 popstate 误触 backStack
         //   fallback 会闪回书架。改用 data-nav 存储路径，href 留空防跳转。
-        // data-wc：原始字数（供 MarkPanel 目录适配器读取，避免解析格式化文本）
-        html += '<a class="bk-toc-chapter-item' + (isCurrent ? ' bk-toc-current' : '') + '" data-nav="' + escAttr(bookId) + '/' + chNum + '" data-toc-nav="1" data-wc="' + (chWordCount || 0) + '" href="javascript:void(0)">';
+        html += '<a class="bk-toc-chapter-item' + (isCurrent ? ' bk-toc-current' : '') + '" data-nav="' + escAttr(bookId) + '/' + chNum + '" data-toc-nav="1" href="javascript:void(0)">';
         html += '<span class="bk-toc-chapter-num">' + chNum + '</span>';
         html += '<span class="bk-toc-chapter-title">' + escText(ch.title || '第' + chNum + '章') + '</span>';
-        if (chWordCount > 0) html += '<span class="bk-toc-chapter-count">' + _fmtWordCount(chWordCount) + '</span>';
         if (isCurrent) html += '<span class="bk-toc-chapter-badge">在读</span>';
         html += '</a>';
       }

@@ -23,15 +23,15 @@
         _addBookmarkBtn: false, // 是否显示"添加当前页书签"按钮
 
         /**
-         * 打开标记面板弹框（桥接到 MarkPanel）
+         * 打开标记面板弹框（桥接到 MarkPanel；书签已并入标记 Tab，按意图预选筛选）
          * @param {Object} [options] - {tab: 'bookmark'|'highlight'|'note'|'', showAddBookmark: boolean}
          */
         show: function (options) {
             // 优先使用 MarkPanel
             if (win.BK && win.BK.MarkPanel) {
-                var mpTab = 'bookmark';
-                if (options && options.tab === 'highlight') mpTab = 'mark';
-                win.BK.MarkPanel.open(mpTab);
+                var filter = 'bookmark';
+                if (options && options.tab === 'highlight') filter = 'highlight';
+                win.BK.MarkPanel.open('mark', { filter: filter });
                 return;
             }
             var self = this;
