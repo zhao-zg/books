@@ -85,7 +85,7 @@ sponsor_schedule:
 # ── 匿名使用统计（每天首次打开上报，设备 ID 随系统）──────────────────
 # enabled=false 时完全不发送；运行时可被 config.json / version.json 覆盖。
 usage_stats:
-  enabled: false
+  enabled: true
   # 按顺序尝试；主域名失败时自动回退到后续域名（最多 8 个）。
   endpoints:
     - "https://usage.1189.dpdns.org/v1/report"
