@@ -229,14 +229,36 @@
             }, 60000);
         }
 
-        // 快捷链接（配置来自 version.json 或 remote-config.js）
-        function links() {
+        // 快捷链接分组：文字相同的多个地址视为同一入口的多个镜像，只展示一条
+        function linkGroups() {
             var list = cfg().sponsorLinks || cfg().sponsor_links || [];
-            var out = [];
+            var groups = [];
+            var indexByText = {};
             for (var i = 0; i < list.length; i++) {
                 var item = list[i] || {};
                 if (!item.url) continue;
-                out.push({ text: item.text || item.label || '外部链接', url: item.url });
+                var text = item.text || item.label || '外部链接';
+                var key = '$' + text;
+                if (Object.prototype.hasOwnProperty.call(indexByText, key)) {
+                    groups[indexByText[key]].urls.push(item.url);
+                } else {
+                    indexByText[key] = groups.length;
+                    groups.push({ text: text, urls: [item.url] });
+                }
+            }
+            return groups;
+        }
+
+        function pickRandom(list) {
+            return list[Math.floor(Math.random() * list.length)];
+        }
+
+        // 展示用链接列表：同文字多镜像合并为一条，每个入口随机选一条地址展示
+        function links() {
+            var groups = linkGroups();
+            var out = [];
+            for (var i = 0; i < groups.length; i++) {
+                out.push({ text: groups[i].text, url: pickRandom(groups[i].urls) });
             }
             return out;
         }
@@ -254,16 +276,28 @@
             return '<div class="' + linksClass + '">' + rows + '</div>';
         }
 
-        // 竞速跳转：多链接并发 HEAD 探测，首个可达者获胜；全部不可达时回退到点击的链接
+        // 竞速跳转：同文字多镜像 / 多入口并发 HEAD 探测，首个可达者获胜；
+        // 全部不可达时在该入口的镜像里随机回退一条
         function openLink(idx) {
-            var list = links();
-            if (!(idx >= 0 && idx < list.length)) return;
-            var target = list[idx].url;
-            if (list.length === 1) {
+            var groups = linkGroups();
+            if (!(idx >= 0 && idx < groups.length)) return;
+            var group = groups[idx];
+            var urls = [];
+            for (var i = 0; i < groups.length; i++) {
+                for (var j = 0; j < groups[i].urls.length; j++) {
+                    if (urls.indexOf(groups[i].urls[j]) === -1) urls.push(groups[i].urls[j]);
+                }
+            }
+            var target = pickRandom(group.urls);
+            if (urls.length === 1) {
                 window.open(target, '_blank');
                 return;
             }
-            var urls = list.map(function (l) { return l.url; }).filter(Boolean);
+            // 打乱候选顺序：多个镜像同时可达时也保持随机
+            for (var k = urls.length - 1; k > 0; k--) {
+                var r = Math.floor(Math.random() * (k + 1));
+                var tmp = urls[k]; urls[k] = urls[r]; urls[r] = tmp;
+            }
             var racer;
             if (typeof root.CX.raceFastest === 'function') {
                 racer = root.CX.raceFastest(urls, {

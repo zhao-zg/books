@@ -138,17 +138,20 @@
         }, _JUMP_POLL_INTERVAL);
     }
 
-    /** 在当前章已渲染内容里按标记文本找段落元素并定位闪烁 */
-    function _revealMarkParagraph(hlText) {
+    /** 在当前章已渲染内容里按标记文本找段落元素并定位闪烁。
+     *  ignoreCase：全文搜索命中词已 toLowerCase，段落文本需同步小写比较。 */
+    function _revealMarkParagraph(hlText, ignoreCase) {
         var container = document.querySelector('#carouselPageCurr .content') ||
                         document.getElementById('chapterContent');
         if (!container) return false;
         var probe = String(hlText || '').replace(/\s+/g, '');
         if (!probe) return false;
         probe = probe.slice(0, 16);
+        if (ignoreCase) probe = probe.toLowerCase();
         var paras = container.querySelectorAll('p, .bk-paragraph, .bk-quote, .bk-heading, li');
         for (var i = 0; i < paras.length; i++) {
             var t = (paras[i].textContent || '').replace(/\s+/g, '');
+            if (ignoreCase) t = t.toLowerCase();
             if (t && t.indexOf(probe) !== -1) {
                 _revealMark(paras[i], false);
                 return true;
@@ -164,9 +167,9 @@
      * 调度，目标块随视口进入而渲染，下一轮轮询即可精确定位。
      * @returns {boolean} 是否完成定位（true 后无需再滚动）
      */
-    function _jumpLazyMark(hlText) {
+    function _jumpLazyMark(hlText, ignoreCase) {
         // ① 段落已渲染（含途经校准场景）：直接精确定位
-        if (_revealMarkParagraph(hlText)) return true;
+        if (_revealMarkParagraph(hlText, ignoreCase)) return true;
 
         var LR = win.BKLazyRenderer;
         var state = LR && LR._getActive && LR._getActive();
@@ -176,12 +179,15 @@
         var needle = String(hlText || '').replace(/\s+/g, '');
         if (!needle) return false;
         var probe = needle.slice(0, 16);
+        if (ignoreCase) probe = probe.toLowerCase();
         var itemIdx = -1;
         for (var i = 0; i < state.chapter.content.length; i++) {
             var it = state.chapter.content[i] || {};
             var hay = String(it.text || '');
             if (!hay && it.html) hay = String(it.html).replace(/<[^>]+>/g, '');
-            if (hay && hay.replace(/\s+/g, '').indexOf(probe) !== -1) {
+            var hayFlat = hay ? hay.replace(/\s+/g, '') : '';
+            if (ignoreCase) hayFlat = hayFlat.toLowerCase();
+            if (hayFlat && hayFlat.indexOf(probe) !== -1) {
                 itemIdx = i;
                 break;
             }
@@ -202,6 +208,49 @@
             }
         }
         return false;
+    }
+
+    /**
+     * 目标章是否已渲染完成（可安全做段落匹配）。
+     * 路径 + 章标题双重校验：__bkCurrentPath 在 dispatch 即同步更新（先于
+     * 渲染），跨章导航期间旧章 DOM 仍挂在 carouselPageCurr 上，仅靠路径
+     * 校验会在旧章上误命中；_currentChapterTitle 由 renderReadingView /
+     * carousel 切章在渲染完成后才更新，标题切换即内容就绪。
+     */
+    function _isChapterRendered(item) {
+        var cur = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+        if (cur.length < 2 || cur[0] !== item.bookId) return false;
+        if ((parseInt(cur[1], 10) || 0) !== item.chapterNum) return false;
+        var t = (win.BKRenderer && win.BKRenderer._currentChapterTitle) || '';
+        return t === (item.rawTitle || '');
+    }
+
+    /**
+     * 全文搜索命中定位：轮询等待目标章渲染完成后，滚动到包含最早命中词的
+     * 段落并闪烁提示（复用标记跳转的轮询与懒渲染兜底机制）。命中词在
+     * search() 中已 toLowerCase，段落比较走 ignoreCase 路径。
+     * 定位失败（词未渲染/懒章兜底不适用）时静默降级为章开头，不低于现状。
+     * @param {object} item 搜索结果项（bookId/chapterNum/rawTitle/hitTerm）
+     * @param {number} tries 已轮询次数
+     */
+    function _scrollToSearchHit(item, tries) {
+        if (_jumpTimer) { clearTimeout(_jumpTimer); _jumpTimer = null; }
+        tries = tries || 0;
+        if (!_isChapterRendered(item)) {
+            if (tries >= _JUMP_POLL_MAX) return;
+            _jumpTimer = setTimeout(function () {
+                _scrollToSearchHit(item, tries + 1);
+            }, _JUMP_POLL_INTERVAL);
+            return;
+        }
+        if (_revealMarkParagraph(item.hitTerm, true)) return;
+        if (tries >= _JUMP_POLL_MAX) return;
+        if (tries >= _JUMP_LAZY_AT && (tries - _JUMP_LAZY_AT) % _JUMP_LAZY_RETRY === 0) {
+            _jumpLazyMark(item.hitTerm, true);
+        }
+        _jumpTimer = setTimeout(function () {
+            _scrollToSearchHit(item, tries + 1);
+        }, _JUMP_POLL_INTERVAL);
     }
 
     win.BK.MarkPanelAdapters.EpubAdapter = {
@@ -300,6 +349,30 @@
                 }
                 // 从 loadBook 取的条目，通过路由跳转
                 if (item && item.bookId && item.chapterNum) {
+                    // ★ 全文搜索命中项（有上下文片段 + 命中词）：跳转后滚动
+                    //   定位到正文命中段落并闪烁提示，而非仅落到章节开头。
+                    if (item.context && item.hitTerm) {
+                        var cur = (win.__bkCurrentPath || '').split('/').filter(Boolean);
+                        var sameChapter = cur.length >= 2 && cur[0] === item.bookId &&
+                            (parseInt(cur[1], 10) || 0) === item.chapterNum;
+                        if (sameChapter) {
+                            // 同章不重复导航（避免整章重渲染回顶部），直接定位
+                            if (_jumpTimer) clearTimeout(_jumpTimer);
+                            _jumpTimer = setTimeout(function () {
+                                _scrollToSearchHit(item, 0);
+                            }, 80);
+                            return;
+                        }
+                        if (win.BKRouter && win.BKRouter.navigate) {
+                            win.BKRouter.navigate(item.bookId + '/' + item.chapterNum);
+                        }
+                        // 跨章：导航后轮询等渲染完成再定位（防旧章 DOM 误命中）
+                        if (_jumpTimer) clearTimeout(_jumpTimer);
+                        _jumpTimer = setTimeout(function () {
+                            _scrollToSearchHit(item, 0);
+                        }, 80);
+                        return;
+                    }
                     if (win.BKRouter && win.BKRouter.navigate) {
                         win.BKRouter.navigate(item.bookId + '/' + item.chapterNum);
                     }
@@ -494,14 +567,18 @@
                         }
                         if (dup) continue;
 
-                        // 提取上下文片段
-                        var context = '';
-                        if (hayContent) {
-                            var firstPos = -1;
-                            for (var t = 0; t < terms.length; t++) {
-                                var p = hayContent.indexOf(terms[t]);
-                                if (p !== -1 && (firstPos === -1 || p < firstPos)) firstPos = p;
+                    // 提取上下文片段；同时记录最早命中词（点击结果跳转后定位用）
+                    var context = '';
+                    var hitTerm = '';
+                    if (hayContent) {
+                        var firstPos = -1;
+                        for (var t = 0; t < terms.length; t++) {
+                            var p = hayContent.indexOf(terms[t]);
+                            if (p !== -1 && (firstPos === -1 || p < firstPos)) {
+                                firstPos = p;
+                                hitTerm = terms[t];
                             }
+                        }
                             if (firstPos !== -1) {
                                 var ctxFrom = Math.max(0, firstPos - 30);
                                 var ctxTo = Math.min(hayContent.length, firstPos + 30);
@@ -519,6 +596,8 @@
                             position: results.length,
                             isActive: false,
                             context: context,
+                            rawTitle: ch.t || '',
+                            hitTerm: hitTerm || terms[0],
                             score: 1,
                             chapterNum: chNum,
                             bookId: bookId
