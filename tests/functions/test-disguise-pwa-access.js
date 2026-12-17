@@ -10,9 +10,10 @@
  *  3) PWA 冷启动 /?bk_pwa=1（manifest.start_url 自带），即使 Cookie 被清空
  *  4) 任意带 X-BK-Client 的请求 —— 页面安装（pwa）、SW 迁移预缓存（sw）、CDN 数据
  *  5) 已验证访客（Cookie bk_access=ok / ?zzg）
+ *  6) /manifest.json、/icons/* —— 伪装页自身要能「添加到主屏幕」（iOS 会先抓取）
  *
  * 必须拦截的请求（伪装页对外仍然有效）：
- *  - 无任何凭据的 /、/index.html、/js/*.js、/manifest.json
+ *  - 无任何凭据的 /、/index.html、/js/*.js
  *
  * 动因：v5 起应用资源改由页面进度条安装（上一版是 SW 预缓存），
  *       需要确认伪装页开启时安装/更新链路仍然通。
@@ -56,6 +57,7 @@ function loadFunction(disguiseEnabled) {
     return {
       passed: nextCalled,
       status: res.status,
+      body,
       isDisguise: body.indexOf('请下载APK离线使用') !== -1 || body.indexOf('请发送到桌面缓存使用') !== -1,
       setCookie: (res.headers.get('set-cookie') || '') || null,
     };
@@ -118,16 +120,38 @@ describe('伪装页开启：PWA 安装/更新必须能拿到资源', () => {
       assert.equal((await call(u)).passed, true, u);
     }
   });
+
+  test('伪装页安装 PWA 所需的 manifest 与图标放行', async () => {
+    const call = loadFunction(true);
+    for (const u of ['https://x.test/manifest.json', 'https://x.test/icons/icon-180.png', 'https://x.test/icons/icon-192.png']) {
+      const r = await call(u);
+      assert.equal(r.passed, true, u);
+      assert.equal(r.isDisguise, false, u);
+    }
+  });
 });
 
 describe('伪装页开启：未验证访客仍被拦截', () => {
-  test('首页 / 脚本 / manifest 无凭据 → 返回自包含伪装页', async () => {
+  test('首页 / 脚本 无凭据 → 返回自包含伪装页', async () => {
     const call = loadFunction(true);
-    for (const u of ['https://x.test/', 'https://x.test/index.html', 'https://x.test/js/router.js', 'https://x.test/manifest.json']) {
+    for (const u of ['https://x.test/', 'https://x.test/index.html', 'https://x.test/js/router.js']) {
       const r = await call(u);
       assert.equal(r.passed, false, u);
       assert.equal(r.isDisguise, true, u);
     }
+  });
+
+  test('伪装页自身可「添加到主屏幕」，并带 standalone 冷启动自愈脚本', async () => {
+    const call = loadFunction(true);
+    const r = await call('https://x.test/');
+    assert.equal(r.passed, false);
+    assert.match(r.body, /<link rel="manifest" href="\/manifest\.json">/);
+    assert.match(r.body, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(r.body, /name="apple-mobile-web-app-title" content="书报"/);
+    assert.match(r.body, /apple-touch-icon/);
+    assert.match(r.body, /navigator\.standalone/);
+    assert.match(r.body, /bk_pwa=1/);
+    assert.match(r.body, /bk_access=ok/);
   });
 
   test('OPTIONS 预检返回 204 且允许 X-BK-Client', async () => {

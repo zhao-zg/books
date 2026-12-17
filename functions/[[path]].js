@@ -1,8 +1,9 @@
 // ── Pages Function: 服务端伪装拦截 ──
 // 未验证访客：返回自包含伪装页（零外部资源引用），不触发任何 JS/CSS 请求
 // 验证方式：URL 含 ?zzg 参数、或 Cookie bk_access=ok、或 App（APK/PWA）请求
-// 放行例外（APK 内检查更新需要跨域）：version.json、changelog.json、config.json、*.apk、
-// images/zanzhu-*（赞助二维码，App 内跨域拉取不带 Cookie）
+// 放行例外（APK 更新 / PWA 安装需要）：version.json、changelog.json、config.json、*.apk、
+// images/zanzhu-*（赞助二维码，App 内跨域拉取不带 Cookie）、sw.js、
+// manifest.json 与 /icons/*（伪装页自身要能「添加到主屏幕」，iOS 会先去抓这两个）
 
 const COOKIE_NAME = 'bk_access';
 const COOKIE_VALUE = 'ok';
@@ -80,6 +81,12 @@ function isExempt(path) {
   if (path.endsWith('.apk')) return true;
   // 赞助二维码：App 内跨域拉取（不带 Cookie），探测与弹框加载都用
   if (path.startsWith('/images/zanzhu-')) return true;
+  // ★ 伪装页也要能被「添加到主屏幕」成 PWA：
+  //   iOS 添加主屏幕时会无视 Cookie 直接抓 manifest.json / apple-touch-icon，
+  //   被拦成伪装页 HTML 就解析不出 start_url，装出来的只是旧地址的网页快捷方式，
+  //   冷启动又落回伪装页。这两个只是应用名/图标等公开信息，可以放行。
+  if (path === '/manifest.json') return true;
+  if (path.startsWith('/icons/')) return true;
   // ★ Service Worker 脚本必须无条件放行：
   //   浏览器在注册/校验 SW 时不允许附加自定义 header（X-BK-Client 用不上），
   //   软更新（navigation 触发的 SW 检查）还可能早于页面 JS 写入 Cookie。
@@ -96,7 +103,15 @@ const DISGUISE_HTML = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
 <meta name="theme-color" content="#F5F4F1">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="书报">
 <title>书报</title>
+<!-- 让从伪装页「添加到主屏幕」也能安装成 PWA：iOS 靠 manifest 的 start_url（带 ?bk_pwa=1）识别已安装应用 -->
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;background:#F5F4F1;color:#333;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:40px 24px}
@@ -111,6 +126,21 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans S
 <div class="sub" id="maintSub">请下载APK离线使用，在线版已不支持，请谅解</div>
 <script>
 (function(){
+  // 已安装 PWA 冷启动兜底（iOS 主屏幕 / Android standalone）：
+  // 旧版安装记录的 start_url 可能不带 ?bk_pwa=1，或 Cookie 被清空，
+  // 服务端会先返回这张伪装页。此时在 standalone 环境下补写 Cookie，
+  // 并跳到带 ?bk_pwa=1 的同一地址，服务端放行后即可加载真实应用。
+  var isStandalone = window.navigator.standalone === true
+    || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  if(isStandalone){
+    try{document.cookie='bk_access=ok;path=/;max-age=31536000;samesite=lax';}catch(e){}
+    var search=window.location.search||'';
+    if(search.indexOf('bk_pwa=1')===-1){
+      var sep=search?'&':'?';
+      window.location.replace(window.location.pathname+search+sep+'bk_pwa=1'+(window.location.hash||''));
+      return;
+    }
+  }
   // iOS 文案适配
   var isIOS=/iPad|iPhone|iPod/.test(navigator.userAgent)&&!window.MSStream;
   var icon=document.getElementById('trigger');
