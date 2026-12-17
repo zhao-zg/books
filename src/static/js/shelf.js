@@ -123,6 +123,15 @@
     // 幂等：已 finished 直接返回（不重写、不广播），避免重复事件与抖动
     if (rec && rec.finished === true) return;
 
+    // ★ 修复「移出书架后复活」（2026-12-17）：书架渲染期的完成度同步
+    //   （_renderShelfList → _syncAllBookCompletion → _checkBookCompletion）
+    //   会在 purgeBook 删除记录后的同一次重渲染里调用 markRead；
+    //   若书已被用户移出书架（purged），「记录不存在则创建（收藏+已读）」
+    //   分支会把书原样写回书架——移除形同失效（用户报告：移除不了）。
+    //   与 add() 的 purged 门禁对齐：purged 期间不自动入架（含隐式入架）。
+    //   clearPurgedFlag（重新下载/缓存）后恢复正常。
+    if (!rec && _isPurged(bookId)) return;
+
     var now = _today();
     if (rec) {
       rec.finished = true;
@@ -219,9 +228,17 @@
    * @returns {Promise<void>}
    */
    function purgeBook(bookId) {
-    if (!bookId) return Promise.resolve();
-    // 1) 同步移出书架（触发立即重渲染，避免用户感知卡顿）
-    try { remove(bookId); } catch (e) {}
+     if (!bookId) return Promise.resolve();
+     // 0) ★ 同步前置 purged 标记（在 remove() 之前）：
+     //    remove 会同步广播 'bk-shelf-changed' 触发书架就地重渲染，重渲染里的
+     //    完成度同步（markRead）与书城点开（add）都可能立即执行；若标记晚于
+     //    remove 写入（旧逻辑在异步 isImportedBook 校验后才写），这一窗口内
+     //    记录会被重新创建——「移除后复活」。先置标记再删记录，窗口即关闭。
+     //    （书城书/导入书两个分支本就都会写此标记，前置仅是时机变更，无语义差异。）
+     _setPurged(bookId);
+     // 1) 同步移出书架（触发立即重渲染，避免用户感知卡顿）
+     try { remove(bookId); } catch (e) {}
+
 
     // ★ 分流说明：
     //   - 书城在线书（无 imported- 前缀且不在 imported_ids 中，含 ZIP 导入的书城书）：
@@ -251,10 +268,9 @@
 
     return checkImported.then(function (inImportedIds) {
       // 2) 书城在线书（无 imported- 前缀且不在导入库中）：仅移出书架，保留本地数据作为离线兜底。
-      //   ★ 修复：写入 purged 标记，阻止书城点开 BKShelf.add 自动入架导致复活。
+      //   ★ purged 标记已在 purgeBook 开头同步写入（见上），此处不重复设置。
       //   用户重新主动下载时清除标记，方可重新入架。
       if (!isImported && !inImportedIds) {
-        _setPurged(bookId);
         // 仍广播 purge-done 以保持事件契约一致（占用统计无需更新，因数据未清）
         try {
           win.dispatchEvent(new win.CustomEvent('bk-shelf-changed', {
@@ -266,9 +282,9 @@
 
       // 3) 导入书 / 导入的书城书：彻底清理 localStorage 与 IndexedDB
       _purgeLocalStorageFor(bookId);
-      // ★ 设置 purged 标记：即使 zl-data 被清，也阻止书城点开 BKShelf.add 自动入架。
+      // ★ purged 标记已在 purgeBook 开头同步写入：即使 zl-data 被清，也阻止
+      //   书城点开 BKShelf.add / 完成度同步 markRead 自动入架。
       //   用户重新主动下载（downloadBook/cacheBook）时清除标记，方可重新入架。
-      _setPurged(bookId);
 
       var p;
       try {
@@ -434,6 +450,8 @@
     if (!bookId) return;
     var rec = get(bookId);
     if (!rec) {
+      // ★ purged 门禁：已移出书架的书不因置顶隐式入架（复活防护，与 add/markRead 对齐）
+      if (_isPurged(bookId)) return;
       // 书不在架的极端情况：先入架再置顶
       rec = { bookId: bookId, addedAt: _today(), addedAtTs: Date.now(), note: null, rating: null, status: STATUS };
     }
@@ -469,6 +487,8 @@
     if (!bookId) return;
     var rec = get(bookId);
     if (!rec) {
+      // ★ purged 门禁：已移出书架的书不因收藏隐式入架（复活防护，与 add/markRead 对齐）
+      if (_isPurged(bookId)) return;
       // 书不在架的极端情况：先入架再收藏
       rec = { bookId: bookId, addedAt: _today(), addedAtTs: Date.now(), note: null, rating: null, status: STATUS };
     }
