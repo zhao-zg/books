@@ -1223,4 +1223,16 @@
 
   win.BKSearch = BKSearch;
 
+  // ★ 旧版内容索引后台重建完成后自动重查（dm-api.js _rebuildLegacyContentIndexes 派发）：
+  //   修复 _chapterText 后，已下载书的旧索引需要重建；重建期间搜索只能命中
+  //   已重建部分，面板开着时收到完成事件自动重跑当前查询，补全正文结果。
+  win.addEventListener('bk:content-index-rebuilt', function () {
+    try {
+      if (!BKSearch._modal || BKSearch._modal.style.display === 'none') return;
+      if (BKSearch._scope !== 'all') return;
+      if (!BKSearch._currentQuery || !BKSearch._currentQuery.trim()) return;
+      BKSearch._renderResults(BKSearch._currentQuery);
+    } catch (e) {}
+  });
+
 }(window));

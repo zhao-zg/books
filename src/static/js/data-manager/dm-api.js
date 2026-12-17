@@ -224,21 +224,130 @@
   // ── 内容索引（按需生成，全文搜索） ────────────────────────────────────
 
   /**
-   * 从书籍数据中提取章节纯文本
+   * 内容索引 schema 版本：
+   *   1（隐含，旧版）：仅收集块 text 字段——list/table/footnotes_section 等无
+   *     text 字段的块全部丢失，导致这些正文搜不到；
+   *   2（当前）：_chapterText 全类型收集（与渲染器用户可见文本对齐）。
+   * 旧版索引 entry 无 v 标记，loadContentIndexes 加载后自动后台重建。
+   */
+  var CONTENT_INDEX_VERSION = 2;
+
+  /**
+   * 轻量 HTML 标签剥离 + 实体解码（搜索索引用，避免 DOM 操作的开销）
+   * 仅用于 text 缺失时的 html 兜底（math / 旧格式 footnotes_section / table cell）
+   */
+  function _stripTags(html) {
+    if (!html || typeof html !== 'string') return '';
+    return html
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;/g, '\'')
+      .replace(/&apos;/g, '\'')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /**
+   * 从书籍数据中提取章节纯文本（全文搜索索引用）
+   * ★ 修复：旧版仅收集块 text 字段，list（只有 items）/ table（rows.cells）/
+   *   footnotes_section（footnoteRefs）/ 纯 html 的 math 等块全部丢失，
+   *   导致这些正文内容搜不到。现在与渲染器（renderer-content.js）展示的
+   *   用户可见文本对齐，逐类型收集。
    * @param {object} ch 章节对象，content 可为字符串或结构化数组
    * @returns {string}
    */
   function _chapterText(ch) {
     if (!ch) return '';
     if (typeof ch.content === 'string') return ch.content;
-    if (Array.isArray(ch.content)) {
-      var t = '';
-      for (var i = 0; i < ch.content.length; i++) {
-        t += (ch.content[i].text || '');
+    if (!Array.isArray(ch.content)) return '';
+
+    var parts = [];
+    for (var i = 0; i < ch.content.length; i++) {
+      var b = ch.content[i];
+      if (!b || typeof b !== 'object') continue;
+      var type = b.type || 'paragraph';
+
+      // 首选块自身 text 字段（paragraph/heading/quote/code/mermaid/footnote 均有）
+      if (b.text) { parts.push(b.text); continue; }
+
+      switch (type) {
+        case 'list': {
+          // list 块无 text：items 为纯文本数组（itemHtmls 是富文本，兜底剥标签）
+          var items = b.items || [];
+          var itemHtmls = b.itemHtmls || [];
+          for (var li = 0; li < items.length; li++) {
+            var liText = (typeof items[li] === 'string' && items[li]) ||
+              _stripTags(itemHtmls[li]);
+            if (liText) parts.push(liText);
+          }
+          break;
+        }
+        case 'table': {
+          // table 块：rows[].cells[].text（html 兜底剥标签）
+          var rows = b.rows || [];
+          for (var r = 0; r < rows.length; r++) {
+            var cells = (rows[r] && rows[r].cells) || [];
+            for (var c2 = 0; c2 < cells.length; c2++) {
+              var cellText = (cells[c2] && cells[c2].text) ||
+                _stripTags(cells[c2] && cells[c2].html);
+              if (cellText) parts.push(cellText);
+            }
+          }
+          break;
+        }
+        case 'footnotes_section': {
+          // 脚注区（新格式 footnoteRefs / 旧格式 html），脚注同属用户可见正文
+          var refs = b.footnoteRefs || [];
+          for (var f2 = 0; f2 < refs.length; f2++) {
+            var refText = (refs[f2] && refs[f2].text) || _stripTags(refs[f2] && refs[f2].html);
+            if (refText) parts.push(refText);
+          }
+          if (!refs.length) {
+            var secText = _stripTags(b.html);
+            if (secText) parts.push(secText);
+          }
+          break;
+        }
+        case 'image': {
+          // figcaption（渲染器对有 text 的图片显示图题）
+          var cap = _stripTags(b.attrs && b.attrs.alt) || '';
+          if (cap) parts.push(cap);
+          break;
+        }
+        case 'math': {
+          // 纯 html 的公式块：剥标签兜底（text 存在时已在上方首选分支命中）
+          var mText = _stripTags(b.html);
+          if (mText) parts.push(mText);
+          break;
+        }
+        case 'paragraph':
+        case 'heading':
+        case 'quote':
+        case 'code': {
+          // 有 html 无 text 的兜底（不常见，但渲染器同样会展示）
+          var hText = _stripTags(b.html);
+          if (hText) parts.push(hText);
+          break;
+        }
+        default:
+          // 其他类型（separator/linebreak/footnote_ref/pdf_page 等）无可搜正文，跳过
+          break;
       }
-      return t;
     }
-    return '';
+
+    // ★ 顶层脚注（ch.footnotes[]）：渲染器在章节尾部展示，同属用户可见正文
+    if (Array.isArray(ch.footnotes)) {
+      for (var f3 = 0; f3 < ch.footnotes.length; f3++) {
+        var fn3 = ch.footnotes[f3];
+        if (fn3 && fn3.text) parts.push(fn3.text);
+      }
+    }
+
+    return parts.join(' ');
   }
 
   /**
@@ -263,6 +372,7 @@
       id: bookData.id,
       title: bookData.title || bookData.id,
       series: bookData.series || '',
+      v: CONTENT_INDEX_VERSION,
       chapters: chaptersEntry
     };
 
@@ -315,6 +425,63 @@
   }
 
   /**
+   * 后台重建旧版内容索引（v !== CONTENT_INDEX_VERSION 的 entry）
+   * ★ 修复「已下载书正文搜不到」：修复 _chapterText 后，修复前下载的书其
+   *   持久化索引（zl_ci:*）仍是旧提取算法产物（缺 list/table/footnotes 等），
+   *   必须逐本从本地正文（zl_book:*）重建，否则用户已有书籍依旧搜不到正文。
+   * 串行逐本执行（避免并发压垮 IndexedDB），不阻塞搜索（重建期间先出部分
+   * 结果，完成后派发 bk:content-index-rebuilt，搜索面板自动重查补全）。
+   * 孤儿 entry（索引存在但正文已被清理）：从内存与 store 双清，防止死数据。
+   */
+  function _rebuildLegacyContentIndexes() {
+    if (!store || !_contentIndexMap) return;
+
+    var legacyIds = [];
+    var bookIds = Object.keys(_contentIndexMap);
+    for (var i = 0; i < bookIds.length; i++) {
+      var e = _contentIndexMap[bookIds[i]];
+      if (e && e.v !== CONTENT_INDEX_VERSION) legacyIds.push(bookIds[i]);
+    }
+    if (!legacyIds.length) return;
+
+    console.log('[DataManager] 检测到 ' + legacyIds.length + ' 本旧版内容索引，后台重建中...');
+    var rebuilt = 0;
+    var removed = 0;
+    var cursor = 0;
+
+    function next() {
+      if (cursor >= legacyIds.length) {
+        console.log('[DataManager] 旧版内容索引重建完成：重建 ' + rebuilt + ' 本，清理孤儿 ' + removed + ' 本');
+        try {
+          win.dispatchEvent(new CustomEvent('bk:content-index-rebuilt',
+            { detail: { rebuilt: rebuilt, removed: removed } }));
+        } catch (err) {}
+        return;
+      }
+      var bookId = legacyIds[cursor++];
+
+      // 书可能在重建期间被删除：内存 map 已无此 entry 则跳过
+      if (!_contentIndexMap[bookId]) return next();
+
+      storeGet(KEY_BOOK_PREFIX + bookId).then(function (book) {
+        if (!_contentIndexMap[bookId]) return; // 重建期间被删除
+        if (book && book.chapters) {
+          // 本地正文存在：用新提取算法重建（更新内存 + 持久化）
+          return buildContentIndex(book).then(function () { rebuilt++; });
+        }
+        // 孤儿 entry：正文已被清理（如 purgeDataCache 后书城书重新下载前），
+        // 从内存与 store 移除，避免永远搜不到的死数据
+        delete _contentIndexMap[bookId];
+        removed++;
+        return removeContentIndex(bookId);
+      }).catch(function (err) {
+        console.warn('[DataManager] 重建内容索引失败: ' + bookId, err);
+      }).then(next);
+    }
+    next();
+  }
+
+  /**
    * 加载所有已有的内容索引到内存（懒加载）
    * 从 localforage 逐本读取，合并到 _contentIndexMap
    * @returns {Promise<object>} _contentIndexMap
@@ -342,6 +509,8 @@
         return Promise.all(promises).then(function () {
           var count = Object.keys(_contentIndexMap).length;
           console.log('[DataManager] 内容索引已加载: ' + count + ' 本书');
+          // ★ 旧版索引后台重建（不阻塞返回，完成后派发 bk:content-index-rebuilt）
+          _rebuildLegacyContentIndexes();
           return _contentIndexMap;
         });
       })
