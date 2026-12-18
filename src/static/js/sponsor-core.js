@@ -270,7 +270,8 @@
             var rows = '';
             for (var i = 0; i < list.length; i++) {
                 rows += '<a class="' + linkClass + '" href="' + escapeHtml(list[i].url) +
-                    '" data-idx="' + i + '" target="_blank" rel="noopener noreferrer">🔗 ' +
+                    '" data-idx="' + i + '" target="_blank" rel="noopener noreferrer">' +
+                    (typeof window.CX_ICON === 'function' ? window.CX_ICON('link') : '🔗') + ' ' +
                     escapeHtml(list[i].text) + '</a>';
             }
             return '<div class="' + linksClass + '">' + rows + '</div>';
