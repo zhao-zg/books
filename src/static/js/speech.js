@@ -341,6 +341,11 @@
           if (playing) bottomPlay.classList.add('bk-playing');
           else bottomPlay.classList.remove('bk-playing');
         }
+        try {
+          if (window.CXUsage && typeof window.CXUsage.setSpeechPlaying === 'function') {
+            window.CXUsage.setSpeechPlaying(!!(playing && useNativeTTS));
+          }
+        } catch (e) {}
       }
 
       // -- TTS sentence-level highlighting ----------------------------------
@@ -727,4 +732,4 @@
 
   window.BKSpeech = { init: init, cancel: cancel };
 
-})();
+})();

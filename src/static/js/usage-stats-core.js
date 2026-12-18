@@ -9,8 +9,9 @@
  *   survives clearing app data and usually survives reinstall with the same
  *   signing key;
  * - web/PWA falls back to a locally generated anonymous UUID;
- * - active foreground time is buffered per local day and sent on the first due
- *   open, for previous days only, so the server can upsert absolute totals.
+ * - active foreground time plus native TTS background playback is buffered per
+ *   local day as totals and per-session records, then sent for previous days
+ *   only; background time with no TTS playback is never counted.
  * - network work is asynchronous: start() initializes immediately and never
  *   waits for config or report requests; failures are silent and retried later;
  * - report requests try endpoint first, then endpoints[] in order until one
@@ -22,8 +23,8 @@
   var V1 = 1;
   var REMOTE_CACHE_KEY = 'usage_v1_remote_cache';
   var MAX_USAGE_DAYS = 60;
-  var MAX_PAYLOAD_BYTES = 16384;
-  var PAYLOAD_BUDGET_BYTES = 15000;
+  var MAX_PAYLOAD_BYTES = 131072;
+  var PAYLOAD_BUDGET_BYTES = 120000;
   var RETRY_MS = 30 * 60 * 1000;
   var HEARTBEAT_MS = 60 * 1000;
   var REMOTE_TIMEOUT_MS = 4000;
@@ -34,6 +35,7 @@
     'https://usage.zhaozg.dpdns.org/v1/report'
   ];
   var MAX_ENDPOINTS = 8;
+  var MAX_SESSIONS_PER_DAY = 1000;
   var DEFAULTS = {
     enabled: false,
     endpoint: DEFAULT_ENDPOINT,
@@ -385,6 +387,9 @@
         days: {},
         tracking: false,
         activeStart: null,
+        activeMode: null,
+        speechPlaying: false,
+        session: null,
         timerId: null,
         listenersBound: false,
         reporting: false,
@@ -613,6 +618,40 @@
       return sanitizeText(version, 64);
     }
 
+    function normalizeSessionRecord(raw) {
+      if (!isObject(raw)) return null;
+      var startedAt = Number(raw.started_at);
+      var endedAt = Number(raw.ended_at);
+      var durationMs = Number(raw.duration_ms);
+      var backgroundMs = Number(raw.background_ms);
+      if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt)
+          || !Number.isFinite(durationMs) || !Number.isFinite(backgroundMs)) return null;
+      startedAt = Math.round(startedAt);
+      endedAt = Math.round(endedAt);
+      durationMs = Math.round(durationMs);
+      backgroundMs = Math.round(backgroundMs);
+      if (startedAt <= 0 || endedAt < startedAt || durationMs < 0
+          || durationMs > 86400000 || backgroundMs < 0 || backgroundMs > durationMs) return null;
+      return {
+        started_at: startedAt,
+        ended_at: endedAt,
+        duration_ms: durationMs,
+        background_ms: backgroundMs
+      };
+    }
+
+    function normalizeSessionList(list) {
+      if (!Array.isArray(list)) return [];
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var record = normalizeSessionRecord(list[i]);
+        if (record) out.push(record);
+      }
+      out.sort(function(a, b) { return a.started_at - b.started_at; });
+      if (out.length > MAX_SESSIONS_PER_DAY) out = out.slice(out.length - MAX_SESSIONS_PER_DAY);
+      return out;
+    }
+
     function loadDays() {
       var raw = storageGet(key('days'));
       if (!raw) return {};
@@ -630,12 +669,29 @@
           if (!Number.isFinite(sessions) || sessions < 0) sessions = 0;
           out[day] = {
             active_ms: Math.min(86400000, Math.round(activeMs)),
-            session_count: Math.min(1000, Math.round(sessions))
+            session_count: Math.min(MAX_SESSIONS_PER_DAY, Math.round(sessions)),
+            sessions: normalizeSessionList(item.sessions)
           };
         }
         return out;
       } catch (e) {
         return {};
+      }
+    }
+
+    function upsertSessionRecord(entry, record) {
+      if (!entry || !record) return;
+      var existing = -1;
+      for (var i = 0; i < entry.sessions.length; i++) {
+        if (entry.sessions[i] && entry.sessions[i].started_at === record.started_at) {
+          existing = i;
+          break;
+        }
+      }
+      if (existing >= 0) entry.sessions[existing] = record;
+      else entry.sessions.push(record);
+      if (entry.sessions.length > MAX_SESSIONS_PER_DAY) {
+        entry.sessions.splice(0, entry.sessions.length - MAX_SESSIONS_PER_DAY);
       }
     }
 
@@ -649,6 +705,20 @@
           changed = true;
         }
       }
+      if (state.session && isValidDay(state.session.day)) {
+        var session = state.session;
+        var startedAt = Math.max(1, Math.round(session.started_at));
+        var durationMs = Math.min(86400000, Math.max(0, Math.round(session.duration_ms)));
+        var endedAt = deps.now();
+        endedAt = Math.max(startedAt, Math.round(endedAt));
+        var entry = getDayEntry(session.day);
+        upsertSessionRecord(entry, {
+          started_at: startedAt,
+          ended_at: endedAt,
+          duration_ms: durationMs,
+          background_ms: Math.min(durationMs, Math.max(0, Math.round(session.background_ms)))
+        });
+      }
       var keys = Object.keys(state.days);
       if (!keys.length) storageRemove(key('days'));
       else storageSet(key('days'), JSON.stringify(state.days));
@@ -661,20 +731,45 @@
     }
 
     function getDayEntry(day) {
-      if (!state.days[day]) state.days[day] = { active_ms: 0, session_count: 0 };
+      if (!state.days[day]) state.days[day] = { active_ms: 0, session_count: 0, sessions: [] };
+      if (!Array.isArray(state.days[day].sessions)) state.days[day].sessions = [];
       return state.days[day];
     }
 
-    function addSession(at) {
-      if (!state.tracking || !state.settings.enabled) return;
-      var day = dayKey(at, state.settings.timezoneOffset);
-      if (!isValidDay(day)) return;
+    function startSession(day, at) {
       var entry = getDayEntry(day);
-      entry.session_count = Math.min(1000, entry.session_count + 1);
+      entry.session_count = Math.min(MAX_SESSIONS_PER_DAY, entry.session_count + 1);
+      state.session = {
+        day: day,
+        started_at: Math.max(1, Math.round(at)),
+        duration_ms: 0,
+        background_ms: 0
+      };
+    }
+
+    function finishSession(endedAt) {
+      if (!state || !state.session) return;
+      var session = state.session;
+      state.session = null;
+      var day = session.day;
+      if (!isValidDay(day)) return;
+      var startedAt = Math.max(1, Math.round(session.started_at));
+      var durationMs = Math.min(86400000, Math.max(0, Math.round(session.duration_ms)));
+      var backgroundMs = Math.min(durationMs, Math.max(0, Math.round(session.background_ms)));
+      var ended = Number(endedAt);
+      if (!Number.isFinite(ended)) ended = startedAt + durationMs;
+      ended = Math.max(startedAt, Math.round(ended));
+      var entry = getDayEntry(day);
+      upsertSessionRecord(entry, {
+        started_at: startedAt,
+        ended_at: ended,
+        duration_ms: durationMs,
+        background_ms: backgroundMs
+      });
       saveDays();
     }
 
-    function addActiveInterval(startMs, endMs) {
+    function accumulateActivity(startMs, endMs, mode) {
       if (!(endMs > startMs)) return;
       var offsetMs = state.settings.timezoneOffset * 3600000;
       var cursor = startMs;
@@ -687,16 +782,33 @@
         var segmentEnd = Math.min(endMs, boundary);
         var entry = getDayEntry(day);
         entry.active_ms = Math.min(86400000, entry.active_ms + Math.max(0, segmentEnd - cursor));
+        if (!state.session) {
+          startSession(day, cursor);
+        } else if (state.session.day !== day) {
+          finishSession(cursor);
+          startSession(day, cursor);
+        }
+        if (state.session) {
+          var segmentMs = Math.max(0, segmentEnd - cursor);
+          state.session.duration_ms = Math.min(86400000, state.session.duration_ms + segmentMs);
+          if (mode === 'background_tts') {
+            state.session.background_ms = Math.min(86400000, state.session.background_ms + segmentMs);
+          }
+        }
         cursor = segmentEnd;
       }
+      saveDays();
+    }
+
+    function settleActive(now) {
+      if (!state || !state.tracking || state.activeStart === null) return;
+      var end = Math.max(state.activeStart, now);
+      accumulateActivity(state.activeStart, end, state.activeMode || 'foreground');
+      state.activeStart = end;
     }
 
     function flushActive() {
-      if (!state || !state.tracking || state.activeStart === null) return;
-      var now = deps.now();
-      addActiveInterval(state.activeStart, Math.max(state.activeStart, now));
-      state.activeStart = now;
-      saveDays();
+      settleActive(deps.now());
     }
 
     function isHidden() {
@@ -705,23 +817,61 @@
       return doc.visibilityState === 'hidden' || doc.hidden === true;
     }
 
-    function onVisibilityChange() {
+    function currentActivityMode() {
+      if (!isHidden()) return 'foreground';
+      return state.speechPlaying ? 'background_tts' : '';
+    }
+
+    function startActivity(now, mode) {
+      if (!state || !state.tracking) return;
+      var day = dayKey(now, state.settings.timezoneOffset);
+      if (!isValidDay(day)) return;
+      state.activeStart = now;
+      state.activeMode = mode;
+      if (!state.session || state.session.day !== day) {
+        if (state.session) finishSession(now);
+        startSession(day, now);
+      }
+      saveDays();
+    }
+
+    function endActivity(now) {
+      if (!state) return;
+      if (state.activeStart !== null) settleActive(now);
+      finishSession(now);
+      state.activeStart = null;
+      state.activeMode = null;
+      saveDays();
+    }
+
+    function refreshActivity(now) {
       if (!state || !state.tracking || state.destroyed) return;
-      if (isHidden()) {
-        flushActive();
-        state.activeStart = null;
+      var mode = currentActivityMode();
+      if (!mode) {
+        if (state.activeStart !== null || state.session) endActivity(now);
         return;
       }
-      var now = deps.now();
-      state.activeStart = now;
-      addSession(now);
-      requestReport();
+      if (state.activeStart === null) {
+        startActivity(now, mode);
+        return;
+      }
+      if (state.activeMode !== mode) {
+        settleActive(now);
+        state.activeStart = now;
+        state.activeMode = mode;
+        saveDays();
+      }
+    }
+
+    function onVisibilityChange() {
+      if (!state || !state.tracking || state.destroyed) return;
+      refreshActivity(deps.now());
+      if (!isHidden()) requestReport();
     }
 
     function onPageHide() {
       if (!state || !state.tracking || state.destroyed) return;
-      flushActive();
-      state.activeStart = null;
+      endActivity(deps.now());
     }
 
     function bindListeners() {
@@ -754,26 +904,27 @@
       if (!state || state.tracking) return;
       state.days = loadDays();
       state.tracking = true;
-      var now = deps.now();
-      if (!isHidden()) {
-        state.activeStart = now;
-        addSession(now);
-      } else {
-        state.activeStart = null;
-      }
+      refreshActivity(deps.now());
       state.timerId = deps.setInterval(function() {
-        if (state && state.tracking) flushActive();
+        if (state && state.tracking) settleActive(deps.now());
       }, state.heartbeatMs);
     }
 
     function stopTracking(clearBuffer) {
       if (!state) return;
+      if (state.tracking) {
+        var stoppedAt = deps.now();
+        if (state.activeStart !== null) settleActive(stoppedAt);
+        finishSession(stoppedAt);
+      }
       if (state.timerId !== null) {
         try { deps.clearInterval(state.timerId); } catch (e) { /* ignore */ }
         state.timerId = null;
       }
       state.tracking = false;
       state.activeStart = null;
+      state.activeMode = null;
+      state.session = null;
       if (clearBuffer) clearUsageBuffer();
     }
 
@@ -811,6 +962,7 @@
     }
 
     function buildPayload(identity, deviceInfo, today, now) {
+      if (state.tracking) settleActive(now);
       var days = [];
       var tz = state.settings.timezoneOffset;
       var oldest = addDays(today, -MAX_USAGE_DAYS);
@@ -822,14 +974,17 @@
           continue;
         }
         var item = state.days[day];
-        if (item && (item.active_ms > 0 || item.session_count > 0)) {
+        var sessions = item ? normalizeSessionList(item.sessions) : [];
+        if (item && (item.active_ms > 0 || item.session_count > 0 || sessions.length)) {
           var dayTs = dayStartTs(day, tz);
           if (!Number.isFinite(dayTs)) continue;
-          days.push({
+          var dayPayload = {
             day_ts: dayTs,
             active_ms: Math.min(86400000, Math.max(0, Math.round(Number(item.active_ms) || 0))),
-            session_count: Math.min(1000, Math.max(0, Math.round(Number(item.session_count) || 0)))
-          });
+            session_count: Math.min(MAX_SESSIONS_PER_DAY, Math.max(0, Math.round(Number(item.session_count) || 0)))
+          };
+          if (sessions.length) dayPayload.sessions = sessions;
+          days.push(dayPayload);
         }
       }
       if (changed) saveDays();
@@ -1166,11 +1321,21 @@
       };
     }
 
+    function setSpeechPlaying(playing) {
+      if (!state || state.destroyed) return false;
+      var active = !!playing;
+      if (state.speechPlaying === active) return true;
+      state.speechPlaying = active;
+      if (state.tracking) refreshActivity(deps.now());
+      return true;
+    }
+
     return {
       start: start,
       applyUsageStatsConfig: applyConfig,
       applyConfig: applyConfig,
       getStatus: getStatus,
+      setSpeechPlaying: setSpeechPlaying,
       destroy: destroy
     };
   }
@@ -1184,6 +1349,10 @@
     if (!defaultInstance) defaultInstance = createUsage({});
     return defaultInstance.applyUsageStatsConfig(servers, data);
   }
+  function setSpeechPlaying(playing) {
+    if (!defaultInstance) return false;
+    return defaultInstance.setSpeechPlaying(playing);
+  }
 
   var exported = {
     version: V1,
@@ -1196,6 +1365,7 @@
     },
     start: start,
     applyUsageStatsConfig: applyUsageStatsConfig,
+    setSpeechPlaying: setSpeechPlaying,
     createUsage: createUsage,
     _internal: {
       normalizeConfig: normalizeConfig,

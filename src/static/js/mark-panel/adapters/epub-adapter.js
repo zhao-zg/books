@@ -78,6 +78,39 @@
         return true;
     }
 
+    /** 收集章节正文中全部关键词命中（按位置排序；同一位置只留一条） */
+    function _collectSearchHits(content, terms) {
+        var hayContent = (content || '').toLowerCase();
+        if (!hayContent) return [];
+        var seen = {};
+        var hits = [];
+        for (var t = 0; t < terms.length; t++) {
+            var term = terms[t];
+            if (!term) continue;
+            var from = 0;
+            while (from <= hayContent.length) {
+                var pos = hayContent.indexOf(term, from);
+                if (pos === -1) break;
+                if (!seen[pos]) {
+                    seen[pos] = true;
+                    hits.push({ pos: pos, term: term });
+                }
+                from = pos + term.length;
+            }
+        }
+        hits.sort(function (a, b) { return a.pos - b.pos; });
+        return hits;
+    }
+
+    /** 搜索命中定位候选文本：优先用命中后的连续片段，其次用命中前片段/词本身 */
+    function _searchHitProbes(item) {
+        var probes = [];
+        if (item.hitProbe) probes.push(item.hitProbe);
+        if (item.hitBefore) probes.push(item.hitBefore);
+        if (item.hitTerm) probes.push(item.hitTerm);
+        return probes;
+    }
+
     // ── 标记跳转定位辅助 ──────────────────────────────────────────
     // 跨章导航后章节渲染（loadBook）与划线恢复（IndexedDB）均为异步，
     // 需轮询等待目标 .bk-highlight 元素出现后再滚动定位。
@@ -226,9 +259,9 @@
     }
 
     /**
-     * 全文搜索命中定位：轮询等待目标章渲染完成后，滚动到包含最早命中词的
-     * 段落并闪烁提示（复用标记跳转的轮询与懒渲染兜底机制）。命中词在
-     * search() 中已 toLowerCase，段落比较走 ignoreCase 路径。
+     * 全文搜索命中定位：轮询等待目标章渲染完成后，滚动到包含该条结果的
+     * 命中位置的段落并闪烁提示（复用标记跳转的轮询与懒渲染兜底机制）。
+     * 命中词在 search() 中已 toLowerCase，段落比较走 ignoreCase 路径。
      * 定位失败（词未渲染/懒章兜底不适用）时静默降级为章开头，不低于现状。
      * @param {object} item 搜索结果项（bookId/chapterNum/rawTitle/hitTerm）
      * @param {number} tries 已轮询次数
@@ -243,10 +276,15 @@
             }, _JUMP_POLL_INTERVAL);
             return;
         }
-        if (_revealMarkParagraph(item.hitTerm, true)) return;
+        var probes = _searchHitProbes(item);
+        for (var p = 0; p < probes.length; p++) {
+            if (_revealMarkParagraph(probes[p], true)) return;
+        }
         if (tries >= _JUMP_POLL_MAX) return;
         if (tries >= _JUMP_LAZY_AT && (tries - _JUMP_LAZY_AT) % _JUMP_LAZY_RETRY === 0) {
-            _jumpLazyMark(item.hitTerm, true);
+            for (var lp = 0; lp < probes.length; lp++) {
+                if (_jumpLazyMark(probes[lp], true)) break;
+            }
         }
         _jumpTimer = setTimeout(function () {
             _scrollToSearchHit(item, tries + 1);
@@ -559,49 +597,38 @@
                         var hayCombined = hayTitle + ' ' + hayContent;
                         if (!_allMatch(hayCombined, terms)) continue;
 
-                        // 跳过已通过标题匹配添加的结果
+                        // 同一章的所有正文命中逐条列出（不再按章去重）
                         var chNum = ch.n;
-                        var dup = false;
-                        for (var r = 0; r < results.length; r++) {
-                            if (results[r].num === chNum) { dup = true; break; }
-                        }
-                        if (dup) continue;
+                        var hits = _collectSearchHits(ch.c, terms);
+                        for (var h = 0; h < hits.length; h++) {
+                            var hit = hits[h];
+                            var ctxFrom = Math.max(0, hit.pos - 30);
+                            var ctxTo = Math.min(ch.c.length, hit.pos + hit.term.length + 30);
+                            var context = (ctxFrom > 0 ? '\u2026' : '') +
+                                ch.c.substring(ctxFrom, ctxTo) +
+                                (ctxTo < ch.c.length ? '\u2026' : '');
+                            var probeEnd = Math.min(ch.c.length, hit.pos + 24);
+                            var beforeStart = Math.max(0, hit.pos - 12);
+                            var beforeEnd = Math.min(ch.c.length, hit.pos + hit.term.length + 4);
 
-                    // 提取上下文片段；同时记录最早命中词（点击结果跳转后定位用）
-                    var context = '';
-                    var hitTerm = '';
-                    if (hayContent) {
-                        var firstPos = -1;
-                        for (var t = 0; t < terms.length; t++) {
-                            var p = hayContent.indexOf(terms[t]);
-                            if (p !== -1 && (firstPos === -1 || p < firstPos)) {
-                                firstPos = p;
-                                hitTerm = terms[t];
-                            }
+                            results.push({
+                                id: 'toc-' + chNum + '-' + hit.pos,
+                                title: ch.t || ('\u7b2c' + chNum + '\u7ae0'),
+                                num: chNum,
+                                depth: 0,
+                                position: results.length,
+                                isActive: false,
+                                context: context,
+                                rawTitle: ch.t || '',
+                                hitTerm: hit.term,
+                                hitPos: hit.pos,
+                                hitProbe: ch.c.substring(hit.pos, probeEnd),
+                                hitBefore: ch.c.substring(beforeStart, beforeEnd),
+                                score: 1,
+                                chapterNum: chNum,
+                                bookId: bookId
+                            });
                         }
-                            if (firstPos !== -1) {
-                                var ctxFrom = Math.max(0, firstPos - 30);
-                                var ctxTo = Math.min(hayContent.length, firstPos + 30);
-                                context = (ctxFrom > 0 ? '\u2026' : '') +
-                                    ch.c.substring(ctxFrom, ctxTo) +
-                                    (ctxTo < hayContent.length ? '\u2026' : '');
-                            }
-                        }
-
-                        results.push({
-                            id: 'toc-' + chNum,
-                            title: ch.t || ('\u7b2c' + chNum + '\u7ae0'),
-                            num: chNum,
-                            depth: 0,
-                            position: results.length,
-                            isActive: false,
-                            context: context,
-                            rawTitle: ch.t || '',
-                            hitTerm: hitTerm || terms[0],
-                            score: 1,
-                            chapterNum: chNum,
-                            bookId: bookId
-                        });
                     }
 
                     // 按评分排序：标题匹配(score 2)优先

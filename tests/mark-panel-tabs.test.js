@@ -212,3 +212,39 @@ test('标记页签合并书签与标记，筛选含书签，页脚含统计与�
   win.BK.MarkPanel.close();
   dom.window.close();
 });
+
+// ═════════════════════════════════════════════════════════════════════════
+// F：旧内容索引重建后，目录搜索结果自动刷新
+// ═════════════════════════════════════════════════════════════════════════
+test('旧内容索引重建完成后，目录搜索自动重查当前关键词', async () => {
+  const dom = setup('<body></body>');
+  const win = setupPanel(dom);
+
+  win.BK.MarkPanel.open('toc');
+  await new Promise(r => setTimeout(r, 30));
+
+  let searchCalls = 0;
+  win.BK.MarkPanel._adapter.toc.search = function () {
+    searchCalls++;
+    const title = searchCalls === 1 ? '旧索引结果' : '新索引补全结果';
+    return Promise.resolve([{ num: 1, title: title, context: '命中片段' }]);
+  };
+  win.BK.MarkPanel._searchInput.value = '关键词';
+  win.BK.MarkPanel._onTocSearch('关键词');
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(searchCalls, 1);
+  assert.ok(
+    win.document.getElementById('bk-mp-pane-toc').textContent.indexOf('旧索引结果') >= 0
+  );
+
+  win.dispatchEvent(new win.CustomEvent('bk:content-index-rebuilt'));
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(searchCalls, 2, '旧索引重建完成后应自动重查目录搜索');
+  assert.ok(
+    win.document.getElementById('bk-mp-pane-toc').textContent.indexOf('新索引补全结果') >= 0,
+    '搜索结果应替换为重建索引后的结果'
+  );
+
+  win.BK.MarkPanel.close();
+  dom.window.close();
+});

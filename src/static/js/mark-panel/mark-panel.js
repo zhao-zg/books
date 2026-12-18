@@ -1340,5 +1340,15 @@
             }
         });
 
+        // 旧版内容索引后台重建完成：当前搜索结果可能来自不完整的旧索引，
+        // 重查当前关键词以补全目录搜索结果。
+        win.addEventListener('bk:content-index-rebuilt', function () {
+            MarkPanel._dirtyTabs.toc = true;
+            if (MarkPanel._isOpen && MarkPanel._activeTab === 'toc' &&
+                MarkPanel._searchInput && MarkPanel._searchInput.value.trim()) {
+                MarkPanel._onTocSearch(MarkPanel._searchInput.value);
+            }
+        });
+
     win.BK.MarkPanel = MarkPanel;
 })(window);
