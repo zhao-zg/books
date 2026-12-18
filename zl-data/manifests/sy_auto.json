@@ -1,0 +1,1506 @@
+{
+  "schema": 1,
+  "series": "sy_auto",
+  "books": [
+    {
+      "id": "sy_auto-001",
+      "file": "sy_auto/sy_auto-001.json",
+      "sha256": "37a589711542ba7bdb591899b7402bed6c3e2e6b4d626e4be4f467d770000955",
+      "size": 55908
+    },
+    {
+      "id": "sy_auto-002",
+      "file": "sy_auto/sy_auto-002.json",
+      "sha256": "06cb17bbbdb31d0ff30c083f850a79b74d6f79157009a0be17e68a67e60d7ee2",
+      "size": 70500
+    },
+    {
+      "id": "sy_auto-003",
+      "file": "sy_auto/sy_auto-003.json",
+      "sha256": "539a21cc5dc2e945296056fd7650ecfec1358b68db65c6d8e5ada90f5d529818",
+      "size": 144219
+    },
+    {
+      "id": "sy_auto-004",
+      "file": "sy_auto/sy_auto-004.json",
+      "sha256": "6f0d7284d065077da2e7dcf25d606b9c7f35a7054b3f93a89f2c49d70e691ff1",
+      "size": 153692
+    },
+    {
+      "id": "sy_auto-005",
+      "file": "sy_auto/sy_auto-005.json",
+      "sha256": "21da5dad502db59b9e52b202e862995863dcaf2d411c3059069debc820fb23dc",
+      "size": 26580
+    },
+    {
+      "id": "sy_auto-006",
+      "file": "sy_auto/sy_auto-006.json",
+      "sha256": "19989e1b37312ceaa118eea4ed8ab133cf150c3382cab626d9edd72a1e769767",
+      "size": 98976
+    },
+    {
+      "id": "sy_auto-007",
+      "file": "sy_auto/sy_auto-007.json",
+      "sha256": "f462f9ade5a1cf2253c8d9beaf1eccea942cd3b7a6b997d70819d24e7f44efe0",
+      "size": 25393
+    },
+    {
+      "id": "sy_auto-008",
+      "file": "sy_auto/sy_auto-008.json",
+      "sha256": "0bbbe3e49a283d2a85924b75f66e58736d8c4a0eb7e1ff9b51237d7db62ac928",
+      "size": 56041
+    },
+    {
+      "id": "sy_auto-009",
+      "file": "sy_auto/sy_auto-009.json",
+      "sha256": "eb5cdbd0e131afa7c6e218449841b12e264d2129144f2a04b641cf1a8ff3cbea",
+      "size": 52440
+    },
+    {
+      "id": "sy_auto-010",
+      "file": "sy_auto/sy_auto-010.json",
+      "sha256": "611b34668d5b9d3d14511574d848b0d8813d4c1d7318c9afacf2e965d33a9596",
+      "size": 65427
+    },
+    {
+      "id": "sy_auto-011",
+      "file": "sy_auto/sy_auto-011.json",
+      "sha256": "41508c9ddbe1d27d17cacf86fd7a004461409226d9f85741b27d8233f2bafbe0",
+      "size": 87138
+    },
+    {
+      "id": "sy_auto-012",
+      "file": "sy_auto/sy_auto-012.json",
+      "sha256": "a6bf89b325fe182dcab71b0b871bbe6615b7b2dce92bbf7f4aa888e556bda9cd",
+      "size": 174709
+    },
+    {
+      "id": "sy_auto-013",
+      "file": "sy_auto/sy_auto-013.json",
+      "sha256": "c923c2422bf3321f1db2a038cc7ec7497eb4d371953cad3276f8e678b0517ace",
+      "size": 83662
+    },
+    {
+      "id": "sy_auto-014",
+      "file": "sy_auto/sy_auto-014.json",
+      "sha256": "6d3a9b81561d521f7c8c3102d6b61c71104fef0c24c8fc8e440a56511167c875",
+      "size": 205699
+    },
+    {
+      "id": "sy_auto-015",
+      "file": "sy_auto/sy_auto-015.json",
+      "sha256": "701cbb1383e9a7a4013cd8df379ab7a89b0defac883b084fe68b152c400de424",
+      "size": 170778
+    },
+    {
+      "id": "sy_auto-016",
+      "file": "sy_auto/sy_auto-016.json",
+      "sha256": "2b9b775814d74d2df6f0986c0241b93dfd2b3b03040ced9f16aa37625a67c1e0",
+      "size": 52006
+    },
+    {
+      "id": "sy_auto-017",
+      "file": "sy_auto/sy_auto-017.json",
+      "sha256": "7af1047179c01901985d1114b08ff005885e2ae311fd05779486b4242fb03435",
+      "size": 85566
+    },
+    {
+      "id": "sy_auto-018",
+      "file": "sy_auto/sy_auto-018.json",
+      "sha256": "8f85e24e9c8ef71a3748e39e47629d48473c8be39cdfc31943d80ab23ab9a09f",
+      "size": 83103
+    },
+    {
+      "id": "sy_auto-019",
+      "file": "sy_auto/sy_auto-019.json",
+      "sha256": "83a7dcc6a6fd818902a316ab428c5caa20bb250606e86f445fafdd792a5ea9fe",
+      "size": 75841
+    },
+    {
+      "id": "sy_auto-020",
+      "file": "sy_auto/sy_auto-020.json",
+      "sha256": "1961c69592a77fd8eccf3b6e37055632bf4a08182b14fe0fad97b5be83b5fc00",
+      "size": 86606
+    },
+    {
+      "id": "sy_auto-021",
+      "file": "sy_auto/sy_auto-021.json",
+      "sha256": "3bfe756079a8292dd0b34603171f038f28390d071ad8f9889e879cb791508876",
+      "size": 53119
+    },
+    {
+      "id": "sy_auto-022",
+      "file": "sy_auto/sy_auto-022.json",
+      "sha256": "d6fcf544c92b46708e35ca7d3d777c7625f1d2cb3c830c0f6ed0f1600d0aa045",
+      "size": 94228
+    },
+    {
+      "id": "sy_auto-023",
+      "file": "sy_auto/sy_auto-023.json",
+      "sha256": "4523f466b2ecaee1e7fc2ef9792ca47e8e7a64e1011c67f3182186aedb641cc1",
+      "size": 31543
+    },
+    {
+      "id": "sy_auto-024",
+      "file": "sy_auto/sy_auto-024.json",
+      "sha256": "3f89b9b4eae639fda1e14c94d21a2ad2e1708dfdf03d750a1257a7c96eda8e0b",
+      "size": 102833
+    },
+    {
+      "id": "sy_auto-025",
+      "file": "sy_auto/sy_auto-025.json",
+      "sha256": "4cbd2c2886b92aefa633c5eaa08e99692a956e8c9e849d7923923cb2b9317c26",
+      "size": 96782
+    },
+    {
+      "id": "sy_auto-026",
+      "file": "sy_auto/sy_auto-026.json",
+      "sha256": "68a6102a0ff617e246026f124a1cac8d463c2953faf85e4906d95709b28ecae5",
+      "size": 91969
+    },
+    {
+      "id": "sy_auto-027",
+      "file": "sy_auto/sy_auto-027.json",
+      "sha256": "3eae846c2703296188f926ed49a813911f6aa69682f0a515e8632af70cc15f94",
+      "size": 93679
+    },
+    {
+      "id": "sy_auto-028",
+      "file": "sy_auto/sy_auto-028.json",
+      "sha256": "26820bbf713a050285ded9328204faebaf14801b30d62f2139908bcee499cee8",
+      "size": 88937
+    },
+    {
+      "id": "sy_auto-029",
+      "file": "sy_auto/sy_auto-029.json",
+      "sha256": "e264c9b32bbaa0c0e091c0c1630642c7f582efd3c2d86904c3be7aee8f2a5e04",
+      "size": 83358
+    },
+    {
+      "id": "sy_auto-030",
+      "file": "sy_auto/sy_auto-030.json",
+      "sha256": "06810bcf84cd354f42b8d8726f1d4b7b704f9fe9657aa5069e49c2255051b4a2",
+      "size": 73280
+    },
+    {
+      "id": "sy_auto-031",
+      "file": "sy_auto/sy_auto-031.json",
+      "sha256": "474ed557a61faf2d8b9cef2bc6f441ce837771ae3417549418cb01dc7712eed8",
+      "size": 58999
+    },
+    {
+      "id": "sy_auto-032",
+      "file": "sy_auto/sy_auto-032.json",
+      "sha256": "b422dee005122529f3203aca3c8de29ceedc4dca555c98b1efd75d5096735968",
+      "size": 54772
+    },
+    {
+      "id": "sy_auto-033",
+      "file": "sy_auto/sy_auto-033.json",
+      "sha256": "e4bb60ffd9e5dd0eb111f946d50d6ef5d496d2280f58a4c5562d5a7b0c1b8357",
+      "size": 74960
+    },
+    {
+      "id": "sy_auto-034",
+      "file": "sy_auto/sy_auto-034.json",
+      "sha256": "8c80de4aec4a2fe3955361a3c901d600c7e9f3212bf983a5b5211e3dfea6882c",
+      "size": 72068
+    },
+    {
+      "id": "sy_auto-035",
+      "file": "sy_auto/sy_auto-035.json",
+      "sha256": "2ab3a19b714d51a5d9244fce8891e207ca528acec869265624d00f73a0cb6f75",
+      "size": 73168
+    },
+    {
+      "id": "sy_auto-036",
+      "file": "sy_auto/sy_auto-036.json",
+      "sha256": "3597a1c894e73ab414bfbc862eb74896079e18cba111ace7f477d034a43e31e7",
+      "size": 52885
+    },
+    {
+      "id": "sy_auto-037",
+      "file": "sy_auto/sy_auto-037.json",
+      "sha256": "59c9fa088ada8902244e404f4e0d2b5986ccb03d62213e66f81846d0dae3189c",
+      "size": 73482
+    },
+    {
+      "id": "sy_auto-038",
+      "file": "sy_auto/sy_auto-038.json",
+      "sha256": "4c1292c2e130d1ed0ca0423215102e14e1593815e046f8b46e3f3b4f5d67bf90",
+      "size": 158743
+    },
+    {
+      "id": "sy_auto-039",
+      "file": "sy_auto/sy_auto-039.json",
+      "sha256": "10e14787b653eebfa94a833f7e4f773a8ef865ee6bd903bc6f31b49b21fbd5c1",
+      "size": 132654
+    },
+    {
+      "id": "sy_auto-040",
+      "file": "sy_auto/sy_auto-040.json",
+      "sha256": "f541592f0244844f87bf9e43ec68712f871f13e69d3f9294f7ace42a7f07e43e",
+      "size": 84193
+    },
+    {
+      "id": "sy_auto-041",
+      "file": "sy_auto/sy_auto-041.json",
+      "sha256": "71f38b893eb4e80d18a1428987282f58041e292be3778de876d9340bc4465b0d",
+      "size": 180750
+    },
+    {
+      "id": "sy_auto-042",
+      "file": "sy_auto/sy_auto-042.json",
+      "sha256": "932d4350ecfe55935dd00d75fb5fca1d5e24cdaadc5207bf80535a75219f3a97",
+      "size": 83172
+    },
+    {
+      "id": "sy_auto-043",
+      "file": "sy_auto/sy_auto-043.json",
+      "sha256": "8461bf0964cc83543d334c086a640f694c190ca4e1ec4832a0576865939ec862",
+      "size": 179228
+    },
+    {
+      "id": "sy_auto-044",
+      "file": "sy_auto/sy_auto-044.json",
+      "sha256": "fe07f28d40a1e283ed32128c650bf530c73e05cfd186aa0ea07d43f018c4b8e7",
+      "size": 201537
+    },
+    {
+      "id": "sy_auto-045",
+      "file": "sy_auto/sy_auto-045.json",
+      "sha256": "52468d8dd6b9fb4d59a81a0b1274704bf595eeef316042807e23734865eb6928",
+      "size": 74768
+    },
+    {
+      "id": "sy_auto-046",
+      "file": "sy_auto/sy_auto-046.json",
+      "sha256": "3814935ec23b9efc62bea0ddc4811d1b2dc6e3491d3cf4d44f1c192f406ae0b0",
+      "size": 129770
+    },
+    {
+      "id": "sy_auto-047",
+      "file": "sy_auto/sy_auto-047.json",
+      "sha256": "9d2ea74cffdf1ab1e6effd2dad90270cb297c8a1157c0ad440db13723c0d5a21",
+      "size": 74009
+    },
+    {
+      "id": "sy_auto-048",
+      "file": "sy_auto/sy_auto-048.json",
+      "sha256": "bffd6f10d5612c3da1ffe99375b50281163fc9bbd5ced3b0ed0912125456472f",
+      "size": 73689
+    },
+    {
+      "id": "sy_auto-049",
+      "file": "sy_auto/sy_auto-049.json",
+      "sha256": "b6e9606e2d7054cc585fab14f591513391f2a6b81eb48ed5ff09642d251ae94a",
+      "size": 75573
+    },
+    {
+      "id": "sy_auto-050",
+      "file": "sy_auto/sy_auto-050.json",
+      "sha256": "60d803b7f7a63698482ed3b1aabca6901c2a10562ac651054e2c1cfb2b16d9f3",
+      "size": 70835
+    },
+    {
+      "id": "sy_auto-051",
+      "file": "sy_auto/sy_auto-051.json",
+      "sha256": "f6b0e247830fc6428283179bb0d4268331a5a1825927ee920649ce4e4d4fa1df",
+      "size": 168646
+    },
+    {
+      "id": "sy_auto-052",
+      "file": "sy_auto/sy_auto-052.json",
+      "sha256": "eb9f5ca68e4437d779f149e766480c9a4c1d92f3945746c1ec218c2493ac13a8",
+      "size": 164415
+    },
+    {
+      "id": "sy_auto-053",
+      "file": "sy_auto/sy_auto-053.json",
+      "sha256": "28a63cd03d429d784bae690cd739c6063573a8832353df8c0a8b1ca5fb8c65b6",
+      "size": 80969
+    },
+    {
+      "id": "sy_auto-054",
+      "file": "sy_auto/sy_auto-054.json",
+      "sha256": "7c9d8d9b5b3b1c55cb0bb63e2591c3a0db0aeaf9acef3a0b3bc94843c299a9f4",
+      "size": 84625
+    },
+    {
+      "id": "sy_auto-055",
+      "file": "sy_auto/sy_auto-055.json",
+      "sha256": "ecb32ea6ed9f1ede32ba745c032a2830f07ba32a378009fd30ddb383d8d9ea80",
+      "size": 77789
+    },
+    {
+      "id": "sy_auto-056",
+      "file": "sy_auto/sy_auto-056.json",
+      "sha256": "4a8f8b02c13c931a67ac1f3d6ba7363936054b1833b008632641c5f83cca4959",
+      "size": 79074
+    },
+    {
+      "id": "sy_auto-057",
+      "file": "sy_auto/sy_auto-057.json",
+      "sha256": "d6dae91e117090ee8d9ecc267572c6c511af147cb4832407038fc02433161e2e",
+      "size": 74884
+    },
+    {
+      "id": "sy_auto-058",
+      "file": "sy_auto/sy_auto-058.json",
+      "sha256": "f3dd2387e5f68df2c626fb4ed07e840e4beabb538949185485550cd74624d1e7",
+      "size": 90402
+    },
+    {
+      "id": "sy_auto-059",
+      "file": "sy_auto/sy_auto-059.json",
+      "sha256": "3adab0962a3ec548bce55e166ecb504fb6a8be9dfed5c4e2daed593cd2faa8d0",
+      "size": 74394
+    },
+    {
+      "id": "sy_auto-060",
+      "file": "sy_auto/sy_auto-060.json",
+      "sha256": "47a5676c84d6dd255887ca0b4eccc61c9351dabda05e74668961b657e4eab1f6",
+      "size": 81717
+    },
+    {
+      "id": "sy_auto-061",
+      "file": "sy_auto/sy_auto-061.json",
+      "sha256": "f1d53a00dcbf053485f3ab29511d70c4105c5faab71c938ed8dcecff54b19d2c",
+      "size": 75175
+    },
+    {
+      "id": "sy_auto-062",
+      "file": "sy_auto/sy_auto-062.json",
+      "sha256": "8af6250f16fb6ccb4cfed895dc6707457fdf2620c9be82ea936fe3fb14cc51b9",
+      "size": 317367
+    },
+    {
+      "id": "sy_auto-063",
+      "file": "sy_auto/sy_auto-063.json",
+      "sha256": "b45efc6d77a392a61c92b55ef96e4400b66a3a7c540f269e31d21b9ab46fd76e",
+      "size": 262960
+    },
+    {
+      "id": "sy_auto-064",
+      "file": "sy_auto/sy_auto-064.json",
+      "sha256": "1d666759f591d8675d69da352d5fef2375acca5c9f2bde9c74fa9576cab1f000",
+      "size": 276596
+    },
+    {
+      "id": "sy_auto-065",
+      "file": "sy_auto/sy_auto-065.json",
+      "sha256": "6cc88839c4f36b1f52225b15a9ded14c1d3939ed1b4eaff270ebefa593c8fa37",
+      "size": 358028
+    },
+    {
+      "id": "sy_auto-066",
+      "file": "sy_auto/sy_auto-066.json",
+      "sha256": "c95b455e49636341c4149ae5218f6f4843a26ee418d07f5221f6f04887789662",
+      "size": 532395
+    },
+    {
+      "id": "sy_auto-067",
+      "file": "sy_auto/sy_auto-067.json",
+      "sha256": "a8afbd84707d1db972b2abceab8ad6a37e45475e2d8699d1851cf0e13d6ba108",
+      "size": 131588
+    },
+    {
+      "id": "sy_auto-068",
+      "file": "sy_auto/sy_auto-068.json",
+      "sha256": "2fecef703ca50779c48c5beab9f1af1d8431c91153a01e9e2a6a28218efc1d24",
+      "size": 199993
+    },
+    {
+      "id": "sy_auto-069",
+      "file": "sy_auto/sy_auto-069.json",
+      "sha256": "b4f237bce8f3fa1253dc719c04550ee0762e72b82b8ed96b065be4eea19c8cbd",
+      "size": 408355
+    },
+    {
+      "id": "sy_auto-070",
+      "file": "sy_auto/sy_auto-070.json",
+      "sha256": "067ffb8938ba9989bda4188464f1db54960c4a03472e71aad472ee57672076d3",
+      "size": 90828
+    },
+    {
+      "id": "sy_auto-071",
+      "file": "sy_auto/sy_auto-071.json",
+      "sha256": "1c1f9e964d01cc079c6636760b35ad202393fda7f371d045ebdcba96a4e73a01",
+      "size": 161655
+    },
+    {
+      "id": "sy_auto-072",
+      "file": "sy_auto/sy_auto-072.json",
+      "sha256": "f17c6300cde3aa5406fa7f1304d461567bea5b5e24f5726337957a3654d3fbaf",
+      "size": 391797
+    },
+    {
+      "id": "sy_auto-073",
+      "file": "sy_auto/sy_auto-073.json",
+      "sha256": "d3cdf1577cb555d85093d72886243da4a22689b6c1225085b5b980d32553a11d",
+      "size": 233138
+    },
+    {
+      "id": "sy_auto-074",
+      "file": "sy_auto/sy_auto-074.json",
+      "sha256": "77dc7fdde87b7c7ca2f5d40ef7c18a904532bcdf13297b8811c27f8965565f2a",
+      "size": 143749
+    },
+    {
+      "id": "sy_auto-075",
+      "file": "sy_auto/sy_auto-075.json",
+      "sha256": "6a0f096c8e3a5b48496f7a52bc1f35cab1949910d7252e6bad7577724d1c8dc4",
+      "size": 206419
+    },
+    {
+      "id": "sy_auto-076",
+      "file": "sy_auto/sy_auto-076.json",
+      "sha256": "f951b065af4db0c77d6d22d95806e90cfe0671cbbc72e2075e69b81a89245255",
+      "size": 551426
+    },
+    {
+      "id": "sy_auto-077",
+      "file": "sy_auto/sy_auto-077.json",
+      "sha256": "2d73b6a6cfc9d12d314cd07cee2727e4d163052693f0885df32028443fcd71fd",
+      "size": 197059
+    },
+    {
+      "id": "sy_auto-078",
+      "file": "sy_auto/sy_auto-078.json",
+      "sha256": "8493b1fd08b91703b73ca5371938e7d29c75e5b59582a829160c0a28a0a98d2e",
+      "size": 20446
+    },
+    {
+      "id": "sy_auto-079",
+      "file": "sy_auto/sy_auto-079.json",
+      "sha256": "ff9498d2d6ca9202a9b9973b8e9475f9f11150f6fc3a4cb1155b0c95b9074c5e",
+      "size": 38396
+    },
+    {
+      "id": "sy_auto-080",
+      "file": "sy_auto/sy_auto-080.json",
+      "sha256": "6f71fd873ab03ca03ad24bc3208697074cac9dd75ea958a65de5fff4a45710d3",
+      "size": 102718
+    },
+    {
+      "id": "sy_auto-081",
+      "file": "sy_auto/sy_auto-081.json",
+      "sha256": "e7f7fd49161223c601e861c37db98b046cbcaa3be7a669b795eb959a5c42b30b",
+      "size": 433264
+    },
+    {
+      "id": "sy_auto-082",
+      "file": "sy_auto/sy_auto-082.json",
+      "sha256": "c148a65629aa37b7b9a80da10b05504ac9d5b8d30ac6bf428d60fb072f509c33",
+      "size": 848871
+    },
+    {
+      "id": "sy_auto-083",
+      "file": "sy_auto/sy_auto-083.json",
+      "sha256": "ab2b67db9376854acd5a6c48cd46628e26cdffc1662ee0ec695c20c20d8db98e",
+      "size": 520464
+    },
+    {
+      "id": "sy_auto-084",
+      "file": "sy_auto/sy_auto-084.json",
+      "sha256": "4b41965de6128b92536570f11fb35d1fe213aae83b0ef9749a4c052ae3ace26a",
+      "size": 188668
+    },
+    {
+      "id": "sy_auto-085",
+      "file": "sy_auto/sy_auto-085.json",
+      "sha256": "fade6ade06cc589c1bb4f43af723faeb7224ecf0428cc89874c122680bef092d",
+      "size": 156446
+    },
+    {
+      "id": "sy_auto-086",
+      "file": "sy_auto/sy_auto-086.json",
+      "sha256": "f932a2f6fbcee1c88f7aafebc6d4bb9c5395f8dc51d1695af966c563e4bc08d9",
+      "size": 86619
+    },
+    {
+      "id": "sy_auto-087",
+      "file": "sy_auto/sy_auto-087.json",
+      "sha256": "3fd03546b8797bc55fdf26198e8c48d4d88900f2aa29f38d1521aa99ec4fa380",
+      "size": 24916
+    },
+    {
+      "id": "sy_auto-088",
+      "file": "sy_auto/sy_auto-088.json",
+      "sha256": "dd0e6627224e8e9a2eafb4e61137db24aa3726e57d4bfe5ae7b0a345f44b1149",
+      "size": 659937
+    },
+    {
+      "id": "sy_auto-089",
+      "file": "sy_auto/sy_auto-089.json",
+      "sha256": "30469f26c47342c3d7d5168bcaee5b135c192c116fb0e648dcbbd4fcf9966420",
+      "size": 133294
+    },
+    {
+      "id": "sy_auto-090",
+      "file": "sy_auto/sy_auto-090.json",
+      "sha256": "1bd8cdfc0c1e59ef5d4e1d110732fbdb3f061e219d2a048d58d3afd646f6775f",
+      "size": 90563
+    },
+    {
+      "id": "sy_auto-091",
+      "file": "sy_auto/sy_auto-091.json",
+      "sha256": "9b9c8e5026989d2a7c5b624a482953b898e453ec0e784bc80834449776a5caad",
+      "size": 105307
+    },
+    {
+      "id": "sy_auto-092",
+      "file": "sy_auto/sy_auto-092.json",
+      "sha256": "f2eae5d4cf7d58496b7ac964cb56a0401b5d42819f27acad356fc566fcc86c6e",
+      "size": 162023
+    },
+    {
+      "id": "sy_auto-093",
+      "file": "sy_auto/sy_auto-093.json",
+      "sha256": "7033e06b3c35baddd9f0bdbd8704263d3a1240710adf4a4e4c4e008a4b6e3fe0",
+      "size": 107665
+    },
+    {
+      "id": "sy_auto-094",
+      "file": "sy_auto/sy_auto-094.json",
+      "sha256": "e1033fbf20969b60f4220de3763d08fde468219de51831306cf15b4fc20149bd",
+      "size": 187832
+    },
+    {
+      "id": "sy_auto-095",
+      "file": "sy_auto/sy_auto-095.json",
+      "sha256": "47cbe58ca62b297f192a409de890246eb12a2ae776f4aebc10b41b20e5d7bbd1",
+      "size": 92477
+    },
+    {
+      "id": "sy_auto-096",
+      "file": "sy_auto/sy_auto-096.json",
+      "sha256": "ec355b8a9c78ce83d7a3d068c2a5554f57ed9c7bb531737fcf2ab3183dbe68d0",
+      "size": 132555
+    },
+    {
+      "id": "sy_auto-097",
+      "file": "sy_auto/sy_auto-097.json",
+      "sha256": "b7d93c4afd4d430ffc892f8955714c84841b639d65e51619cd91ac406b9e525c",
+      "size": 91229
+    },
+    {
+      "id": "sy_auto-098",
+      "file": "sy_auto/sy_auto-098.json",
+      "sha256": "9153e0f7c399702ceab5d0c41fc78d2ed0aeac8b8b4ec6abc446840a13f1dbdf",
+      "size": 96437
+    },
+    {
+      "id": "sy_auto-099",
+      "file": "sy_auto/sy_auto-099.json",
+      "sha256": "3b1ecad8434c24d0363e0334f290a0ec18da6028e9da8fd75772571ecd282cd9",
+      "size": 101230
+    },
+    {
+      "id": "sy_auto-100",
+      "file": "sy_auto/sy_auto-100.json",
+      "sha256": "973279c963dfb63c87241c37537d03af193c52f715b3c4db0b425f186babdf32",
+      "size": 182571
+    },
+    {
+      "id": "sy_auto-101",
+      "file": "sy_auto/sy_auto-101.json",
+      "sha256": "33b942ea1174bc67c29ecbf52d2e1c4f7cf62307fba33d0fc87770e58f6c4b4d",
+      "size": 84943
+    },
+    {
+      "id": "sy_auto-102",
+      "file": "sy_auto/sy_auto-102.json",
+      "sha256": "7b06f984016ca34c35cdf16328a15c955691600d36a4923f2b6eab67bbd63a12",
+      "size": 231220
+    },
+    {
+      "id": "sy_auto-103",
+      "file": "sy_auto/sy_auto-103.json",
+      "sha256": "342a8100ce374278d9e6dae3045542fb56714f04a188d3335eb45b8200edb202",
+      "size": 137804
+    },
+    {
+      "id": "sy_auto-104",
+      "file": "sy_auto/sy_auto-104.json",
+      "sha256": "8c2d4ef8b71d6bc9286706fe3ce6093c077befb0ce68336b66a0eadb2fb440c9",
+      "size": 215863
+    },
+    {
+      "id": "sy_auto-105",
+      "file": "sy_auto/sy_auto-105.json",
+      "sha256": "279426de5e7bb2ea40fbae3a944390aea3eae179d2a2e922706b38f7bec01a19",
+      "size": 139777
+    },
+    {
+      "id": "sy_auto-106",
+      "file": "sy_auto/sy_auto-106.json",
+      "sha256": "470ff1a3bf434114d8b50b3b35f39af2b4045f7011dbee9ca7415b841c890560",
+      "size": 63698
+    },
+    {
+      "id": "sy_auto-107",
+      "file": "sy_auto/sy_auto-107.json",
+      "sha256": "d121799869bd26ef20a8c76a101e7bd21b1bc7459a3cd7f1f5d393c81d0da910",
+      "size": 120634
+    },
+    {
+      "id": "sy_auto-108",
+      "file": "sy_auto/sy_auto-108.json",
+      "sha256": "a46b6d4e04c70c73b62f0bfa2ce45984300567185fa998a12c675b927f3b52eb",
+      "size": 130692
+    },
+    {
+      "id": "sy_auto-109",
+      "file": "sy_auto/sy_auto-109.json",
+      "sha256": "1e0fdbc99107c10df2d7f068d52cbf6b9376d6e239f5d7833b3a23e8a2aad315",
+      "size": 143831
+    },
+    {
+      "id": "sy_auto-110",
+      "file": "sy_auto/sy_auto-110.json",
+      "sha256": "2ba24cbfc1da59bdde771324f426d2c1f60911b6ba8d4f542ae7db8884297658",
+      "size": 119764
+    },
+    {
+      "id": "sy_auto-111",
+      "file": "sy_auto/sy_auto-111.json",
+      "sha256": "05860a471bf2580efce9cbb6d28a00eff12143a40ad2d48afed9613bf3651508",
+      "size": 88300
+    },
+    {
+      "id": "sy_auto-112",
+      "file": "sy_auto/sy_auto-112.json",
+      "sha256": "2863b81397e06b972ae1284e6a79eec1e8502c6d07473019a47a6b687d64d7e7",
+      "size": 55926
+    },
+    {
+      "id": "sy_auto-113",
+      "file": "sy_auto/sy_auto-113.json",
+      "sha256": "79c4886b170a2b8b185224df557f476cec73008f940f47cebf4fe974729daa02",
+      "size": 273937
+    },
+    {
+      "id": "sy_auto-114",
+      "file": "sy_auto/sy_auto-114.json",
+      "sha256": "28cab5270c1b5db18464eb5ab100b001401af9efcce286aaab3076295794af54",
+      "size": 146190
+    },
+    {
+      "id": "sy_auto-115",
+      "file": "sy_auto/sy_auto-115.json",
+      "sha256": "eb88cbff451b2956f6d1126d924ab4cb677111ff2882f67a60cf01222b864fc7",
+      "size": 182052
+    },
+    {
+      "id": "sy_auto-116",
+      "file": "sy_auto/sy_auto-116.json",
+      "sha256": "038a2dc9768cea7af18e38613889d69d7f4867219e918d2b5fd56ec9fee462b4",
+      "size": 82263
+    },
+    {
+      "id": "sy_auto-117",
+      "file": "sy_auto/sy_auto-117.json",
+      "sha256": "a38924a2f2e13ba217c9ae3e56a46a7daedee6044d37730e93d92a9f4e05df95",
+      "size": 153674
+    },
+    {
+      "id": "sy_auto-118",
+      "file": "sy_auto/sy_auto-118.json",
+      "sha256": "56efedfcdf19de370d3ea1ca1e0270f002e66f338470b9f1ba49d3b58103d8fd",
+      "size": 112809
+    },
+    {
+      "id": "sy_auto-119",
+      "file": "sy_auto/sy_auto-119.json",
+      "sha256": "f55f15bc4db263a5e91ddb34e67e291e335a5e333475769ef26b09a4e8f7e8ca",
+      "size": 98265
+    },
+    {
+      "id": "sy_auto-120",
+      "file": "sy_auto/sy_auto-120.json",
+      "sha256": "39cd2ba0f1e335c5d8af97c70bcdf8d9ec62827eb33b59b27031a1e868d8052b",
+      "size": 165195
+    },
+    {
+      "id": "sy_auto-121",
+      "file": "sy_auto/sy_auto-121.json",
+      "sha256": "87f720e2edaa485ef14c2040a4b8b0fe7b92ef5b4b2f35845da7345dea926882",
+      "size": 334189
+    },
+    {
+      "id": "sy_auto-122",
+      "file": "sy_auto/sy_auto-122.json",
+      "sha256": "11f98ede7b1295361c3beef3a0213f6b60ff7d7618a20a7cb11f13dccca163d5",
+      "size": 123519
+    },
+    {
+      "id": "sy_auto-123",
+      "file": "sy_auto/sy_auto-123.json",
+      "sha256": "e34fa8bf862e825a99fd9fb022cffade6a5209537d4ba5167b47f185e109f705",
+      "size": 57487
+    },
+    {
+      "id": "sy_auto-124",
+      "file": "sy_auto/sy_auto-124.json",
+      "sha256": "be49f9dd05ec0ad210b21c8d471399b0eac44b168cce2a7c5298bd74cd3c739b",
+      "size": 90591
+    },
+    {
+      "id": "sy_auto-125",
+      "file": "sy_auto/sy_auto-125.json",
+      "sha256": "c019d884a16f0b07f654f80b2bcbeefc8133d7917377aa2c6066b644cb6ad0a6",
+      "size": 276104
+    },
+    {
+      "id": "sy_auto-126",
+      "file": "sy_auto/sy_auto-126.json",
+      "sha256": "f54a85a0fce1996d976fcd4254d1d1ff30be15eabc1bb665912d1df0ea5e445e",
+      "size": 107506
+    },
+    {
+      "id": "sy_auto-127",
+      "file": "sy_auto/sy_auto-127.json",
+      "sha256": "dd7cf0bc49687cbc2951509e27708c9adf8265f8dcfee8237ebbec89002b41a9",
+      "size": 138536
+    },
+    {
+      "id": "sy_auto-128",
+      "file": "sy_auto/sy_auto-128.json",
+      "sha256": "9a47e9a5f051e154b773811bef5f800698cefbe32da52289d96c69ed8e7cd2f6",
+      "size": 24310
+    },
+    {
+      "id": "sy_auto-129",
+      "file": "sy_auto/sy_auto-129.json",
+      "sha256": "de74b6c5496bced12407f0ee35cdc1cb75100719917745536bf09b7cdb364ac5",
+      "size": 170738
+    },
+    {
+      "id": "sy_auto-130",
+      "file": "sy_auto/sy_auto-130.json",
+      "sha256": "f552cfe7c9bf77313f04658de9532e482a09ad1109332e061dd7b09287f43c28",
+      "size": 67914
+    },
+    {
+      "id": "sy_auto-131",
+      "file": "sy_auto/sy_auto-131.json",
+      "sha256": "8901feac8859eb44dbbe68e0a5dcef54089add6b2d77e9d591cc5ca37bad5619",
+      "size": 169278
+    },
+    {
+      "id": "sy_auto-132",
+      "file": "sy_auto/sy_auto-132.json",
+      "sha256": "205b2d27eb6696d4562cdecd78e0e0dafce010d6a7fa34abe3fcf2c561eb9039",
+      "size": 153319
+    },
+    {
+      "id": "sy_auto-133",
+      "file": "sy_auto/sy_auto-133.json",
+      "sha256": "e09ad1aba76ba80cd402a59c47454d04cfe9989798d85706a0b0931ad2ed391e",
+      "size": 32466
+    },
+    {
+      "id": "sy_auto-134",
+      "file": "sy_auto/sy_auto-134.json",
+      "sha256": "6fc90492fe739e3bd4e811728466632ee4d39c461e4654c4a1ebae7b15e11268",
+      "size": 325749
+    },
+    {
+      "id": "sy_auto-135",
+      "file": "sy_auto/sy_auto-135.json",
+      "sha256": "4ecf9078f1989ae8a56f5d4b7be332185667781fbbab44ad8e8ced8ffa21aff8",
+      "size": 86009
+    },
+    {
+      "id": "sy_auto-136",
+      "file": "sy_auto/sy_auto-136.json",
+      "sha256": "54e04e405f5b7978d36a5b13b63a07f2da1c9fd3cf33792d1aba668d6a692551",
+      "size": 216097
+    },
+    {
+      "id": "sy_auto-137",
+      "file": "sy_auto/sy_auto-137.json",
+      "sha256": "67ee4ec75f0e05af3eeb0ef13ff54fd3f8a37250725a6021e8644617982c250a",
+      "size": 101720
+    },
+    {
+      "id": "sy_auto-138",
+      "file": "sy_auto/sy_auto-138.json",
+      "sha256": "1a96709f0c7aa5d78d9401641d81a7b0d56778dc872ffb9798e4c568fe3527d7",
+      "size": 250987
+    },
+    {
+      "id": "sy_auto-139",
+      "file": "sy_auto/sy_auto-139.json",
+      "sha256": "30eeba0523b354ab46f1f942cc38c2a948ca9875726b6d3cb87af9f543ac3e68",
+      "size": 123188
+    },
+    {
+      "id": "sy_auto-140",
+      "file": "sy_auto/sy_auto-140.json",
+      "sha256": "2bf2b63d741439e787e2e840fb9ffbc70ba51ea3541f8dda4c9b66eed4731eea",
+      "size": 278745
+    },
+    {
+      "id": "sy_auto-141",
+      "file": "sy_auto/sy_auto-141.json",
+      "sha256": "d7145c0c9c5e358631fa491c8a8bed5885ddec460e85cea5b52a4460cac8f1d5",
+      "size": 132350
+    },
+    {
+      "id": "sy_auto-142",
+      "file": "sy_auto/sy_auto-142.json",
+      "sha256": "a74dd4a898dff227bc9e3c20b2bb6f4a95fca89dde5df7b0166cf787824c68df",
+      "size": 68442
+    },
+    {
+      "id": "sy_auto-143",
+      "file": "sy_auto/sy_auto-143.json",
+      "sha256": "1de7bbc0396e14b349647a270647a87fa5cd0b806fede7abce99bdf1e8c8b134",
+      "size": 50054
+    },
+    {
+      "id": "sy_auto-144",
+      "file": "sy_auto/sy_auto-144.json",
+      "sha256": "38470c3762cda3141f74284d1ab4aef89ac8d8e1cf86dd0d816856c392a82745",
+      "size": 22616
+    },
+    {
+      "id": "sy_auto-145",
+      "file": "sy_auto/sy_auto-145.json",
+      "sha256": "5ce16c18e37fe59fbcbb4a860a4d8fa7444fe3f1afbf3cff5b0216cd455b2166",
+      "size": 32192
+    },
+    {
+      "id": "sy_auto-146",
+      "file": "sy_auto/sy_auto-146.json",
+      "sha256": "e6cdc69e894fc3ed70047140ad7d2f94f1719901b4a5697c7428319a79b6b8bc",
+      "size": 43733
+    },
+    {
+      "id": "sy_auto-147",
+      "file": "sy_auto/sy_auto-147.json",
+      "sha256": "2835317b1d5b5f7b8dc6b38191287748fcf930490fa94aeaad8d4aae84887aae",
+      "size": 42180
+    },
+    {
+      "id": "sy_auto-148",
+      "file": "sy_auto/sy_auto-148.json",
+      "sha256": "9619f7c6a537cffcf26417066d283315c75808675809d7700b2a617475d0c1d2",
+      "size": 38152
+    },
+    {
+      "id": "sy_auto-149",
+      "file": "sy_auto/sy_auto-149.json",
+      "sha256": "d528b393ede68f758f676db81b6a76bd2b69ad4a1323de002ae6ba2718856cca",
+      "size": 555166
+    },
+    {
+      "id": "sy_auto-150",
+      "file": "sy_auto/sy_auto-150.json",
+      "sha256": "7e4e6072a68e532d8a2a3846b1e6bcc22f75b981b98c344e9bb073f5a0394a9c",
+      "size": 110901
+    },
+    {
+      "id": "sy_auto-151",
+      "file": "sy_auto/sy_auto-151.json",
+      "sha256": "168fdb27618551a59107c643707e10ab71b0a225ad0f95faaadc93289f29f8a5",
+      "size": 446926
+    },
+    {
+      "id": "sy_auto-152",
+      "file": "sy_auto/sy_auto-152.json",
+      "sha256": "61f08cb876892d53e1df45b23a2d7a8fed9ce118464e33fe990dea66d12b7c30",
+      "size": 62207
+    },
+    {
+      "id": "sy_auto-153",
+      "file": "sy_auto/sy_auto-153.json",
+      "sha256": "2ff8afaeceb74523ffe564a79278f580f5e91af0ddde9e90108449f9c1a6d3c6",
+      "size": 76672
+    },
+    {
+      "id": "sy_auto-154",
+      "file": "sy_auto/sy_auto-154.json",
+      "sha256": "30f5953f91de2c02b2bf1a6db0dedc23d7265533153d647fd92da2eff17b0978",
+      "size": 79551
+    },
+    {
+      "id": "sy_auto-155",
+      "file": "sy_auto/sy_auto-155.json",
+      "sha256": "c849b77f1c420501af00ca0e901b2421520b24e85e8aef1386a688f49d03aced",
+      "size": 510334
+    },
+    {
+      "id": "sy_auto-156",
+      "file": "sy_auto/sy_auto-156.json",
+      "sha256": "369a4b7bbbdf78a675d6d20c5d5f5cbbaab6587a08a583d0996e42dab89c1dbc",
+      "size": 323919
+    },
+    {
+      "id": "sy_auto-157",
+      "file": "sy_auto/sy_auto-157.json",
+      "sha256": "e1383be6a5a782c3fa4d927083a651ad3289381c70fc7c4dd7815fe8144c6815",
+      "size": 74740
+    },
+    {
+      "id": "sy_auto-158",
+      "file": "sy_auto/sy_auto-158.json",
+      "sha256": "2d7923062445dff49fdf2561d27e041d7c13fa571c16d8a4b2a5e906571c3ba6",
+      "size": 98790
+    },
+    {
+      "id": "sy_auto-159",
+      "file": "sy_auto/sy_auto-159.json",
+      "sha256": "ff3d08d067e7686d51e023d952320e2e78f29af6660dc526785150867b9c2400",
+      "size": 133389
+    },
+    {
+      "id": "sy_auto-160",
+      "file": "sy_auto/sy_auto-160.json",
+      "sha256": "570de404f9f2466c1a4519e3f17edb098d19e895c27a8f3f7dc75efbf3074e14",
+      "size": 206312
+    },
+    {
+      "id": "sy_auto-161",
+      "file": "sy_auto/sy_auto-161.json",
+      "sha256": "22f8f95180c82ddce632a458b6845fa4a575ae6a37390a91cb7776e976b7fbfd",
+      "size": 224518
+    },
+    {
+      "id": "sy_auto-162",
+      "file": "sy_auto/sy_auto-162.json",
+      "sha256": "a0b125c5bd3dec4d7855ba249022b1afc1c869348543e8f02909fc3f287f9477",
+      "size": 48477
+    },
+    {
+      "id": "sy_auto-163",
+      "file": "sy_auto/sy_auto-163.json",
+      "sha256": "adf08d04fbcd4843cfc1c1b7bc375433d667b172d532ba31a34b5b678328a6c8",
+      "size": 58297
+    },
+    {
+      "id": "sy_auto-164",
+      "file": "sy_auto/sy_auto-164.json",
+      "sha256": "6f9438a292af34ddb42ed32cb96e4f42196d3473e0a6b773df72e0922ba94080",
+      "size": 222129
+    },
+    {
+      "id": "sy_auto-165",
+      "file": "sy_auto/sy_auto-165.json",
+      "sha256": "bbcb815f414a2dbdc3ca5b4a82d65a415b175d3071633106b11f922abf77eb08",
+      "size": 13989
+    },
+    {
+      "id": "sy_auto-166",
+      "file": "sy_auto/sy_auto-166.json",
+      "sha256": "78f3f1958fa9f3d17ea5336a73b9b2a3d3674e00dd2ef493d898188586e8974a",
+      "size": 27411
+    },
+    {
+      "id": "sy_auto-167",
+      "file": "sy_auto/sy_auto-167.json",
+      "sha256": "e7fdb4f5c4f83cc4062a7b5208e1a1030037f493da5dc6a1176a0dea7bd4563a",
+      "size": 18184
+    },
+    {
+      "id": "sy_auto-168",
+      "file": "sy_auto/sy_auto-168.json",
+      "sha256": "8b5b84e71b4305bfccda344ca71c7c10173eabc37acc207a89b83fbd741b3dda",
+      "size": 251369
+    },
+    {
+      "id": "sy_auto-169",
+      "file": "sy_auto/sy_auto-169.json",
+      "sha256": "941bc06eeaf4d9a7890bbed5c792752afc9839cacbc12dd766bc47d09eda1dba",
+      "size": 120234
+    },
+    {
+      "id": "sy_auto-170",
+      "file": "sy_auto/sy_auto-170.json",
+      "sha256": "b46f711e39a473a26703f2819466f358ff42dd640146a64db55ab374dc53c502",
+      "size": 144580
+    },
+    {
+      "id": "sy_auto-171",
+      "file": "sy_auto/sy_auto-171.json",
+      "sha256": "4695f2fb7e73f525f894e46ff4d7e75c429ad0fb8c998a36497e710daae7f218",
+      "size": 214365
+    },
+    {
+      "id": "sy_auto-172",
+      "file": "sy_auto/sy_auto-172.json",
+      "sha256": "3025cbbe098d5172222a9fa66450999dd31330df6663b83a13feaf4ade00c23b",
+      "size": 247939
+    },
+    {
+      "id": "sy_auto-173",
+      "file": "sy_auto/sy_auto-173.json",
+      "sha256": "2226a8918e72180ec5557cb89b94e6e5c31342c6b8f937b1a3675c4d3263ad0a",
+      "size": 126967
+    },
+    {
+      "id": "sy_auto-174",
+      "file": "sy_auto/sy_auto-174.json",
+      "sha256": "0893ffc737376f7268003ac7c77471f6822f783d7469537a8646ab4133e4f432",
+      "size": 159312
+    },
+    {
+      "id": "sy_auto-175",
+      "file": "sy_auto/sy_auto-175.json",
+      "sha256": "8df35229134f097848c4e71552f6c8beba7060a32c2cd9528c3e9d2d72de1caa",
+      "size": 57933
+    },
+    {
+      "id": "sy_auto-176",
+      "file": "sy_auto/sy_auto-176.json",
+      "sha256": "11ef9147a908fa62b87bc726db193d254723fc3ae0a757815c557dff701c7af8",
+      "size": 1159321
+    },
+    {
+      "id": "sy_auto-177",
+      "file": "sy_auto/sy_auto-177.json",
+      "sha256": "a94486a2d0556287fe3d2afad0194caa134c380c9145135e09d7880eaa231e48",
+      "size": 68328
+    },
+    {
+      "id": "sy_auto-178",
+      "file": "sy_auto/sy_auto-178.json",
+      "sha256": "e87686bbe835707429e66b45b5276020037be2c2896f6b74836830df0f3f0cfb",
+      "size": 17602
+    },
+    {
+      "id": "sy_auto-179",
+      "file": "sy_auto/sy_auto-179.json",
+      "sha256": "525ec2703efdd97e7ceef7fe90087332859fd69a968bfa61c8bba8ee30b20c0b",
+      "size": 18093
+    },
+    {
+      "id": "sy_auto-180",
+      "file": "sy_auto/sy_auto-180.json",
+      "sha256": "e3534ce9c89529924a9e7b322d829ab35af1f5a71a97e775f616e5be26d000ac",
+      "size": 41010
+    },
+    {
+      "id": "sy_auto-181",
+      "file": "sy_auto/sy_auto-181.json",
+      "sha256": "b616f259bdbbd08d2bbafdf74091f5fa6ee2489ad797bf9516978b959813838f",
+      "size": 46444
+    },
+    {
+      "id": "sy_auto-182",
+      "file": "sy_auto/sy_auto-182.json",
+      "sha256": "70a50142a93d6f001953d0b4268f80435c767a90b8a46af663e4a53839fadcc3",
+      "size": 44218
+    },
+    {
+      "id": "sy_auto-183",
+      "file": "sy_auto/sy_auto-183.json",
+      "sha256": "d735fc7cdfcb0021c0404ecea356feb417e33ab42837c01e1d0373f831ba024b",
+      "size": 42166
+    },
+    {
+      "id": "sy_auto-184",
+      "file": "sy_auto/sy_auto-184.json",
+      "sha256": "d4e4d3440bbdcca3367acb7ddae77adbc60893583624573f0a802af7006c5818",
+      "size": 375082
+    },
+    {
+      "id": "sy_auto-185",
+      "file": "sy_auto/sy_auto-185.json",
+      "sha256": "91580636a9bcca99cc3f9467d393108607820b7373565fa1acce518542356a32",
+      "size": 964662
+    },
+    {
+      "id": "sy_auto-186",
+      "file": "sy_auto/sy_auto-186.json",
+      "sha256": "02e2173d53dda506947033772efb7607d6e867047ac16df14676562aed4bfb99",
+      "size": 21116
+    },
+    {
+      "id": "sy_auto-187",
+      "file": "sy_auto/sy_auto-187.json",
+      "sha256": "29524c74c0b3e5ebd8cce857fda6d6fd726d7162488be368355019c8f505cb0e",
+      "size": 174116
+    },
+    {
+      "id": "sy_auto-188",
+      "file": "sy_auto/sy_auto-188.json",
+      "sha256": "4f10da672818d1b94a3da3dd592a4d764b1d4ffe5cedf7a6eb48ac00d10464dc",
+      "size": 223529
+    },
+    {
+      "id": "sy_auto-189",
+      "file": "sy_auto/sy_auto-189.json",
+      "sha256": "36660a3b954e7ac7ea9aacbcb81f9b9b32137d18bcaec57fe045f114d8cbeb2c",
+      "size": 89549
+    },
+    {
+      "id": "sy_auto-190",
+      "file": "sy_auto/sy_auto-190.json",
+      "sha256": "efc634e75aff76b4bbf56a7fd97c4d936de71a6434b79cecb5ba2ee5ffeb18db",
+      "size": 30186
+    },
+    {
+      "id": "sy_auto-191",
+      "file": "sy_auto/sy_auto-191.json",
+      "sha256": "5362f138742e0763420081b431204c009dc887d14f5c6cf7d07df4ac337adf21",
+      "size": 102746
+    },
+    {
+      "id": "sy_auto-192",
+      "file": "sy_auto/sy_auto-192.json",
+      "sha256": "e8f4838e463c2adce3ae8c52f1852acefa298091411cafcf5f6740e97751e18d",
+      "size": 49487
+    },
+    {
+      "id": "sy_auto-193",
+      "file": "sy_auto/sy_auto-193.json",
+      "sha256": "fdaa52fa03d41de7a48861e491dd706ac91c50c08b618aa48530962eef9e552d",
+      "size": 219971
+    },
+    {
+      "id": "sy_auto-194",
+      "file": "sy_auto/sy_auto-194.json",
+      "sha256": "413a0c9cbc07887f00e913178ecb6c35961bc817ba8a2e59714d7997cea7c9ae",
+      "size": 58487
+    },
+    {
+      "id": "sy_auto-195",
+      "file": "sy_auto/sy_auto-195.json",
+      "sha256": "9f89388d4f9f144598bc7c82bc9730c3879fc5c723bd3a44d7efc3439b355051",
+      "size": 152833
+    },
+    {
+      "id": "sy_auto-196",
+      "file": "sy_auto/sy_auto-196.json",
+      "sha256": "cb96120c34e614d526538a80d455b1aee98f8083b0b8022b292596bc4a1c7b7e",
+      "size": 24886
+    },
+    {
+      "id": "sy_auto-197",
+      "file": "sy_auto/sy_auto-197.json",
+      "sha256": "ceb830b4dc87cf35fc60be249893c822fda0e778ddf1cc5fae771ade9d2fefea",
+      "size": 552683
+    },
+    {
+      "id": "sy_auto-198",
+      "file": "sy_auto/sy_auto-198.json",
+      "sha256": "a658d3728de9d85a45be3f483071c9302874d2cad302924866b280232350d814",
+      "size": 142809
+    },
+    {
+      "id": "sy_auto-199",
+      "file": "sy_auto/sy_auto-199.json",
+      "sha256": "1d42a07a4501b7730585a59ba019762581af7f79707834e5c31f51a179452c5f",
+      "size": 50272
+    },
+    {
+      "id": "sy_auto-200",
+      "file": "sy_auto/sy_auto-200.json",
+      "sha256": "76e0b757a723ba1e365a18c487bfc4a45aa3190d57bbfd9fc57a1493699c0cd3",
+      "size": 75294
+    },
+    {
+      "id": "sy_auto-201",
+      "file": "sy_auto/sy_auto-201.json",
+      "sha256": "8ac5ff31cd6900e770fc84e45baeba4907d7d10dce057b728d583a4674a6427d",
+      "size": 19921
+    },
+    {
+      "id": "sy_auto-202",
+      "file": "sy_auto/sy_auto-202.json",
+      "sha256": "657476d9913ff8aad634d1572da8312876dc1d6fe6d434f2982d8d67b3588e7f",
+      "size": 212816
+    },
+    {
+      "id": "sy_auto-203",
+      "file": "sy_auto/sy_auto-203.json",
+      "sha256": "7990e470ed32583347b55bcccfe26eee9a0e1fa5d1900e144a364e6cf0133055",
+      "size": 1718547
+    },
+    {
+      "id": "sy_auto-204",
+      "file": "sy_auto/sy_auto-204.json",
+      "sha256": "8cb982a5fad66e85ed8ce8b4279345b7bcea303e040ce0fbcec81efa0654f0e5",
+      "size": 848637
+    },
+    {
+      "id": "sy_auto-205",
+      "file": "sy_auto/sy_auto-205.json",
+      "sha256": "c628f4ec00ffb01cca3af3adbadea9d15a60081ce8c6d052e3339d3c32167e32",
+      "size": 1738593
+    },
+    {
+      "id": "sy_auto-206",
+      "file": "sy_auto/sy_auto-206.json",
+      "sha256": "2ced7d7d8d18c03035e9dd79e08727a2b0149eb85c3f4b0bb41558f50a27a33c",
+      "size": 1198350
+    },
+    {
+      "id": "sy_auto-207",
+      "file": "sy_auto/sy_auto-207.json",
+      "sha256": "a3accd64173cd5a01f427fc10ce0e8a0b927ce691b6b4bd7eca1b68435710c0a",
+      "size": 23759
+    },
+    {
+      "id": "sy_auto-208",
+      "file": "sy_auto/sy_auto-208.json",
+      "sha256": "d5200679f03ee0e5d028691bd237436349f50a2a3bcd3659131343acbf7f7674",
+      "size": 1882156
+    },
+    {
+      "id": "sy_auto-209",
+      "file": "sy_auto/sy_auto-209.json",
+      "sha256": "ee9e22a043d9752b01ec57ac572872e107a07c54e80141828805b8fa24758fc6",
+      "size": 1167853
+    },
+    {
+      "id": "sy_auto-210",
+      "file": "sy_auto/sy_auto-210.json",
+      "sha256": "7def5ed3a39e40a7e7987a0e00166d08541a648a6948fd772cc05524437078ab",
+      "size": 810181
+    },
+    {
+      "id": "sy_auto-211",
+      "file": "sy_auto/sy_auto-211.json",
+      "sha256": "77f5563f39e6234b7e5196c2eb536f91d7300cb609929edab87a0b277d073c13",
+      "size": 983509
+    },
+    {
+      "id": "sy_auto-212",
+      "file": "sy_auto/sy_auto-212.json",
+      "sha256": "88ac834bce9b7d3a48e6f2ee697a14996f50fdb960aa31bf5d8790faa06230ce",
+      "size": 916861
+    },
+    {
+      "id": "sy_auto-213",
+      "file": "sy_auto/sy_auto-213.json",
+      "sha256": "a29cc9eacc6516d757158d99128a09b70358de7cf22f21342ef20a763799a7e8",
+      "size": 857751
+    },
+    {
+      "id": "sy_auto-214",
+      "file": "sy_auto/sy_auto-214.json",
+      "sha256": "24b39864b6e4f42cad3b54892670e37cd8b87d297e08a1fe45d42dfbe7189dd6",
+      "size": 42858
+    },
+    {
+      "id": "sy_auto-215",
+      "file": "sy_auto/sy_auto-215.json",
+      "sha256": "7cf767b5bbef5c570b81a9d0eb1641155044742b630ca96af20dc76680868b27",
+      "size": 520703
+    },
+    {
+      "id": "sy_auto-216",
+      "file": "sy_auto/sy_auto-216.json",
+      "sha256": "4ace8dc5c450962641bf3092b7049a8bb21ef5fc1869ce67d56aab3437c4bc22",
+      "size": 534944
+    },
+    {
+      "id": "sy_auto-217",
+      "file": "sy_auto/sy_auto-217.json",
+      "sha256": "38b01e7d9fdd1df7ed590c0d364f8ef87294fa71cb6a780c0578f7018fd5096b",
+      "size": 548284
+    },
+    {
+      "id": "sy_auto-218",
+      "file": "sy_auto/sy_auto-218.json",
+      "sha256": "58719f662e0defde593aad2155d16544477f20b0365b7f083a7d91fc0e18c3ef",
+      "size": 113224
+    },
+    {
+      "id": "sy_auto-219",
+      "file": "sy_auto/sy_auto-219.json",
+      "sha256": "9beb7ffdafd244e239fdfd55e173de2fc6d19ee17752ce7ff2847d405fe09520",
+      "size": 33195
+    },
+    {
+      "id": "sy_auto-220",
+      "file": "sy_auto/sy_auto-220.json",
+      "sha256": "5e7a7cde39f3b6eabdf45830088f8ace493c89c18f6a0877121d7e145902daf1",
+      "size": 556301
+    },
+    {
+      "id": "sy_auto-221",
+      "file": "sy_auto/sy_auto-221.json",
+      "sha256": "a2726c2dc048dc0a874d030a8218a289fc2143778c91344a6b43a0090d4495f3",
+      "size": 577468
+    },
+    {
+      "id": "sy_auto-222",
+      "file": "sy_auto/sy_auto-222.json",
+      "sha256": "686c88f8c192725a92378f1afc14928fabace9ec08e71c444b241826d4ac1606",
+      "size": 453932
+    },
+    {
+      "id": "sy_auto-223",
+      "file": "sy_auto/sy_auto-223.json",
+      "sha256": "003fb9307d2d865fc64ae770c956d0074dd2ed3cfaf3a5859e6847364054eda6",
+      "size": 769666
+    },
+    {
+      "id": "sy_auto-224",
+      "file": "sy_auto/sy_auto-224.json",
+      "sha256": "7270108eabd73afff886d03131bd8c3169299d6e651776688a8359bd1b6cf47c",
+      "size": 16694
+    },
+    {
+      "id": "sy_auto-225",
+      "file": "sy_auto/sy_auto-225.json",
+      "sha256": "600b5dd5aba57a1ae6988b95d079464f8fe47d68bece4e42d6d3b86d91fe3bf7",
+      "size": 14120
+    },
+    {
+      "id": "sy_auto-226",
+      "file": "sy_auto/sy_auto-226.json",
+      "sha256": "d6ef96f69aa06604ba4b5a7429126dfac2d480c32b878f238541600c5621c5c3",
+      "size": 25372
+    },
+    {
+      "id": "sy_auto-227",
+      "file": "sy_auto/sy_auto-227.json",
+      "sha256": "81257b8a4f1374fbd0d99cefbe6bdd6328e629cd52a46e0515d41d1133385e63",
+      "size": 435437
+    },
+    {
+      "id": "sy_auto-228",
+      "file": "sy_auto/sy_auto-228.json",
+      "sha256": "01bc40235b343fee269e298c34dc5cf1d28aa60ab7df8e096255364b832cc1fd",
+      "size": 531134
+    },
+    {
+      "id": "sy_auto-229",
+      "file": "sy_auto/sy_auto-229.json",
+      "sha256": "78f1dbe3d063a2649dbd2aef2ba8eb5f0880853bd8b7005fd58ede4d641e24a2",
+      "size": 585936
+    },
+    {
+      "id": "sy_auto-230",
+      "file": "sy_auto/sy_auto-230.json",
+      "sha256": "ec7735a24e83df147b1b332280ae8d0b9293b27b8619ace53dd532d801257b3b",
+      "size": 558805
+    },
+    {
+      "id": "sy_auto-231",
+      "file": "sy_auto/sy_auto-231.json",
+      "sha256": "8e9022583d534aaa14da2e7b6e80819b6e61ec7c932318ffce3401b1e6d8aec6",
+      "size": 553580
+    },
+    {
+      "id": "sy_auto-232",
+      "file": "sy_auto/sy_auto-232.json",
+      "sha256": "b2fbba32cf81e156cbdd8bf8c1c7abdce078387f22e01e9793e1e1952a441806",
+      "size": 769203
+    },
+    {
+      "id": "sy_auto-233",
+      "file": "sy_auto/sy_auto-233.json",
+      "sha256": "3165ad39f18b831e3c6c02e9768825e29e15eb5f519f3101c8400fa20c9fc26d",
+      "size": 257949
+    },
+    {
+      "id": "sy_auto-234",
+      "file": "sy_auto/sy_auto-234.json",
+      "sha256": "e08fde10a8640a35bc272baa83005d69431d8f8bc8d1d24e85472d36925f6476",
+      "size": 743690
+    },
+    {
+      "id": "sy_auto-235",
+      "file": "sy_auto/sy_auto-235.json",
+      "sha256": "a4d28fa4b66184d99ad03ec5fbc66fc109ed07dca0fb538c9152beb1d3c08066",
+      "size": 26619
+    },
+    {
+      "id": "sy_auto-236",
+      "file": "sy_auto/sy_auto-236.json",
+      "sha256": "6eeeea1e02af41f7c0404fe27d4f6de38a7ddc4c983342ad544c6fa91e2aef77",
+      "size": 325622
+    },
+    {
+      "id": "sy_auto-237",
+      "file": "sy_auto/sy_auto-237.json",
+      "sha256": "3509596027a6afdd3ef7d4a22c6d72d6dd9b6ee9110f9a3c96f0a62a767ad848",
+      "size": 37975
+    },
+    {
+      "id": "sy_auto-238",
+      "file": "sy_auto/sy_auto-238.json",
+      "sha256": "c645dffecf522890490c852d758749e5db055afafd81f693516c2d56a34fa813",
+      "size": 102027
+    },
+    {
+      "id": "sy_auto-239",
+      "file": "sy_auto/sy_auto-239.json",
+      "sha256": "fbca4c387471890438aad913c98d51efe3645071c37c86cc53cf1b70c9bb1f12",
+      "size": 24383
+    },
+    {
+      "id": "sy_auto-240",
+      "file": "sy_auto/sy_auto-240.json",
+      "sha256": "ceeb2733a7840eef38171cea9ccd6b9145b172abd91515bd732e7c2e8a26b00e",
+      "size": 333569
+    },
+    {
+      "id": "sy_auto-241",
+      "file": "sy_auto/sy_auto-241.json",
+      "sha256": "1191a1675bc23ab48d2cdeb77be0f0e8efbeb3dd1091a383265f0d01aee54d26",
+      "size": 376280
+    },
+    {
+      "id": "sy_auto-242",
+      "file": "sy_auto/sy_auto-242.json",
+      "sha256": "c46ef0be4b25f94fe6b7eba46954eb97783f2731de6d19f172ef59c6c2e8da7d",
+      "size": 316571
+    },
+    {
+      "id": "sy_auto-243",
+      "file": "sy_auto/sy_auto-243.json",
+      "sha256": "7d7df93e20b2f5f84155ec94df95ada87ebc8b8b3c9696590aab44a53d901156",
+      "size": 660113
+    },
+    {
+      "id": "sy_auto-244",
+      "file": "sy_auto/sy_auto-244.json",
+      "sha256": "37844321cfd6bec5f9d14e39a9ab80e86fe717a9463425e9b42410d61fad7175",
+      "size": 47703
+    },
+    {
+      "id": "sy_auto-245",
+      "file": "sy_auto/sy_auto-245.json",
+      "sha256": "a48e2ea04a9191e5361beef7dd5c9b161e93b6d5f841e1541f167eeabbbcdf46",
+      "size": 66986
+    },
+    {
+      "id": "sy_auto-246",
+      "file": "sy_auto/sy_auto-246.json",
+      "sha256": "858a6d586d34ac54772ffc27be62d8447fa3a169dc3c6822c0c0debc88fdd0cf",
+      "size": 144116
+    },
+    {
+      "id": "sy_auto-247",
+      "file": "sy_auto/sy_auto-247.json",
+      "sha256": "fd324c36c8f6d88a8e0b81ea8fd374662f88708e418853d4595780d38f97644f",
+      "size": 54949
+    },
+    {
+      "id": "sy_auto-248",
+      "file": "sy_auto/sy_auto-248.json",
+      "sha256": "cf4e7163539707f09e90d2b3ef99850c922193c5d3fbf99e5d0f4703270565f9",
+      "size": 1797607
+    },
+    {
+      "id": "sy_auto-249",
+      "file": "sy_auto/sy_auto-249.json",
+      "sha256": "4033cd856fff9762e2b611c47eb82c663c5da8944c615cfa538b9f3478dd0d8d",
+      "size": 115231
+    },
+    {
+      "id": "sy_auto-250",
+      "file": "sy_auto/sy_auto-250.json",
+      "sha256": "33b4bbd8694da312688b5d46887fe1f317feba406d56a0ea15f6507ce4fb6939",
+      "size": 354243
+    }
+  ]
+}
