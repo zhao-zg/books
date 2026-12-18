@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ════════════════════════════════════════════════════════════
   // 书城：多级下钻（系列 → 分类 → 书籍，模块级状态机）
@@ -19,6 +19,79 @@
   var _cityEventsBound = false;   // 书城事件委托是否已绑定（homeView 持久，仅绑一次）
   var _cityIndexUpdateBound = false; // 后台索引更新监听是否已注册（仅一次）
   var _cityImplicit = false;       // 当前三级书籍列表是否隐式选定唯一分类（单分类系列跳过二级）
+
+  // ── 阅读返回书城：保留离开前的下钻视图 ──────────────────────────────
+  // 书城页面渲染在 #homeView 中，打开书籍时只隐藏不销毁；从阅读返回 #/city 时
+  // 原位恢复现有 DOM、模块状态和滚动位置，不重置到 L1 系列网格。
+  var _cityCurrentScrollKey = 'city'; // 当前书城视图对应的滚动记忆 key
+  var _cityReturnAvailable = false;   // 书城原视图仍保留（可从阅读视图返回）
+  var _cityReturnPending = false;     // 即将返回书城，renderCityPage 应恢复现成视图
+  var _cityReturnScrollKey = null;    // 离开书城时的滚动 key
+  var _cityReturnScrollY = 0;         // 离开书城时的滚动 Y（防止阅读视图 stopScrollTracking 覆盖）
+
+  var _CITY_NON_READING_ROUTES = ['shelf', 'city', 'my', 'me', 'bookmarks', 'series'];
+
+  /** 判断路由是否处在阅读视图（含单段书籍目录中转页）；这些路由不重置书城保留态 */
+  function _isCityReadingRoute(path) {
+    var parts = (path || '').split('/').filter(Boolean);
+    if (parts.length === 1) return _CITY_NON_READING_ROUTES.indexOf(parts[0]) === -1;
+    if (parts.length === 2) return parts[0] !== 'series';
+    return false;
+  }
+
+  /** 路由切换钩子（router.dispatch 调用）：书城→阅读时记录原路径与滚动位置 */
+  function _cityOnRouteChange(prevPath, nextPath) {
+    var prevCity = prevPath === 'city';
+    var nextCity = nextPath === 'city';
+    var prevReading = _isCityReadingRoute(prevPath);
+    var nextReading = _isCityReadingRoute(nextPath);
+
+    // 阅读流程内部切换（同书章节 / 换书 / 目录中转）：保持书城保留态
+    if (prevReading && nextReading) return;
+
+    if (prevCity && nextReading) {
+      var homeView = document.getElementById('homeView');
+      if (!homeView || !homeView.querySelector('.bk-city-page')) return;
+      _cityReturnAvailable = true;
+      _cityReturnPending = false;
+      _cityReturnScrollKey = _cityCurrentScrollKey || 'city';
+      _cityReturnScrollY = (win.scrollY || 0);
+      return;
+    }
+
+    if (prevReading && nextCity && _cityReturnAvailable) {
+      _cityReturnPending = true;
+      return;
+    }
+
+    // 其他路由跳转（书城↔书架/我的、阅读→书架、系列深链等）放弃保留态
+    _cityReturnAvailable = false;
+    _cityReturnPending = false;
+    _cityReturnScrollKey = null;
+    _cityReturnScrollY = 0;
+  }
+
+  /** 是否存在可返回的书城原视图 */
+  function _cityHasReturnView() { return _cityReturnAvailable; }
+
+  /** 从阅读返回书城时恢复现成 DOM、滚动监听与滚动位置；返回是否已恢复 */
+  function _cityRestoreViewIfPending(homeView) {
+    if (!_cityReturnPending || !_cityReturnAvailable) {
+      _cityReturnPending = false;
+      return false;
+    }
+    _cityReturnPending = false;
+    _cityReturnAvailable = false;
+    var key = _cityReturnScrollKey || _cityCurrentScrollKey || 'city';
+    var y = _cityReturnScrollY || 0;
+    // 离开书城后阅读视图 stopScrollTracking 可能已把 0 写入同一 key，此处回写真实位置
+    try { localStorage.setItem('bk_scroll:' + key, String(y)); } catch (e) {}
+    startScrollTracking(key);
+    if (y > 0) restoreScrollPosition(key);
+    _cityReturnScrollKey = null;
+    _cityReturnScrollY = 0;
+    return true;
+  }
 
   /** 计算书城当前下钻层级：1=系列网格，2=分组/分类列表，3=分类/书籍列表，4=书籍列表
    *  有 groups 的系列：L2=分组，L3=分类，L4=书籍
@@ -281,6 +354,7 @@
 
   /** 书城一级：系列网格（主轴翻转后，L1 = 系列） */
   function _renderCityHome(homeView) {
+    _cityCurrentScrollKey = 'city';
     _citySeries = '';
     _cityCategory = null;
     _cityCategoryPrefix = null;
@@ -381,6 +455,7 @@
     }
     html += '</div>';
     homeView.innerHTML = html;
+    _cityCurrentScrollKey = 'city-group';
     startScrollTracking('city-group');
     restoreScrollPosition('city-group');
   }
@@ -436,6 +511,7 @@
     }
     html += '</div></div>';
     homeView.innerHTML = html;
+    _cityCurrentScrollKey = 'city-category';
     startScrollTracking('city-category');
     restoreScrollPosition('city-category');
   }
@@ -473,6 +549,7 @@
     // 先填首批，再建立触底哨兵
     _appendCityBatch(homeView);
     _setupCitySentinel(homeView);
+    _cityCurrentScrollKey = 'city-book';
     startScrollTracking('city-book');
     restoreScrollPosition('city-book');
   }
@@ -876,4 +953,3 @@
       if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
     }
   }
-

@@ -345,6 +345,20 @@ mark.bk-tts-sent.bk-tts-active { background-color: rgba(var(--brand-rgb, 61,138,
     transform: translateY(-2px); box-shadow: var(--shadow-card-hover); border-color: var(--brand);
   }
   .bk-search-tablet .bk-search-item:active { transform: translateY(0) scale(.99); }
+  /* 系列/分类入口：与书籍结果网格对齐，保持紧凑行卡尺寸 */
+  .bk-search-tablet .bk-search-entry-grid {
+    grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr);
+    gap: 12px; padding: 0; align-items: start;
+  }
+  .bk-search-tablet .bk-search-entry-card {
+    margin: 0; background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-card);
+    transition: transform .15s, box-shadow .15s, border-color .15s;
+  }
+  .bk-search-tablet .bk-search-entry-card:hover {
+    transform: translateY(-2px); box-shadow: var(--shadow-card-hover); border-color: var(--brand);
+  }
+  .bk-search-tablet .bk-search-entry-card:active { transform: translateY(0) scale(.99); }
   .bk-search-tablet .bk-search-item-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .bk-search-tablet .bk-search-load-more,
   .bk-search-tablet .bk-search-empty,
@@ -653,5 +667,4 @@ mark.bk-tts-sent.bk-tts-active { background-color: rgba(var(--brand-rgb, 61,138,
   .bk-city-book-grid { grid-template-columns: repeat(3, 1fr) !important; }
   .bk-shelf-list { grid-template-columns: repeat(3, 1fr) !important; }
 }
-
 

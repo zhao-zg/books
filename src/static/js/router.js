@@ -53,6 +53,13 @@
 
   function dispatch(path) {
     var parts = path.split('/').filter(Boolean);
+    var prevPath = win.__bkCurrentPath || '';
+    var R = win.BKRenderer;
+    // ★ 路由切换钩子：必须在更新 __bkCurrentPath 和 scrollTo(0,0) 之前调用，
+    //   使书城等来源页能在页面被滚动/覆盖前记录原路径与滚动位置。
+    if (R && typeof R.onRouteChange === 'function') {
+      try { R.onRouteChange(prevPath, path); } catch (e) { console.warn('[Router] onRouteChange 失败', e); }
+    }
     win.__bkCurrentPath = path;
     // ★ 保存最后路由到 localStorage，应用重启后可恢复
     _saveLastRoute(path);
@@ -62,7 +69,6 @@
     }
     // 通知页面变化（MarkPanel 等组件可监听此事件刷新状态）
     try { document.dispatchEvent(new CustomEvent('reader-page-change', { detail: { path: path } })); } catch (e) {}
-    var R = win.BKRenderer;
     console.log('[Router] dispatch path="' + path + '" parts=' + JSON.stringify(parts) + ' BKRenderer=' + (R ? 'ok' : 'NULL'));
     if (!R) { console.warn('[Router] BKRenderer 未就绪，dispatch 中止'); return; }
     win.scrollTo(0, 0);

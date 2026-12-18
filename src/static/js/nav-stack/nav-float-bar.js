@@ -69,7 +69,12 @@
                         var navPath = t.getAttribute('data-nav');
                         if (navPath != null && window.BKRouter) {
                             e.preventDefault();
-                            window.BKRouter.navigate(navPath);
+                            // 返回键统一入口：由书城打开的书回书城原下钻路径，否则回书架
+                            if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
+                                window.BKRenderer.goBackFromReading(navPath || '');
+                            } else {
+                                window.BKRouter.navigate(navPath);
+                            }
                         }
                         hide(); return;
                     }
@@ -95,6 +100,10 @@
         // PDF 走自带工具栏，阅读页不显示软件浮栏（顶栏 + 底栏）
         if (pageType === 'reading' && _isPdfBook(bookId)) return false;
         var chapterNum = m[2] ? parseInt(m[2], 10) : null;
+        // 返回目标：由书城打开的书回书城（保留原下钻路径），否则回书架
+        var backRoute = (window.BKRenderer && typeof window.BKRenderer.getReadingBackRoute === 'function')
+            ? window.BKRenderer.getReadingBackRoute('') : '';
+        var backTitle = backRoute === 'city' ? '书城' : '书架';
 
         // 获取书名
         var bookTitle = '';
@@ -113,9 +122,9 @@
         var html = '<div class="bk-float-nav-inner">';
 
         if (pageType === 'reading') {
-            // 返回书架
+            // 返回来源页（书城或书架）
             // ★ 不用 href="#/" 原生导航——绕过 BKRouter.navigate() 导致 PWA 闪回
-            html += '<a class="bk-float-nav-link" data-nav="" title="书架"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>';
+            html += '<a class="bk-float-nav-link" data-nav="" title="' + backTitle + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>';
 
             // 书名 - 章节（从 BKRenderer 缓存读取章节标题）
             var chapterTitle = (window.BKRenderer && window.BKRenderer._currentChapterTitle) || '';
@@ -124,7 +133,7 @@
 
         } else {
             // 目录页：返回 + 书名
-            html += '<a class="bk-float-nav-link" data-nav="" title="书架"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>';
+            html += '<a class="bk-float-nav-link" data-nav="" title="' + backTitle + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>';
             html += '<div class="bk-float-title">' + (bookTitle || '') + '</div>';
         }
 

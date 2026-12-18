@@ -49,6 +49,13 @@
       var homeView = document.getElementById('homeView');
       if (!homeView) return;
       document.title = '书城';
+      // ★ 从阅读视图返回：优先原位恢复离开前的书城下钻视图（DOM/状态/滚动），不重置到系列网格
+      if (typeof _cityRestoreViewIfPending === 'function' && _cityRestoreViewIfPending(homeView)) {
+        _bindCityEvents(homeView);
+        _registerCityGlobalHandlers();
+        _firePageRendered();
+        return;
+      }
       if (!_zlDmReady) {
         _ensureDmInit().then(function () {
           _renderCityHome(homeView);
@@ -897,6 +904,29 @@
         return true;
       }
       return false;
+    },
+
+    // ── 阅读视图返回（浮动顶栏 / 系统返回键统一入口）─────────────────────
+    // 若书籍由书城打开，返回时原位恢复书城下钻路径；否则回 fallbackRoute（空=书架）。
+    // 路由切换钩子（router.dispatch 调用）：记录书城→阅读的来源与滚动位置。
+    onRouteChange: function (prevPath, nextPath) {
+      if (typeof _cityOnRouteChange === 'function') _cityOnRouteChange(prevPath, nextPath);
+    },
+
+    getReadingBackRoute: function (fallbackRoute) {
+      if (typeof _cityHasReturnView === 'function' && _cityHasReturnView()) return 'city';
+      return fallbackRoute || '';
+    },
+
+    goBackFromReading: function (fallbackRoute) {
+      var target = this.getReadingBackRoute(fallbackRoute);
+      if (win.BKRouter && win.BKRouter.navigateReplace) {
+        win.BKRouter.navigateReplace(target);
+      } else if (target === 'city') {
+        BKRenderer.renderCityPage();
+      } else {
+        BKRenderer.renderShelfPage();
+      }
     },
 
     // ── 工具方法（供 nav-stack.js 等外部模块调用）─────────────────────

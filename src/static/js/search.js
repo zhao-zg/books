@@ -548,50 +548,41 @@
       for (var i = startIdx; i < endIdx; i++) {
         var r = results[i];
 
-        // ★ 系列入口 / 分类入口：海报卡片，不进系列/书籍分组
+        // ★ 系列入口 / 分类入口：与普通书籍结果同尺寸的紧凑行，不进系列/书籍分组
         if (r.type === 'series-entry' || r.type === 'category-entry') {
           // 关闭之前可能打开的书籍/系列分组
           if (lastBook) { html += '</div>'; lastBook = ''; }
           if (lastSeries) { html += '</div>'; lastSeries = ''; }
 
           if (!entryGroupOpen) {
-            html += '<div class="bk-search-entry-grid bk-poster-grid">';
+            html += '<div class="bk-search-entry-grid">';
             entryGroupOpen = true;
           }
 
-          if (r.type === 'series-entry') {
-            html += '<div class="bk-search-entry-card series-catalog-card bk-poster-card"' +
-              ' data-entry-type="series" data-series="' + esc(r.series) + '"' +
-              ' data-url="' + esc(r.url) + '" role="button" tabindex="0"' +
-              ' style="--series-color:' + self._seriesColor(r.series) + '">';
-            if (win.BKRenderer && win.BKRenderer._coverHTML) {
-              html += win.BKRenderer._coverHTML(
-                { series: r.series, title: r.seriesTitle },
-                { seriesTitle: '系列' }
-              );
-            }
-            html += '<div class="collection-caption bk-poster-card__caption">';
-            html += '<div class="bk-search-entry-name">' + esc(r.seriesTitle) + '</div>';
-            html += '<div class="bk-search-entry-count">' + r.bookCount + ' 本</div>';
-            html += '</div></div>';
-          } else {
-            // category-entry
-            html += '<div class="bk-search-entry-card category-card bk-poster-card"' +
-              ' data-entry-type="category" data-series="' + esc(r.series) + '"' +
-              ' data-category-prefix="' + esc(r.categoryPrefix) + '"' +
-              ' data-url="' + esc(r.url) + '" role="button" tabindex="0"' +
-              ' style="--series-color:' + self._seriesColor(r.series) + '">';
-            if (win.BKRenderer && win.BKRenderer._coverHTML) {
-              html += win.BKRenderer._coverHTML(
-                { series: r.series, title: r.category },
-                { seriesTitle: r.seriesTitle }
-              );
-            }
-            html += '<div class="collection-caption bk-poster-card__caption">';
-            html += '<div class="bk-search-entry-name">' + esc(r.category) + '</div>';
-            html += '<div class="bk-search-entry-count">' + r.bookCount + ' 本</div>';
-            html += '</div></div>';
+          var isSeriesEntry = r.type === 'series-entry';
+          var entryTitle = isSeriesEntry ? r.seriesTitle : r.category;
+          html += '<div class="bk-search-entry-card"' +
+            ' data-entry-type="' + (isSeriesEntry ? 'series' : 'category') + '"' +
+            ' data-series="' + esc(r.series) + '"' +
+            (isSeriesEntry ? '' : ' data-category-prefix="' + esc(r.categoryPrefix) + '"') +
+            ' data-url="' + esc(r.url) + '" role="button" tabindex="0"' +
+            ' style="--series-color:' + self._seriesColor(r.series) + '">';
+          if (win.BKRenderer && win.BKRenderer._coverHTML) {
+            html += win.BKRenderer._coverHTML(
+              { series: r.series, title: entryTitle },
+              { size: 'md', seriesTitle: isSeriesEntry ? '系列' : r.seriesTitle }
+            );
           }
+          html += '<div class="bk-search-entry-body">';
+          html += '<div class="bk-search-entry-meta">';
+          html += '<span class="bk-search-tag bk-tag-title">' + (isSeriesEntry ? '系列' : '分类') + '</span>';
+          if (!isSeriesEntry && r.seriesTitle) {
+            html += '<span class="bk-search-chapter">' + esc(r.seriesTitle) + '</span>';
+          }
+          html += '<span class="bk-search-entry-count">' + r.bookCount + ' 本</span>';
+          html += '</div>';
+          html += '<div class="bk-search-entry-name">' + esc(entryTitle) + '</div>';
+          html += '</div></div>';
           continue;
         }
 
