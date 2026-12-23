@@ -16,6 +16,8 @@
  *   waits for config or report requests; failures are silent and retried later;
  * - report requests try endpoint first, then endpoints[] in order until one
  *   returns a 2xx response.
+ * - client probes public IPv4 echo services (best effort, silent on failure)
+ *   and sends client_ipv4 as an untrusted geo hint; it never blocks reporting.
  */
 (function(root) {
   'use strict';
@@ -36,6 +38,14 @@
   ];
   var MAX_ENDPOINTS = 8;
   var MAX_SESSIONS_PER_DAY = 1000;
+  // Public IPv4 echo services used to learn the client's own IPv4 address.
+  // Best effort: failures and timeouts are silent and never block reporting.
+  var IPV4_ENDPOINTS = [
+    'https://myip.ipip.net/json',
+    'https://ipv4.icanhazip.com',
+    'https://api-ipv4.ip.sb/ip'
+  ];
+  var IPV4_TIMEOUT_MS = 3500;
   var DEFAULTS = {
     enabled: false,
     endpoint: DEFAULT_ENDPOINT,
@@ -75,6 +85,48 @@
 
   function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  var IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+
+  /** Return a normalized public IPv4 string, or '' for anything else. */
+  function validPublicIpv4(value) {
+    if (typeof value !== 'string') return '';
+    var text = value.trim();
+    if (!IPV4_RE.test(text)) return '';
+    var parts = text.split('.');
+    var a = Number(parts[0]);
+    var b = Number(parts[1]);
+    var c = Number(parts[2]);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return '';
+    if (a === 100 && b >= 64 && b <= 127) return '';
+    if (a === 169 && b === 254) return '';
+    if (a === 172 && b >= 16 && b <= 31) return '';
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return '';
+    if (a === 192 && b === 88 && c === 99) return '';
+    if (a === 192 && b === 168) return '';
+    if (a === 198 && (b === 18 || b === 19)) return '';
+    if (a === 198 && b === 51 && c === 100) return '';
+    if (a === 203 && b === 0 && c === 113) return '';
+    return text;
+  }
+
+  /** Extract a public IPv4 from plain-text echo or JSON ({ip} / {data:{ip}}). */
+  function parseIpv4Text(text) {
+    var raw = typeof text === 'string' ? text.trim() : '';
+    if (!raw) return '';
+    if (raw.charAt(0) === '{') {
+      try {
+        var parsed = JSON.parse(raw);
+        if (!isObject(parsed)) return '';
+        if (isObject(parsed.data) && typeof parsed.data.ip === 'string') raw = parsed.data.ip;
+        else if (typeof parsed.ip === 'string') raw = parsed.ip;
+        else return '';
+      } catch (e) {
+        return '';
+      }
+    }
+    return validPublicIpv4(raw);
   }
 
   function isValidDay(day) {
@@ -396,11 +448,14 @@
         identity: null,
         identityPromise: null,
         deviceInfoPromise: null,
+        clientIpv4: '',
+        clientIpv4Promise: null,
         lastError: null,
         remoteTimeoutMs: typeof opts.remoteTimeoutMs === 'number' ? opts.remoteTimeoutMs : REMOTE_TIMEOUT_MS,
         retryMs: typeof opts.retryMs === 'number' ? opts.retryMs : RETRY_MS,
         reportTimeoutMs: typeof opts.reportTimeoutMs === 'number' ? opts.reportTimeoutMs : REPORT_TIMEOUT_MS,
-        heartbeatMs: typeof opts.heartbeatMs === 'number' ? opts.heartbeatMs : HEARTBEAT_MS
+        heartbeatMs: typeof opts.heartbeatMs === 'number' ? opts.heartbeatMs : HEARTBEAT_MS,
+        ipv4TimeoutMs: typeof opts.ipv4TimeoutMs === 'number' ? opts.ipv4TimeoutMs : IPV4_TIMEOUT_MS
       };
     }
 
@@ -603,6 +658,94 @@
       }
       state.deviceInfoPromise = Promise.resolve(collectDeviceInfo(null));
       return state.deviceInfoPromise;
+    }
+
+    function readCachedIpv4(today) {
+      var raw = storageGet(key('client_ipv4'));
+      if (!raw) return '';
+      try {
+        var parsed = JSON.parse(raw);
+        if (isObject(parsed) && parsed.day === today) return validPublicIpv4(parsed.ip);
+      } catch (e) { /* ignore */ }
+      return '';
+    }
+
+    function saveCachedIpv4(today, ip) {
+      if (!today || !ip) return;
+      storageSet(key('client_ipv4'), JSON.stringify({ day: today, ip: ip }));
+    }
+
+    function fetchIpv4From(url, timeoutMs) {
+      var fetchFn = getFetch(deps);
+      if (!fetchFn) return Promise.resolve('');
+      var controller = null;
+      try {
+        if (deps.AbortController) controller = new deps.AbortController();
+      } catch (e) { controller = null; }
+      return new Promise(function(resolve) {
+        var settled = false;
+        var timer = deps.setTimeout(function() {
+          if (settled) return;
+          settled = true;
+          if (controller) { try { controller.abort(); } catch (e) { /* ignore */ } }
+          resolve('');
+        }, timeoutMs);
+        function finish(value) {
+          if (settled) return;
+          settled = true;
+          deps.clearTimeout(timer);
+          resolve(value || '');
+        }
+        Promise.resolve().then(function() {
+          return fetchFn(url, {
+            cache: 'no-store',
+            credentials: 'omit',
+            signal: controller ? controller.signal : undefined
+          });
+        }).then(function(response) {
+          if (!response || !response.ok) throw new Error('HTTP ' + (response ? response.status : 'error'));
+          return response.text();
+        }).then(function(text) {
+          finish(parseIpv4Text(text));
+        }).catch(function() {
+          finish('');
+        });
+      });
+    }
+
+    function resolveClientIpv4() {
+      if (state.clientIpv4) return Promise.resolve(state.clientIpv4);
+      if (state.clientIpv4Promise) return state.clientIpv4Promise;
+      var today = dayKey(deps.now(), state.settings.timezoneOffset);
+      var cached = readCachedIpv4(today);
+      if (cached) {
+        state.clientIpv4 = cached;
+        state.clientIpv4Promise = Promise.resolve(cached);
+        return state.clientIpv4Promise;
+      }
+      state.clientIpv4Promise = new Promise(function(resolve) {
+        var pending = IPV4_ENDPOINTS.length;
+        var done = false;
+        function finish(ip) {
+          if (done) return;
+          if (ip) {
+            done = true;
+            state.clientIpv4 = ip;
+            saveCachedIpv4(today, ip);
+            resolve(ip);
+            return;
+          }
+          pending -= 1;
+          if (pending === 0) {
+            done = true;
+            resolve(null);
+          }
+        }
+        IPV4_ENDPOINTS.forEach(function(url) {
+          fetchIpv4From(url, state.ipv4TimeoutMs).then(finish);
+        });
+      });
+      return state.clientIpv4Promise;
     }
 
     function getVersion() {
@@ -961,7 +1104,7 @@
       }
     }
 
-    function buildPayload(identity, deviceInfo, today, now) {
+    function buildPayload(identity, deviceInfo, today, now, clientIpv4) {
       if (state.tracking) settleActive(now);
       var days = [];
       var tz = state.settings.timezoneOffset;
@@ -1001,6 +1144,7 @@
         data: deviceInfo,
         usage: days
       };
+      if (clientIpv4) payload.client_ipv4 = clientIpv4;
       while (payload.usage.length && byteLength(JSON.stringify(payload)) > PAYLOAD_BUDGET_BYTES) {
         payload.usage.shift();
       }
@@ -1096,8 +1240,8 @@
       if (lastAttempt && now - lastAttempt < state.retryMs) return Promise.resolve();
       state.reporting = true;
       storageSet(key('last_attempt_ms'), String(now));
-      return Promise.all([resolveIdentity(), resolveDeviceInfo()]).then(function(results) {
-        var payload = buildPayload(results[0], results[1], today, now);
+      return Promise.all([resolveIdentity(), resolveDeviceInfo(), resolveClientIpv4()]).then(function(results) {
+        var payload = buildPayload(results[0], results[1], today, now, results[2]);
         return sendReport(payload).then(function(ok) {
           if (ok) {
             storageSet(key('last_report_day'), today);
@@ -1317,6 +1461,7 @@
         pendingDays: Object.keys(state.days || {}).length,
         lastReportDay: storageGet(key('last_report_day')) || '',
         identitySource: state.identity ? state.identity.source : '',
+        clientIpv4: state.clientIpv4 || '',
         lastError: state.lastError || ''
       };
     }
@@ -1373,7 +1518,9 @@
       dayKey: dayKey,
       addDays: addDays,
       diffDays: diffDays,
-      validIdentity: validIdentity
+      validIdentity: validIdentity,
+      validPublicIpv4: validPublicIpv4,
+      parseIpv4Text: parseIpv4Text
     }
   };
   root.CXUsage = exported;
