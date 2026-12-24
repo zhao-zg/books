@@ -134,5 +134,18 @@ class BootShellTest(unittest.TestCase):
             biz_sw = f.read()
         self.assertIn('业务 SW 不得拦截', biz_sw)
 
+    def test_hot_container_bypasses_legacy_pwa_cache(self):
+        with open(os.path.join(OUT, 'index.html'), 'r', encoding='utf-8') as f:
+            html = f.read()
+        self.assertIn('window.__CX_HOT_CONTAINER__', html)
+        self.assertIn('!window.__CX_HOT_CONTAINER__', html)
+        with open(os.path.join(ROOT, 'src', 'static', 'js', 'shared', 'hot-update-client.js'), 'r', encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn('window.__CX_HOT_CONTAINER__ = isBootContainer()', js)
+        update_js = os.path.join(ROOT, 'src', 'static', 'js', 'app-update.js')
+        if os.path.isfile(update_js):
+            with open(update_js, 'r', encoding='utf-8') as f:
+                self.assertIn('热更容器：内容与应用壳由 CXHotUpdate 管理', f.read())
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

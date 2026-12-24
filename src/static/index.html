@@ -954,7 +954,7 @@
             return caches.keys().then(function(keys){
                 return Promise.all(
                     keys.filter(function(k){
-                        return k.indexOf('bk-data-') === 0 && k !== currentBucket;
+                        return (k.indexOf('bk-data-') === 0 || k.indexOf('bk-bundle-') === 0) && k !== currentBucket;
                     }).map(function(k){ return caches.delete(k); })
                 );
             }).catch(function(){});
@@ -982,6 +982,10 @@
         // 更新：写新桶 bk-data-{newVersion}，全量成功后删除所有其它 bk-data-* 桶——切换桶
         //       中途断网/失败则旧桶完好不动，下次重试
         function install(mode, onProgress, version) {
+            // 热更容器内由 ContentUpdate 管理内容，旧 PWA 全量缓存不再参与
+            if (window.__CX_HOT_CONTAINER__) {
+                return Promise.resolve({ ok: 0, total: 0, failed: 0, skipped: true, hot: true });
+            }
             // 1. 确定版本号
             var verP;
             if (version) {
@@ -1051,6 +1055,7 @@
         // 首次安装自动弹进度框；有新版本时只弹 toast，由用户自主选择是否更新
         // 受"自动检查更新"开关控制：关闭时不在启动时发起网络请求（首次安装除外）
         function checkOnStartup(){
+            if (window.__CX_HOT_CONTAINER__) return;
             var isPwa = BK_ENV.isStandalone && !BK_ENV.isCapacitorApp && ('caches' in window);
             if(!isPwa) return;
             var local = getLocalVersion();
@@ -1128,26 +1133,33 @@
 
     // 对齐本地安装包记录：SW 迁移出的包按「当前构建版本」命名，但 SW 写不了
     // localStorage，若不校正，页面会以为还停在旧版本 → 弹更新提示并重新下载整包。
+    // SW 迁移包使用 bk-bundle-{version}（与老页面写入的 bk-data-{version} 隔离），
+    // 两种前缀都可能有带完成标记的当前版本包，需要都检查。
     function reconcileBundleRecord(){
         try{
             if(!('caches' in window)) return Promise.resolve(false);
             var cur = (window.BK_APP_VERSION || '').toString().trim();
             if(!cur) return Promise.resolve(false);
-            var bucket = 'bk-data-' + cur;
-            return caches.has(bucket).then(function(has){
-                if(!has) return false;
-                return caches.open(bucket).then(function(c){
-                    return c.match(BUNDLE_MARKER);
-                }).then(function(mark){
-                    if(!mark) return false;
-                    try{
-                        localStorage.setItem('bk_pwa_bucket', bucket);
-                        localStorage.setItem('bk_pwa_version', cur);
-                    }catch(e){}
-                    console.log('[PWA缓存] 已对齐安装包记录: ' + bucket);
-                    return true;
-                });
-            }).catch(function(){ return false; });
+            var candidates = ['bk-data-' + cur, 'bk-bundle-' + cur];
+            function checkCandidate(i){
+                if(i >= candidates.length) return Promise.resolve(false);
+                var bucket = candidates[i];
+                return caches.has(bucket).then(function(has){
+                    if(!has) return checkCandidate(i + 1);
+                    return caches.open(bucket).then(function(c){
+                        return c.match(BUNDLE_MARKER);
+                    }).then(function(mark){
+                        if(!mark) return checkCandidate(i + 1);
+                        try{
+                            localStorage.setItem('bk_pwa_bucket', bucket);
+                            localStorage.setItem('bk_pwa_version', cur);
+                        }catch(e){}
+                        console.log('[PWA缓存] 已对齐安装包记录: ' + bucket);
+                        return true;
+                    });
+                }).catch(function(){ return checkCandidate(i + 1); });
+            }
+            return checkCandidate(0);
         }catch(e){ return Promise.resolve(false); }
     }
 
@@ -1409,7 +1421,7 @@
     }
 
     // 注册 Service Worker（非 Capacitor 原生环境）
-    if('serviceWorker' in navigator){
+    if('serviceWorker' in navigator && !window.__CX_HOT_CONTAINER__){
         var _isNativeApp=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
         if(_isNativeApp){
             // ★ APK 首次打开：内置全部资源数据，无需也不应弹缓存进度框或重建数据桶。

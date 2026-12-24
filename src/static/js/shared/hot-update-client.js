@@ -185,6 +185,7 @@
   }
 
   function init() {
+    window.__CX_HOT_CONTAINER__ = isBootContainer();
     suppressBusinessSW();
     registerBootSW();
     try {
@@ -226,6 +227,7 @@
       version: VERSION,
       content: content,
       shell: shell,
+      isBootContainer: isBootContainer,
       refreshContent: refreshContent,
       checkShell: checkShell,
     };
