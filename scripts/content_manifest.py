@@ -33,10 +33,12 @@ PACK_MIN_COUNT = 4
 PACK_MIN_BYTES = 64 * 1024
 
 # 各端内容路径规则（与 shell_manifest.py 的 SHELL_INCLUDE 互斥）
+# 额外资源大包（如 cx resource-packs/*.zip 合辑包、sg R2 资源包、bible 译本资源包）
+# 不进入内容热更，仍由各端独立的大包下载流程管理。
 _CONTENT_DIRS = {
     'sg': ('songs', 'jianpu'),
     'bible': ('data',),
-    'cx': ('data', 'resource-packs'),
+    'cx': ('data',),
     'books': ('data', 'books'),
 }
 _CONTENT_FILES = {
