@@ -322,3 +322,16 @@ test('ShellUpdate.cleanup 保留当前、上一版本与 pending 版本', async 
   await su.cleanup();
   assert.deepEqual(kept, ['v1', 'v2', 'v4']);
 });
+
+test('markBootOk 只清除当前运行壳对应的 pending', async () => {
+  const ls = installFakeLocalStorage();
+  ls['cu_shell_current'] = JSON.stringify({ shellVersion: 'v1' });
+  ls['cu_shell_pending'] = JSON.stringify({ shellVersion: 'v2', attempts: 1 });
+  const adapter = { cleanup: async () => [] };
+  const su = new ShellUpdate({ namespace: 'sg', adapter });
+  await su.markBootOk();
+  assert.equal(JSON.parse(ls['cu_shell_pending']).shellVersion, 'v2');
+  ls['cu_shell_current'] = JSON.stringify({ shellVersion: 'v2' });
+  await su.markBootOk();
+  assert.equal(ls['cu_shell_pending'], undefined);
+});

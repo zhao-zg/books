@@ -1037,12 +1037,19 @@
 
   ShellUpdate.prototype.markBootOk = function () {
     var self = this;
-    removeLS(LS_PENDING);
-    removeLS(LS_PENDING + '_count');
-    try {
-      var meta = readLS(META_KEY, null);
-      if (meta) { meta.pending = null; writeLS(META_KEY, meta); }
-    } catch (e) {}
+    // 只清除当前正在运行版本的 pending；避免旧壳慢启动把已安装新版壳的
+    // 守卫标记清掉，导致新版壳启动失败时无法回退。
+    var pending = readLS(LS_PENDING, null);
+    var cur = currentShellVersion();
+    var canClear = !pending || !pending.shellVersion || (cur && pending.shellVersion === cur);
+    if (canClear) {
+      removeLS(LS_PENDING);
+      removeLS(LS_PENDING + '_count');
+      try {
+        var meta = readLS(META_KEY, null);
+        if (meta) { meta.pending = null; writeLS(META_KEY, meta); }
+      } catch (e) {}
+    }
     // 健康启动后异步清理更旧的壳版本（保留当前/上一版本）
     try { this.cleanup().catch(function () {}); } catch (e) {}
     return Promise.resolve(true);
