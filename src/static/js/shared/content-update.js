@@ -262,6 +262,7 @@
   function ContentUpdate(options) {
     options = options || {};
     this.namespace = options.namespace || 'app';
+    this.currentDataVersion = '';
     this.baseUrls = (options.baseUrls && options.baseUrls.length) ? options.baseUrls.slice() : ['./'];
     this.releasePath = options.releasePath || 'content/release.json';
     this.verify = options.verify !== false;
@@ -278,10 +279,36 @@
           return true;
         };
     this._checkPromise = null;
+    this._readyPromise = null;
     this._applyActive = false;
     this._applyPromise = null;
     this._applyToken = 0;
   }
+
+  /**
+   * 读取上次成功应用的内容版本并切换到对应缓存桶。
+   * 读取类接口（_ensureAsset/getStatus）以及业务端 fetch 拦截都会先等待它，
+   * 否则外层壳更新后首次启动会误读旧桶里的数据。
+   */
+  ContentUpdate.prototype.ready = function () {
+    var self = this;
+    if (!this._readyPromise) {
+      this._readyPromise = Promise.all([
+        this.storage.getMeta('state'),
+        this.storage.getMeta('index'),
+      ]).then(function (res) {
+        var state = res[0] || {};
+        var index = res[1] || {};
+        var ver = state.appliedVersion || index.dataVersion || '';
+        if (ver && typeof self.storage.useVersion === 'function') {
+          self.storage.useVersion(ver);
+        }
+        self.currentDataVersion = ver || 'seed';
+        return ver || 'seed';
+      }).catch(function () { return 'seed'; });
+    }
+    return this._readyPromise;
+  };
 
   ContentUpdate.prototype._headers = function () {
     var headers = {};
@@ -574,7 +601,7 @@
             var patch = {
               checkedVersion: manifest.dataVersion,
               checkedAt: Date.now(),
-              appliedVersion: self.currentDataVersion,
+              appliedVersion: (state && state.appliedVersion) || self.currentDataVersion || '',
             };
             if (isAuto) patch.lastAutoCheck = Date.now();
             return self._writeState(patch).then(function () {
@@ -632,6 +659,14 @@
       return Promise.reject(busyErr);
     }
 
+    var targetVersion = plan.dataVersion
+      || (plan.release && plan.release.dataVersion)
+      || (plan.manifest && plan.manifest.dataVersion) || '';
+    var prevVersion = this.storage.version || 'seed';
+    if (targetVersion && typeof this.storage.useVersion === 'function') {
+      // 数据必须先写入目标版本桶，全部条目成功后才提交状态指针；失败时还原读指针
+      this.storage.useVersion(targetVersion);
+    }
     this._applyActive = true;
     var myToken = ++this._applyToken;
     var total = tasks.length;
@@ -728,12 +763,13 @@
       var result = { success: success, failed: failed, errors: errors, cancelled: cancelled };
       var allOk = !cancelled && failed === 0 && errors.length === 0;
       if (allOk) {
-        var appliedVersion = plan.dataVersion;
+        var appliedVersion = targetVersion || plan.dataVersion;
         if (typeof self.storage.useVersion === 'function') {
           // 内容数据写入目标版本桶，提交指针在全部条目成功后
           self.storage.useVersion(appliedVersion);
           self.currentDataVersion = appliedVersion;
         }
+        self._readyPromise = Promise.resolve(appliedVersion || 'seed');
         return self.storage.setMeta('manifest', plan.manifest).then(function () {
           return self.storage.setMeta('index', {
             dataVersion: appliedVersion,
@@ -756,6 +792,9 @@
           return result;
         });
       }
+      if (targetVersion && typeof self.storage.useVersion === 'function') {
+        self.storage.useVersion(prevVersion);
+      }
       dispatch('cu:updated', {
         namespace: self.namespace, dataVersion: plan.dataVersion,
         success: success, failed: failed, cancelled: cancelled,
@@ -767,6 +806,9 @@
       return result;
     }).catch(function (err) {
       self._applyActive = false;
+      if (targetVersion && typeof self.storage.useVersion === 'function') {
+        self.storage.useVersion(prevVersion);
+      }
       dispatch('cu:failed', { namespace: self.namespace, error: (err && err.message) || String(err) });
       throw err;
     });
@@ -788,7 +830,9 @@
   ContentUpdate.prototype._ensureAsset = function (path) {
     var self = this;
     path = String(path || '').replace(/^\/+/, '');
-    return this.storage.getAsset(path).then(function (bytes) {
+    return this.ready().then(function () {
+      return self.storage.getAsset(path);
+    }).then(function (bytes) {
       if (bytes) return bytes;
       if (!self.networkAllowed()) throw new Error('网络未允许，且本地无内容: ' + path);
       var urls = self.baseUrls.map(function (b) { return joinUrl(b, path); });
@@ -824,10 +868,12 @@
 
   ContentUpdate.prototype.getStatus = function () {
     var self = this;
-    return Promise.all([
-      this._readState(),
-      this.storage.getMeta('index'),
-    ]).then(function (res) {
+    return this.ready().then(function () {
+      return Promise.all([
+        self._readState(),
+        self.storage.getMeta('index'),
+      ]);
+    }).then(function (res) {
       var state = res[0] || {};
       var index = res[1] || {};
       return {

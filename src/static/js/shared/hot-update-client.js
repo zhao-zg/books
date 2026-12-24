@@ -1,0 +1,196 @@
+/*
+ * 热更客户端（四端共享，同哈希副本）
+ *
+ * 职责：
+ *   1. 内容热更：包装 window.fetch，把内容资产请求交给 ContentUpdate 的活动版本桶，
+ *      后台按 release 检查并应用新内容；
+ *   2. 应用壳热更：用 ShellUpdate 检查 shell/release.json，下载安装并激活新应用壳。
+ *
+ * 配置由 scripts/build_boot_shell.py 在构建时注入 window.__CX_HOT_UPDATE__：
+ *   { namespace, baseUrls, contentReleasePath, shellReleasePath }
+ */
+(function () {
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var cfg = (typeof window !== 'undefined' && window.__CX_HOT_UPDATE__) || null;
+  if (!cfg || !cfg.namespace) return;
+  if (window.__CX_HOT_UPDATE_CLIENT__) return;
+
+  function baseUrls() {
+    var urls = (cfg.baseUrls || []).slice();
+    function add(u) {
+      if (u && typeof u === 'string' && urls.indexOf(u) === -1) urls.push(u);
+    }
+    try {
+      var s = window.CX_SERVERS;
+      if (s) {
+        if (Array.isArray(s.cloudflare)) s.cloudflare.forEach(add);
+        else add(s.cloudflare);
+        add(s.appPages);
+      }
+    } catch (e) {}
+    if (!urls.length) urls.push('./');
+    return urls;
+  }
+
+  var content = null;
+  var shell = null;
+  var assets = Object.create(null);
+  var assetsReady = false;
+  var assetsPromise = null;
+
+  function refreshAssets() {
+    if (!content || !content.storage || typeof content.storage.listAssets !== 'function') {
+      assetsReady = true;
+      return Promise.resolve();
+    }
+    return content.storage.listAssets().then(function (list) {
+      var next = Object.create(null);
+      (list || []).forEach(function (p) { next[p] = true; });
+      assets = next;
+      assetsReady = true;
+    }).catch(function () { assetsReady = true; });
+  }
+
+  function rootDir() {
+    var p = (window.location && window.location.pathname) || '/';
+    if (/\/$/.test(p)) return p;
+    return p.replace(/[^/]*$/, '');
+  }
+
+  function lookupAsset(url) {
+    try {
+      var u = new URL(url, window.location.href);
+      if (u.origin !== window.location.origin) return '';
+      var path = u.pathname.replace(/^\/+/, '');
+      var dir = rootDir().replace(/^\/+/, '');
+      var candidates = [path];
+      if (dir && path.indexOf(dir) === 0) candidates.push(path.slice(dir.length));
+      // 兼容 PWA 引导路径 /app/run/
+      var m = /^(?:.*\/)?(?:run|app\/run)\/(.+)$/.exec(path);
+      if (m) candidates.push(m[1]);
+      for (var i = 0; i < candidates.length; i++) {
+        var rel = candidates[i].replace(/^\/+/, '');
+        if (rel && assets[rel]) return rel;
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function contentType(rel) {
+    if (/\.json$/i.test(rel)) return 'application/json; charset=utf-8';
+    if (/\.js$/i.test(rel)) return 'application/javascript; charset=utf-8';
+    if (/\.css$/i.test(rel)) return 'text/css; charset=utf-8';
+    if (/\.html?$/i.test(rel)) return 'text/html; charset=utf-8';
+    if (/\.(png|jpe?g|webp|gif|svg)$/i.test(rel)) return '';
+    return 'application/octet-stream';
+  }
+
+  function serveAsset(rel) {
+    return content.ready().then(function () {
+      return content.storage.getAsset(rel);
+    }).then(function (bytes) {
+      if (!bytes) return null;
+      var headers = { 'X-CX-Hot-Update': 'content' };
+      var ct = contentType(rel);
+      if (ct) headers['Content-Type'] = ct;
+      return new Response(bytes, { status: 200, statusText: 'OK', headers: headers });
+    });
+  }
+
+  function installFetch() {
+    if (typeof window.fetch !== 'function' || window.fetch.__cxHotWrapped) return;
+    var nativeFetch = window.fetch.bind(window);
+    function wrapped(input, init) {
+      var method = (init && init.method) || (input && input.method) || 'GET';
+      var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      if (!content || (method !== 'GET' && method !== 'HEAD')) return nativeFetch(input, init);
+      var wait = assetsReady ? Promise.resolve() : (assetsPromise || Promise.resolve());
+      return wait.then(function () {
+        var rel = lookupAsset(url);
+        if (!rel) return nativeFetch(input, init);
+        return serveAsset(rel).then(function (res) {
+          return res || nativeFetch(input, init);
+        }).catch(function () { return nativeFetch(input, init); });
+      });
+    }
+    wrapped.__cxHotWrapped = true;
+    window.fetch = wrapped;
+  }
+
+  function refreshContent() {
+    if (!content) return Promise.resolve(null);
+    return content.ready().then(function () { return refreshAssets(); }).then(function () {
+      return content.check({ auto: true });
+    }).then(function (plan) {
+      if (!plan || !plan.needUpdate) return null;
+      if (!plan.toDownload || !plan.toDownload.length) return null;
+      return content.apply(plan, { background: true, concurrency: 3 }).catch(function (err) {
+        if (window.console) console.warn('[HotUpdate] 内容更新失败', (err && err.message) || err);
+        return null;
+      });
+    }).catch(function () { return null; });
+  }
+
+  function checkShell() {
+    if (!shell) return Promise.resolve(null);
+    return shell.check({ auto: true }).then(function (plan) {
+      if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
+      return shell.install(plan, {}).then(function () {
+        return shell.activate({ shellVersion: plan.shellVersion });
+      }).catch(function (err) {
+        if (window.console) console.warn('[HotUpdate] 应用壳更新失败', (err && err.message) || err);
+        return null;
+      });
+    }).catch(function () { return null; });
+  }
+
+  function init() {
+    try {
+      if (typeof window.ContentUpdate === 'function') {
+        content = new window.ContentUpdate({
+          namespace: cfg.namespace,
+          baseUrls: baseUrls(),
+          releasePath: cfg.contentReleasePath || 'content/release.json',
+          verify: true,
+          throttleMs: cfg.checkIntervalMs || 6 * 3600 * 1000,
+        });
+      }
+      if (typeof window.ShellUpdate === 'function') {
+        shell = new window.ShellUpdate({
+          namespace: cfg.namespace,
+          baseUrls: baseUrls(),
+          releasePath: cfg.shellReleasePath || 'shell/release.json',
+          verify: true,
+          throttleMs: cfg.checkIntervalMs || 6 * 3600 * 1000,
+        });
+      }
+    } catch (e) {
+      if (window.console) console.warn('[HotUpdate] 初始化失败', e);
+    }
+    if (shell && typeof shell.markBootOk === 'function') {
+      try { shell.markBootOk(); } catch (e) {}
+    }
+    if (content) {
+      assetsPromise = content.ready().then(function () { return refreshAssets(); });
+    }
+    installFetch();
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('cu:updated', function () { refreshAssets(); });
+    }
+    // 延后检查，避免抢占首屏数据请求
+    setTimeout(function () { refreshContent(); }, 1200);
+    setTimeout(function () { checkShell(); }, 2500);
+    window.CXHotUpdate = {
+      version: VERSION,
+      content: content,
+      shell: shell,
+      refreshContent: refreshContent,
+      checkShell: checkShell,
+    };
+  }
+
+  window.__CX_HOT_UPDATE_CLIENT__ = true;
+  init();
+})();

@@ -397,7 +397,7 @@
             schema: 1, shellVersion: plan.shellVersion, namespace: plan.namespace,
             installedAt: Date.now(),
           }), { headers: { 'Content-Type': 'application/json' } })).then(function () {
-            return self._writeMeta(plan.shellVersion);
+            return self._writeMeta(plan.shellVersion, { setCurrent: false });
           }).then(function () {
             resolve({ dir: bucket, done: done, failed: failed });
           });
@@ -423,10 +423,31 @@
     return tryNext(0);
   };
 
-  WebShellAdapter.prototype._writeMeta = function (shellVersion) {
+  WebShellAdapter.prototype._writeCacheMeta = function (shellVersion) {
+    if (typeof caches === 'undefined') return Promise.resolve();
+    var payload = {
+      schema: 1,
+      current: shellVersion,
+      bucket: this._bucket(shellVersion),
+      updatedAt: Date.now(),
+    };
+    return caches.open('cu-shell-meta').then(function (cache) {
+      return cache.put('https://shell.local/__active__', new Response(JSON.stringify(payload), {
+        headers: { 'Content-Type': 'application/json' },
+      }));
+    }).catch(function () {});
+  };
+
+  WebShellAdapter.prototype._writeMeta = function (shellVersion, opts) {
+    opts = opts || {};
     var meta = this._meta() || {};
-    meta.current = shellVersion;
-    meta.bucket = this._bucket(shellVersion);
+    if (opts.setCurrent === false) {
+      // 暂存完成但尚未激活：只记录已安装版本，不改当前指针
+      meta.installed = shellVersion;
+    } else {
+      meta.current = shellVersion;
+      meta.bucket = this._bucket(shellVersion);
+    }
     meta.updatedAt = Date.now();
     meta.pending = meta.pending || null;
     writeLS(META_KEY, meta);
@@ -444,12 +465,14 @@
     meta.bucket = this._bucket(shellVersion);
     meta.updatedAt = Date.now();
     writeLS(META_KEY, meta);
-    if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
-      try {
-        navigator.serviceWorker.controller.postMessage({ type: 'cu-shell-activate', shellVersion: shellVersion });
-      } catch (e) {}
-    }
-    return Promise.resolve(meta);
+    return this._writeCacheMeta(shellVersion).then(function () {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+        try {
+          navigator.serviceWorker.controller.postMessage({ type: 'cu-shell-activate', shellVersion: shellVersion });
+        } catch (e) {}
+      }
+      return meta;
+    });
   };
 
   WebShellAdapter.prototype.rollback = function () {
@@ -460,6 +483,7 @@
       delete meta.previous;
       meta.updatedAt = Date.now();
       writeLS(META_KEY, meta);
+      return this._writeCacheMeta(meta.current).then(function () { return meta; });
     }
     return Promise.resolve(meta);
   };
@@ -560,8 +584,23 @@
     for (var i = 0; i < required.length; i++) {
       if (caps.indexOf(required[i]) === -1) {
         return { ok: false, reason: '缺少能力 ' + required[i] + '，需要更新 App 基础包' };
-      }
     }
+  }
+
+  // 部分端（sg）业务页未全局引入 JSZip，壳安装前按需加载
+  function ensureJSZip() {
+    if (typeof window === 'undefined') return Promise.resolve(false);
+    if (window.JSZip) return Promise.resolve(true);
+    if (typeof document === 'undefined') return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      var s = document.createElement('script');
+      s.src = './vendor/jszip.min.js';
+      s.async = true;
+      s.onload = function () { resolve(!!window.JSZip); };
+      s.onerror = function () { resolve(false); };
+      document.head.appendChild(s);
+    });
+  }
     return { ok: true };
   };
 
@@ -784,7 +823,10 @@
       self._applyActive = false;
       return result;
     }
-    var run = this._downloadPack(plan, Object.assign({}, opts, { shouldAbort: abort }))
+    var run = ensureJSZip()
+      .then(function () {
+        return self._downloadPack(plan, Object.assign({}, opts, { shouldAbort: abort }));
+      })
       .then(function (packBytes) {
         var installPlan = Object.assign({}, plan, { packBytes: packBytes });
         // 预先把 ZIP 解到内存，Android 适配器按文件写入、PWA 适配器按文件建桶
@@ -799,6 +841,7 @@
       })
       .then(function (res) {
         if (res && res.error) throw new Error(res.error);
+        if (res && res.failed) throw new Error('应用壳文件写入失败: ' + res.failed);
         // 暂存成功，写 pending 守卫标记（业务壳启动后 markBootOk 清除）
         var prevDir = self.adapter.getCurrentDir();
         writeLS(LS_PENDING, {
@@ -836,19 +879,39 @@
       return Promise.reject(new Error('没有待激活的应用壳版本'));
     }
     var self = this;
-    return Promise.resolve(this.adapter.activate(version, opts)).then(function () {
-      var prev = this && this.previous;
+    var reload = opts.reload !== false;
+    var adapterOpts = Object.assign({}, opts, { reload: false });
+    return Promise.resolve(this.adapter.activate(version, adapterOpts)).then(function () {
       var cur = self.adapter.getCurrentDir ? self.adapter.getCurrentDir() : null;
       writeLS(LS_PREVIOUS, cur && cur.shellVersion && cur.shellVersion !== version ? cur : readLS(LS_PREVIOUS, null));
       return Promise.resolve(self.adapter._getDirUri ? self.adapter._getDirUri(version) : '').then(function (dir) {
+        var old = readLS(LS_CURRENT, {}) || {};
         writeLS(LS_CURRENT, {
           shellVersion: version,
-          dir: dir || '',
+          dir: dir || (self.adapter._bucket ? self.adapter._bucket(version) : (old.dir || '')),
+          baseVersion: old.baseVersion || '',
           activatedAt: Date.now(),
         });
         return { shellVersion: version, dir: dir || '' };
       });
+    }).then(function (res) {
+      return reload ? self._reloadAfterActivate(res) : res;
     });
+  };
+
+  ShellUpdate.prototype._reloadAfterActivate = function (res) {
+    if (this.platform === 'android' && this.adapter && this.adapter._plugins) {
+      try {
+        var plugins = this.adapter._plugins();
+        if (plugins.WebView && typeof plugins.WebView.reload === 'function') {
+          return Promise.resolve(plugins.WebView.reload()).then(function () { return res; });
+        }
+      } catch (e) {}
+    }
+    if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+      window.location.reload();
+    }
+    return Promise.resolve(res);
   };
 
   ShellUpdate.prototype.rollback = function () {
@@ -871,6 +934,8 @@
     return applyRollback().then(function () {
       dispatch('su:rolled-back', { namespace: self.namespace, previous: prev || null });
       return { shellVersion: prev ? prev.shellVersion : '' };
+    }).then(function (res) {
+      return self._reloadAfterActivate(res);
     });
   };
 

@@ -1,6 +1,6 @@
 {
   "files": {
-    "scripts/build_boot_shell.py": "b8fcbffd5b210d633c53dd34c9d76f4295d587a86fb6a410a617af53ceae865d",
+    "scripts/build_boot_shell.py": "22cae93d292d31a902e50604a14a9f710570eecc8c77284cb3e47c9aa729ffbf",
     "scripts/shell_manifest.py": "35dc3da7062c10f59741b1b3079cae6569e8079bfa485589a5cc0c731649eb81",
     "scripts/content_manifest.py": "7e2e3636a7d68ac70bd87d0b1fa1ca39e072b14d39b19cc761575ef5bbed4b3c",
     "src/boot/index.html": "3772525a8eb834e671f9f758d1ed420982c1e9d05889d5477123329d64181cab",
@@ -9,7 +9,8 @@
     "src/boot/sw.js": "0043a8eeb7e6da97ca007c63bcdeb27c85e0701e96e5c1b5c0c6d70f8b7971a9",
     "src/boot/offline.html": "1c8c17dbab5aaea1d227f5b7931d0bf07d9d35c47cd9fbdac571a75070b2bda7",
     "src/boot/shell-updater.js": "c624108217b4b3bc658c28742262ace3638c8bf599993248b2f87f1994bdbee1",
-    "src/static/js/shared/content-update.js": "e096569e45be49b5000dc4dd8a51c1e73d3996a9f32cf7857fd24b0671a0c78c",
-    "src/static/js/shared/shell-update.js": "90de50c154c47faddfce4bcb069276097fd851f3016dc38f1828c134a6f705aa"
+    "src/static/js/shared/content-update.js": "a35f2ae3fd53ca5a15d7a06423a180d7a29fc00e85173804cb9f64535612d9df",
+    "src/static/js/shared/shell-update.js": "66d19efc228ee5521c5d96e9cf1d8d7b8a64bb05367c1e0d8afbd8532d816bbf",
+    "src/static/js/shared/hot-update-client.js": "e97a8ca77cc8d7aeda6b8ba9fb9fd04ead6ec281f1369ba7eaedeb9c12942ce9"
   }
 }

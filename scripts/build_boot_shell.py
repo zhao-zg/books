@@ -20,6 +20,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -39,9 +40,10 @@ SEED_WHITELIST = {'seed-shell.zip', 'seed-content.zip'}
 MAX_BOOT_BYTES = 100 * 1024
 MAX_BOOT_GZIP_BYTES = 40 * 1024
 BOOT_OK_MARKER = 'CX_BOOT_OK'
+HOT_UPDATE_MARKER = 'CX_HOT_UPDATE_INJECT'
 BOOT_OK_SCRIPT = (
-    '<script>/* CX_BOOT_OK */try{if(localStorage.getItem(\'cu_shell_pending\'))'
-    'localStorage.removeItem(\'cu_shell_pending\');}catch(e){}</script>'
+    '<script>/* CX_BOOT_OK */try{localStorage.removeItem(\'cu_shell_pending\');'
+    'localStorage.removeItem(\'cu_shell_pending_count\');}catch(e){}</script>'
 )
 
 
@@ -128,24 +130,53 @@ def validate_boot_dir(boot_dir: str, enforce_budget: bool = True) -> None:
           f'{total} bytes (gzip {gz_total})，种子包 {len(SEED_WHITELIST)} 个')
 
 
-def inject_boot_ok(root: str) -> None:
-    """向应用壳入口注入启动守卫成功标记（进入应用壳即清除 pending）。
+def _hot_update_script(ns: str, base_urls) -> str:
+    """生成热更配置与共享客户端脚本标签（注入到 <head> 开头）。"""
+    cfg = {
+        'namespace': ns,
+        'baseUrls': list(base_urls or []),
+        'contentReleasePath': 'content/release.json',
+        'shellReleasePath': 'shell/release.json',
+    }
+    cfg_js = json.dumps(cfg, ensure_ascii=False).replace('</', '<\\/')
+    return (
+        f'<script>/* {HOT_UPDATE_MARKER} */window.__CX_HOT_UPDATE__={cfg_js};</script>\n'
+        '<script src="./js/shared/content-update.js"></script>\n'
+        '<script src="./js/shared/shell-update.js"></script>\n'
+        '<script src="./js/shared/hot-update-client.js"></script>\n'
+    )
 
-    幂等：已存在 CX_BOOT_OK 标记则跳过。在生成应用壳清单前调用，
-    这样注入后的 index.html 也会计入 shellVersion 与种子包。
+
+def inject_boot_ok(root: str, ns: str = '', base_urls=None) -> None:
+    """向应用壳入口注入启动守卫成功标记与热更客户端。
+
+    热更配置与脚本注入到 <head> 开头，使 fetch 拦截在业务数据请求前生效；
+    启动守卫标记注入到 </body> 前。幂等：已有对应标记则跳过。在生成应用壳
+    清单前调用，这样注入后的 index.html 也会计入 shellVersion 与种子包。
     """
     index_path = os.path.join(root, 'index.html')
     if not os.path.isfile(index_path):
         return
     with open(index_path, 'r', encoding='utf-8') as f:
         html = f.read()
-    if BOOT_OK_MARKER in html:
+    changed = False
+    if ns and HOT_UPDATE_MARKER not in html:
+        head = re.search(r'<head\b[^>]*>', html, flags=re.IGNORECASE)
+        block = _hot_update_script(ns, base_urls)
+        if head:
+            html = html[:head.end()] + '\n' + block + html[head.end():]
+        else:
+            html = block + '\n' + html
+        changed = True
+    if BOOT_OK_MARKER not in html:
+        idx = html.lower().rfind('</body>')
+        if idx < 0:
+            html = html + '\n' + BOOT_OK_SCRIPT + '\n'
+        else:
+            html = html[:idx] + BOOT_OK_SCRIPT + '\n' + html[idx:]
+        changed = True
+    if not changed:
         return
-    idx = html.lower().rfind('</body>')
-    if idx < 0:
-        html = html + '\n' + BOOT_OK_SCRIPT + '\n'
-    else:
-        html = html[:idx] + BOOT_OK_SCRIPT + '\n' + html[idx:]
     with open(index_path, 'w', encoding='utf-8') as f:
         f.write(html)
 
@@ -176,9 +207,11 @@ def build_boot_shell(project_root: str, ns: str, out_dir: str, root: str = None,
     content_schema = content_schema or [1, 2]
     required_capabilities = required_capabilities or []
     base_version = min_base_version or _base_version(project_root)
+    servers_js = _read_servers_js(project_root)
+    remote_base_urls = json.loads(servers_js)
 
-    # 0) 应用壳入口注入启动守卫成功标记（幂等）
-    inject_boot_ok(root)
+    # 0) 应用壳入口注入启动守卫成功标记与热更客户端（幂等）
+    inject_boot_ok(root, ns=ns, base_urls=remote_base_urls)
 
     # 1) 应用壳清单与全量包（排除内容与基础层文件）
     shell_release = build_shell(
@@ -217,7 +250,6 @@ def build_boot_shell(project_root: str, ns: str, out_dir: str, root: str = None,
     shell_version = shell_release['shellVersion']
     data_version = content_manifest['dataVersion']
 
-    servers_js = _read_servers_js(project_root)
     meta = {
         'schema': 1,
         'namespace': ns,
@@ -238,7 +270,7 @@ def build_boot_shell(project_root: str, ns: str, out_dir: str, root: str = None,
             'sha256': _sha256_bytes(content_seed_bytes),
             'size': len(content_seed_bytes),
         },
-        'remoteBaseUrls': json.loads(servers_js),
+        'remoteBaseUrls': remote_base_urls,
         'builtAt': shell_release['builtAt'],
     }
     with open(os.path.join(out_dir, 'boot-meta.json'), 'wb') as f:
