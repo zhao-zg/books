@@ -169,5 +169,15 @@ class BootShellTest(unittest.TestCase):
         self.assertIn('window.location.origin + \'/\'', js)
         self.assertIn('window.Capacitor.isNativePlatform()', js)
 
+    def test_client_has_kill_switch_and_stats(self):
+        with open(os.path.join(ROOT, 'src', 'static', 'js', 'shared', 'hot-update-client.js'), 'r', encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn('cu_hot_update_disabled', js)
+        self.assertIn('cu_hot_stats_v1', js)
+        self.assertIn('getStats: function', js)
+        self.assertIn("document.addEventListener('cu:updated'", js)
+        self.assertIn("document.addEventListener('su:rolled-back'", js)
+        self.assertIn('disabled: disabled', js)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

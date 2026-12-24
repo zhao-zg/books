@@ -47,6 +47,63 @@
   var assets = Object.create(null);
   var assetsReady = false;
   var assetsPromise = null;
+  var disabled = false;
+  var STATS_KEY = 'cu_hot_stats_v1';
+
+  // 轻量观测计数（本地持久化，供排查/上报使用）
+  function readStats() {
+    try {
+      var raw = window.localStorage.getItem(STATS_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) { return {}; }
+  }
+  function bumpStat(key, by) {
+    var s = readStats();
+    s[key] = (Number(s[key]) || 0) + (by === undefined ? 1 : by);
+    s.updatedAt = Date.now();
+    try { window.localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) {}
+    try {
+      if (typeof window.CX_HOT_STATS_REPORT === 'function') window.CX_HOT_STATS_REPORT(s);
+    } catch (e) {}
+    return s;
+  }
+  function setStat(key, value) {
+    var s = readStats();
+    s[key] = value;
+    s.updatedAt = Date.now();
+    try { window.localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) {}
+    return s;
+  }
+  function hotDisabled() {
+    if (disabled) return true;
+    try {
+      if (window.__CX_HOT_UPDATE_DISABLED__ === true) return true;
+      if (window.localStorage.getItem('cu_hot_update_disabled') === '1') return true;
+    } catch (e) {}
+    return cfg.enabled === false;
+  }
+  function recordEvents() {
+    if (typeof document === 'undefined' || !document.addEventListener) return;
+    document.addEventListener('cu:checked', function (e) {
+      bumpStat('contentChecks');
+      try {
+        var v = e && e.detail && e.detail.dataVersion;
+        if (v) setStat('lastContentVersion', v);
+      } catch (ex) {}
+    });
+    document.addEventListener('cu:updated', function (e) {
+      bumpStat('contentUpdates');
+      try {
+        var v = e && e.detail && (e.detail.dataVersion || e.detail.appliedVersion);
+        if (v) setStat('lastContentVersion', v);
+      } catch (ex) {}
+    });
+    document.addEventListener('cu:failed', function () { bumpStat('contentFailures'); });
+    document.addEventListener('su:checked', function () { bumpStat('shellChecks'); });
+    document.addEventListener('su:installed', function () { bumpStat('shellInstalls'); });
+    document.addEventListener('su:failed', function () { bumpStat('shellFailures'); });
+    document.addEventListener('su:rolled-back', function () { bumpStat('shellRollbacks'); });
+  }
 
   function refreshAssets() {
     if (!content || !content.storage || typeof content.storage.listAssets !== 'function') {
@@ -128,6 +185,7 @@
   }
 
   function refreshContent() {
+    if (hotDisabled() || disabled) return Promise.resolve(null);
     if (!content) return Promise.resolve(null);
     return content.ready().then(function () { return refreshAssets(); }).then(function () {
       return content.check({ auto: true });
@@ -136,12 +194,14 @@
       if (!plan.toDownload || !plan.toDownload.length) return null;
       return content.apply(plan, { background: true, concurrency: 3 }).catch(function (err) {
         if (window.console) console.warn('[HotUpdate] 内容更新失败', (err && err.message) || err);
+        bumpStat('contentFailures');
         return null;
       });
     }).catch(function () { return null; });
   }
 
   function checkShell() {
+    if (hotDisabled() || disabled) return Promise.resolve(null);
     if (!shell) return Promise.resolve(null);
     return shell.check({ auto: true }).then(function (plan) {
       if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
@@ -150,6 +210,7 @@
         return shell.activate({ shellVersion: plan.shellVersion, persist: false });
       }).catch(function (err) {
         if (window.console) console.warn('[HotUpdate] 应用壳更新失败', (err && err.message) || err);
+        bumpStat('shellFailures');
         return null;
       });
     }).catch(function () { return null; });
@@ -219,6 +280,14 @@
 
   function init() {
     window.__CX_HOT_CONTAINER__ = isBootContainer();
+    disabled = hotDisabled();
+    recordEvents();
+    if (disabled) {
+      try {
+        window.__CX_HOT_UPDATE__ = window.__CX_HOT_UPDATE__ || {};
+        window.__CX_HOT_UPDATE__.disabled = true;
+      } catch (e) {}
+    }
     suppressBusinessSW();
     registerBootSW();
     try {
@@ -254,15 +323,25 @@
       document.addEventListener('cu:updated', function () { refreshAssets(); });
     }
     // 延后检查，避免抢占首屏数据请求
-    setTimeout(function () { refreshContent(); }, 1200);
-    setTimeout(function () { checkShell(); }, 2500);
+    if (!disabled) {
+      setTimeout(function () { refreshContent(); }, 1200);
+      setTimeout(function () { checkShell(); }, 2500);
+    }
     window.CXHotUpdate = {
       version: VERSION,
       content: content,
       shell: shell,
+      disabled: disabled,
       isBootContainer: isBootContainer,
       refreshContent: refreshContent,
       checkShell: checkShell,
+      getStats: function () {
+        var s = readStats();
+        s.pendingShell = (function () {
+          try { return JSON.parse(window.localStorage.getItem('cu_shell_pending') || 'null'); } catch (e) { return null; }
+        })();
+        return s;
+      },
     };
   }
 
