@@ -39,6 +39,13 @@ function makeStorage() {
       delete this.buckets[this.version][p];
       return Promise.resolve();
     },
+    listVersions() {
+      return Promise.resolve(Object.keys(this.buckets));
+    },
+    deleteVersion(v) {
+      delete this.buckets[v];
+      return Promise.resolve(true);
+    },
   };
 }
 
@@ -261,4 +268,57 @@ test('AndroidShellAdapter.activate 在 persist:false 时不调用 persistServerB
   calls.length = 0;
   await adapter.activate('v2', { reload: false });
   assert.ok(calls.some((c) => c[0] === 'persist'));
+});
+
+test('内容引擎 cleanup 只删除旧版本桶，保留当前版本与种子', async () => {
+  const storage = makeStorage();
+  storage.meta.state = { appliedVersion: 'v2' };
+  storage.buckets.v2 = { 'songs/a.json': textBytes('{"x":2}') };
+  storage.buckets.v1 = { 'songs/a.json': textBytes('{"x":1}') };
+  storage.buckets.orphan = {};
+  const cu = new ContentUpdate({ namespace: 'sg', storage });
+  await cu.ready();
+  const removed = await cu.cleanup();
+  removed.sort();
+  assert.deepEqual(removed, ['orphan', 'v1']);
+  assert.ok(storage.buckets.v2);
+  assert.ok(storage.buckets.seed);
+});
+
+test('WebShellAdapter.cleanup 删除旧壳桶并保留 meta 桶', async () => {
+  installFakeLocalStorage();
+  const cacheStore = new Map([
+    ['cu-shell-meta', {}],
+    ['cu-shell-v1', {}],
+    ['cu-shell-v2', {}],
+    ['cu-shell-v3', {}],
+    ['cu-data-sg-v2', {}],
+  ]);
+  global.caches = {
+    keys: async () => Array.from(cacheStore.keys()),
+    delete: async (name) => cacheStore.delete(name),
+    open: async () => ({}),
+  };
+  const adapter = new ShellUpdate.WebShellAdapter();
+  const removed = await adapter.cleanup(['v1', 'v2']);
+  assert.deepEqual(removed, ['v3']);
+  assert.ok(cacheStore.has('cu-shell-meta'));
+  assert.ok(cacheStore.has('cu-shell-v1'));
+  assert.ok(cacheStore.has('cu-shell-v2'));
+  assert.ok(cacheStore.has('cu-data-sg-v2'));
+  assert.ok(!cacheStore.has('cu-shell-v3'));
+});
+
+test('ShellUpdate.cleanup 保留当前、上一版本与 pending 版本', async () => {
+  const ls = installFakeLocalStorage();
+  ls['cu_shell_current'] = JSON.stringify({ shellVersion: 'v2' });
+  ls['cu_shell_previous'] = JSON.stringify({ shellVersion: 'v1' });
+  ls['cu_shell_pending'] = JSON.stringify({ shellVersion: 'v4' });
+  let kept = null;
+  const adapter = {
+    cleanup: async (keep) => { kept = keep.slice().sort(); return []; },
+  };
+  const su = new ShellUpdate({ namespace: 'sg', adapter });
+  await su.cleanup();
+  assert.deepEqual(kept, ['v1', 'v2', 'v4']);
 });

@@ -326,6 +326,34 @@
     return Promise.resolve();
   };
 
+  // 清理旧壳目录：保留 keep 中的版本，其余目录递归删除
+  AndroidShellAdapter.prototype.cleanup = function (keep) {
+    var plugins = this._plugins();
+    if (!plugins.Filesystem || typeof plugins.Filesystem.readdir !== 'function') {
+      return Promise.resolve([]);
+    }
+    var keepMap = {};
+    (keep || []).forEach(function (v) { if (v) keepMap[v] = true; });
+    return Promise.resolve(plugins.Filesystem.readdir({
+      path: 'shell', directory: 'DATA',
+    })).then(function (res) {
+      var entries = (res && res.files) || [];
+      var chain = Promise.resolve();
+      var removed = [];
+      entries.forEach(function (entry) {
+        var name = entry && entry.name;
+        if (!name || keepMap[name]) return;
+        if (typeof plugins.Filesystem.rmdir !== 'function') return;
+        chain = chain.then(function () {
+          return plugins.Filesystem.rmdir({
+            path: 'shell/' + name, directory: 'DATA', recursive: true,
+          }).then(function () { removed.push(name); });
+        }).catch(function () {});
+      });
+      return chain.then(function () { return removed; });
+    }).catch(function () { return []; });
+  };
+
   // ── PWA 适配器（Cache Storage cu-shell-<ver>）─────────────────────────
   function WebShellAdapter() {
     this.platform = 'web';
@@ -509,6 +537,30 @@
       return this._writeCacheMeta(meta.current).then(function () { return meta; });
     }
     return Promise.resolve(meta);
+  };
+
+  WebShellAdapter.prototype.cleanup = function (keep) {
+    if (typeof caches === 'undefined' || typeof caches.keys !== 'function' ||
+        typeof caches.delete !== 'function') {
+      return Promise.resolve([]);
+    }
+    var keepMap = {};
+    (keep || []).forEach(function (v) { if (v) keepMap['cu-shell-' + v] = true; });
+    return caches.keys().then(function (keys) {
+      var stale = keys.filter(function (k) {
+        return k.indexOf('cu-shell-') === 0 && k !== 'cu-shell-meta' && !keepMap[k];
+      });
+      var chain = Promise.resolve();
+      var removed = [];
+      stale.forEach(function (k) {
+        chain = chain.then(function () {
+          return caches.delete(k).then(function (ok) {
+            if (ok) removed.push(k.slice('cu-shell-'.length));
+          });
+        });
+      });
+      return chain.then(function () { return removed; });
+    }).catch(function () { return []; });
   };
 
   // ── 引擎本体 ───────────────────────────────────────────────────────────
@@ -984,13 +1036,33 @@
   };
 
   ShellUpdate.prototype.markBootOk = function () {
+    var self = this;
     removeLS(LS_PENDING);
     removeLS(LS_PENDING + '_count');
     try {
       var meta = readLS(META_KEY, null);
       if (meta) { meta.pending = null; writeLS(META_KEY, meta); }
     } catch (e) {}
+    // 健康启动后异步清理更旧的壳版本（保留当前/上一版本）
+    try { this.cleanup().catch(function () {}); } catch (e) {}
     return Promise.resolve(true);
+  };
+
+  // 清理旧壳：保留当前、上一版本与未完成的 pending 版本
+  ShellUpdate.prototype.cleanup = function (opts) {
+    opts = opts || {};
+    var keep = {};
+    var cur = currentShellVersion();
+    if (cur) keep[cur] = true;
+    var prev = readLS(LS_PREVIOUS, null);
+    if (prev && prev.shellVersion) keep[prev.shellVersion] = true;
+    var pending = readLS(LS_PENDING, null);
+    if (pending && pending.shellVersion) keep[pending.shellVersion] = true;
+    (opts.keep || []).forEach(function (v) { if (v) keep[v] = true; });
+    if (!this.adapter || typeof this.adapter.cleanup !== 'function') {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve(this.adapter.cleanup(Object.keys(keep))).catch(function () { return []; });
   };
 
   ShellUpdate.prototype._readMeta = function () { return readLS(META_KEY, null); };

@@ -258,6 +258,28 @@
     }).catch(function () { return []; });
   };
 
+  CacheStorageAdapter.prototype.listVersions = function () {
+    if (this._memMode || typeof caches === 'undefined' || typeof caches.keys !== 'function') {
+      return Promise.resolve([this.version]);
+    }
+    var prefix = 'cu-data-' + this.namespace + '-';
+    return caches.keys().then(function (keys) {
+      var out = [];
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i].indexOf(prefix) === 0) out.push(keys[i].slice(prefix.length));
+      }
+      return out;
+    }).catch(function () { return []; });
+  };
+
+  CacheStorageAdapter.prototype.deleteVersion = function (version) {
+    if (!version || version === this.version) return Promise.resolve(false);
+    if (this._memMode || typeof caches === 'undefined' || typeof caches.delete !== 'function') {
+      return Promise.resolve(false);
+    }
+    return caches.delete('cu-data-' + this.namespace + '-' + version).catch(function () { return false; });
+  };
+
   // ── 引擎 ────────────────────────────────────────────────────────────────
   function ContentUpdate(options) {
     options = options || {};
@@ -783,6 +805,8 @@
             checkedVersion: appliedVersion,
           });
         }).then(function () {
+          // 成功提交后清理更旧的内容桶（失败不影响本次更新结果）
+          try { self.cleanup().catch(function () {}); } catch (e) {}
           dispatch('cu:updated', {
             namespace: self.namespace,
             dataVersion: appliedVersion,
@@ -821,6 +845,33 @@
       throw err;
     });
     return this._applyPromise;
+  };
+
+  // 清理未被引用的内容版本桶：保留当前版本、种子与 opts.keep
+  ContentUpdate.prototype.cleanup = function (opts) {
+    opts = opts || {};
+    var self = this;
+    var storage = this.storage;
+    if (!storage || typeof storage.listVersions !== 'function' || typeof storage.deleteVersion !== 'function') {
+      return Promise.resolve([]);
+    }
+    var keep = { seed: true };
+    var cur = this.currentDataVersion || storage.version || '';
+    if (cur) keep[cur] = true;
+    (opts.keep || []).forEach(function (v) { if (v) keep[v] = true; });
+    return Promise.resolve(storage.listVersions()).then(function (versions) {
+      var stale = (versions || []).filter(function (v) { return v && !keep[v]; });
+      var removed = [];
+      var chain = Promise.resolve();
+      stale.forEach(function (v) {
+        chain = chain.then(function () {
+          return Promise.resolve(storage.deleteVersion(v)).then(function (ok) {
+            if (ok) removed.push(v);
+          });
+        });
+      });
+      return chain.then(function () { return removed; });
+    }).catch(function () { return []; });
   };
 
   ContentUpdate.prototype.cancel = function () {

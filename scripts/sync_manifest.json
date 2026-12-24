@@ -9,8 +9,8 @@
     "src/boot/sw.js": "56d0fb6667840b8540cb7cfb5e564c2db3b94603c9c3c455108d7c50df95f1d6",
     "src/boot/offline.html": "1c8c17dbab5aaea1d227f5b7931d0bf07d9d35c47cd9fbdac571a75070b2bda7",
     "src/boot/shell-updater.js": "c745479c5728512980392bea2732b897e49bf2ad022fda1ab5c327e7425f7e18",
-    "src/static/js/shared/content-update.js": "a35f2ae3fd53ca5a15d7a06423a180d7a29fc00e85173804cb9f64535612d9df",
-    "src/static/js/shared/shell-update.js": "68ad37539a3441a0933630e81e4f4f56d156a0cf6326d5bc9d78e865add9c7f4",
+    "src/static/js/shared/content-update.js": "11a0b8ab29beafc82a425ba7cfbd3053f379dd11c7ee3dc000e929374df079cb",
+    "src/static/js/shared/shell-update.js": "6b7e9e286598867b46b3ce38896ccbf04590fe49bd51a0b7c8776ef5fec8ffd9",
     "src/static/js/shared/hot-update-client.js": "3ca00169d476efe49e4755180f201a074f4f6fc4aea8867697a5a4d3e8a46744"
   }
 }
