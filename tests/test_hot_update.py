@@ -147,5 +147,13 @@ class BootShellTest(unittest.TestCase):
             with open(update_js, 'r', encoding='utf-8') as f:
                 self.assertIn('热更容器：内容与应用壳由 CXHotUpdate 管理', f.read())
 
+    def test_boot_ok_waits_for_app_health(self):
+        with open(os.path.join(ROOT, 'src', 'static', 'js', 'shared', 'hot-update-client.js'), 'r', encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn('function scheduleMarkBootOk', js)
+        self.assertIn('scheduleMarkBootOk();', js)
+        self.assertIn("document.readyState === 'complete'", js)
+        self.assertIn('failed = true', js)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

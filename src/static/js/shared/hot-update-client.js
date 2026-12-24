@@ -170,6 +170,31 @@
     } catch (e) {}
   }
 
+  var bootOkScheduled = false;
+
+  // 仅在热更容器（应用壳）内、页面加载完成且没有未捕获错误时才清 pending；
+  // 启动失败时保留 pending，让下次冷启动由启动壳回退到上一版本。
+  function scheduleMarkBootOk() {
+    if (!shell || !isBootContainer() || bootOkScheduled) return;
+    bootOkScheduled = true;
+    var failed = false;
+    try {
+      window.addEventListener('error', function (e) {
+        if (e && (e.error || e.message)) failed = true;
+      });
+      window.addEventListener('unhandledrejection', function () { failed = true; });
+    } catch (e) {}
+    function done() {
+      if (failed) return;
+      try { shell.markBootOk(); } catch (e) {}
+    }
+    function arm() { setTimeout(done, 1000); }
+    try {
+      if (document.readyState === 'complete') arm();
+      else window.addEventListener('load', arm);
+    } catch (e) { arm(); }
+  }
+
   // 根站（旧全量页）预先注册引导 SW，确保新安装的 PWA 离线启动时
   // /app/ 引导页已在缓存中；引导容器内由 boot.js 自行注册。
   function registerBootSW() {
@@ -210,9 +235,9 @@
     } catch (e) {
       if (window.console) console.warn('[HotUpdate] 初始化失败', e);
     }
-    if (shell && typeof shell.markBootOk === 'function') {
-      try { shell.markBootOk(); } catch (e) {}
-    }
+    // 应用壳在首屏真正加载完成且没有未捕获错误后才确认启动成功，
+    // 避免应用外壳 JS 崩溃却立刻清掉 pending 导致回退守卫失效。
+    scheduleMarkBootOk();
     if (content) {
       assetsPromise = content.ready().then(function () { return refreshAssets(); });
     }
