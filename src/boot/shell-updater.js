@@ -933,7 +933,13 @@
   }
 
   function markBootOk() {
-    removeLS(LS_PENDING);
+    // 只清理当前运行壳对应的 pending；旧壳页面慢启动时不能清掉新壳的守卫标记
+    var pending = readLS(LS_PENDING, null);
+    var cur = readLS(LS_CURRENT, null);
+    var curVer = cur && cur.shellVersion ? cur.shellVersion : '';
+    if (!pending || !pending.shellVersion || (curVer && pending.shellVersion === curVer)) {
+      removeLS(LS_PENDING);
+    }
     return Promise.resolve(true);
   }
 

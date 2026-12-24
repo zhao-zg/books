@@ -32,11 +32,11 @@ function loadBoot() {
   };
   sandbox.window = sandbox;
   vm.runInNewContext(code, sandbox, { filename: file });
-  return sandbox.ShellUpdater;
+  return { SU: sandbox.ShellUpdater, sandbox: sandbox };
 }
 
 test('启动壳内置 inflateRaw 能解压 stored / fixed / dynamic DEFLATE 块', () => {
-  const SU = loadBoot();
+  const { SU } = loadBoot();
   assert.equal(typeof SU._inflateRaw, 'function');
   const samples = [
     Buffer.from('hello world 你好世界'),
@@ -53,7 +53,19 @@ test('启动壳内置 inflateRaw 能解压 stored / fixed / dynamic DEFLATE 块'
 });
 
 test('启动壳 inflateRaw 对损坏数据抛出错误', () => {
-  const SU = loadBoot();
+  const { SU } = loadBoot();
   assert.throws(() => SU._inflateRaw(new Uint8Array([0x07])));
   assert.throws(() => SU._inflateRaw(new Uint8Array([])));
+});
+
+test('启动壳 markBootOk 只清除当前运行壳对应的 pending', async () => {
+  const { SU, sandbox } = loadBoot();
+  const ls = sandbox.localStorage;
+  ls.setItem('cu_shell_current', JSON.stringify({ shellVersion: 'v1' }));
+  ls.setItem('cu_shell_pending', JSON.stringify({ shellVersion: 'v2', attempts: 1 }));
+  await SU.markBootOk();
+  assert.equal(JSON.parse(ls.getItem('cu_shell_pending')).shellVersion, 'v2');
+  ls.setItem('cu_shell_current', JSON.stringify({ shellVersion: 'v2' }));
+  await SU.markBootOk();
+  assert.equal(ls.getItem('cu_shell_pending'), null);
 });

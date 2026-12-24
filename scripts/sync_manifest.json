@@ -8,7 +8,7 @@
     "src/boot/boot.css": "fa1210b9e0474da35faa9ba73cde1863a3875c721c99cfd20ee8bf36ba6de622",
     "src/boot/sw.js": "56d0fb6667840b8540cb7cfb5e564c2db3b94603c9c3c455108d7c50df95f1d6",
     "src/boot/offline.html": "1c8c17dbab5aaea1d227f5b7931d0bf07d9d35c47cd9fbdac571a75070b2bda7",
-    "src/boot/shell-updater.js": "05122b1a7ebc1b3e1b8e7f2cba2cc5af1f6973d4fb989ea507fc02dff9cbd4f2",
+    "src/boot/shell-updater.js": "1f9d6dedc32cdeeab3987e60b7c86432ea07d81df6b12bd97ca1aed0053dd933",
     "src/static/js/shared/content-update.js": "11a0b8ab29beafc82a425ba7cfbd3053f379dd11c7ee3dc000e929374df079cb",
     "src/static/js/shared/shell-update.js": "cea32b65ceb4ad50802c86fc957817627e50d57e060fc7b0ebfbcf1daece9d67",
     "src/static/js/shared/hot-update-client.js": "14e0f4fa54efaca9abc178cee329a3c3c33f3361e7147f368e376a2912e58d75"
