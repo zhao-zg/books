@@ -388,7 +388,7 @@
     opts = opts || {};
     return new Promise(function (resolve) {
       var bucket = self._bucket(plan.shellVersion);
-      self._open(bucket).then(function (cache) {
+      self._open(plan.shellVersion).then(function (cache) {
         var entries = plan.files.slice().sort(function (a, b) {
           return a.path < b.path ? -1 : 1;
         });
@@ -406,7 +406,7 @@
             // 全量包已解压到内存 ZIP 时直接用条目数据；否则按文件哈希现取
             var getBytes = function () {
               if (plan._zipEntries && plan._zipEntries[entry.path]) {
-                return plan._zipEntries[entry.path];
+                return Promise.resolve(plan._zipEntries[entry.path]);
               }
               var suffix = '?v=' + encodeURIComponent(plan.shellVersion);
               var urls = (plan.bases || ['.']).map(function (b) {

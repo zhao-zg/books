@@ -179,6 +179,35 @@ test('WebShellAdapter 安装不提前切当前壳，激活时写缓存元数据'
   assert.equal(activeMeta.bucket, 'cu-shell-v2');
 });
 
+test('WebShellAdapter.install 支持预解压 _zipEntries（同步字节不再当 Promise）', async () => {
+  installFakeLocalStorage();
+  const cacheStore = new Map();
+  global.caches = {
+    open: async (name) => {
+      if (!cacheStore.has(name)) cacheStore.set(name, new Map());
+      const bucket = cacheStore.get(name);
+      return {
+        match: async (key) => bucket.get(key),
+        put: async (key, res) => { bucket.set(key, res); },
+        keys: async () => Array.from(bucket.keys()).map((u) => ({ url: u })),
+        delete: async (key) => { bucket.delete(key); },
+      };
+    },
+  };
+  const bytes = textBytes('hello shell');
+  const sha = await ContentUpdate.sha256Hex(bytes);
+  const adapter = new ShellUpdate.WebShellAdapter();
+  const res = await adapter.install({
+    shellVersion: 'v9',
+    files: [{ path: 'index.html', size: bytes.length, sha256: sha }],
+    _zipEntries: { 'index.html': bytes },
+  }, {});
+  assert.equal(res.done, 1);
+  assert.equal(res.failed, 0);
+  const stored = cacheStore.get('cu-shell-v9').get('https://shell.local/index.html');
+  assert.ok(stored);
+});
+
 function installFakeLocalStorage() {
   const ls = {};
   global.localStorage = {
