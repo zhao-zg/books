@@ -860,6 +860,52 @@
     });
   }
 
+  // 清理不再需要的旧应用壳（保留当前、上一版本与 pending 版本）
+  function keepShellVersions() {
+    var keep = [];
+    [readLS(LS_CURRENT, null), readLS(LS_PREVIOUS, null), readLS(LS_PENDING, null)].forEach(function (x) {
+      var v = x && x.shellVersion;
+      if (v && keep.indexOf(v) === -1) keep.push(v);
+    });
+    return keep;
+  }
+  function cleanupShells() {
+    var keep = keepShellVersions();
+    if (isNative()) {
+      var plugins = capPlugins();
+      if (!plugins.Filesystem || typeof plugins.Filesystem.readdir !== 'function') return Promise.resolve([]);
+      return Promise.resolve(plugins.Filesystem.readdir({ path: 'shell', directory: 'DATA' })).then(function (res) {
+        var dirs = ((res && res.files) || []).filter(function (f) {
+          return f && f.type === 'directory' && keep.indexOf(f.name) === -1;
+        }).map(function (f) { return f.name; });
+        var removed = [];
+        var chain = Promise.resolve();
+        dirs.forEach(function (name) {
+          chain = chain.then(function () {
+            return Promise.resolve(plugins.Filesystem.rmdir({
+              path: 'shell/' + name, directory: 'DATA', recursive: true,
+            })).then(function () { removed.push(name); }).catch(noop);
+          });
+        });
+        return chain.then(function () { return removed; });
+      }).catch(function () { return []; });
+    }
+    if (typeof caches === 'undefined') return Promise.resolve([]);
+    return caches.keys().then(function (names) {
+      var removed = [];
+      var chain = Promise.resolve();
+      (names || []).forEach(function (name) {
+        if (name.indexOf('cu-shell-') !== 0 || name === META_BUCKET) return;
+        var ver = name.slice('cu-shell-'.length);
+        if (keep.indexOf(ver) !== -1) return;
+        chain = chain.then(function () {
+          return caches.delete(name).then(function (ok) { if (ok) removed.push(ver); }).catch(noop);
+        });
+      });
+      return chain.then(function () { return removed; });
+    }).catch(function () { return []; });
+  }
+
   function activate(shellVersion, opts) {
     opts = opts || {};
     var cur = readLS(LS_CURRENT, null);
@@ -876,7 +922,9 @@
         writeLS(LS_CURRENT, {
           shellVersion: shellVersion, dir: dir, baseVersion: META ? META.baseVersion : '', source: 'android', activatedAt: Date.now(),
         });
-        return androidSetBase(dir, opts.persist === true).then(function () {
+        return cleanupShells().then(function () {
+          return androidSetBase(dir, opts.persist === true);
+        }).then(function () {
           return { shellVersion: shellVersion, dir: dir };
         });
       });
@@ -897,7 +945,9 @@
       var meta = readLS(LS_META, {}) || {};
       meta.current = ver; meta.bucket = pwaShellCache(ver); meta.updatedAt = Date.now();
       writeLS(LS_META, meta);
-      return { shellVersion: ver, dir: pwaShellCache(ver) };
+      return cleanupShells().then(function () {
+        return { shellVersion: ver, dir: pwaShellCache(ver) };
+      });
     });
   }
 
@@ -1083,6 +1133,7 @@
     shellReady: shellReady,
     _inflateRaw: inflateRaw,
     check: check,
+    cleanup: cleanupShells,
     install: install,
     installSeed: function (opts) { return loadMeta().then(function (meta) { return installShellSeed(meta, opts); }); },
     installContentSeed: function (opts) { return loadMeta().then(function (meta) { return installContentSeed(meta, opts); }); },

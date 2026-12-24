@@ -69,3 +69,22 @@ test('启动壳 markBootOk 只清除当前运行壳对应的 pending', async () 
   await SU.markBootOk();
   assert.equal(ls.getItem('cu_shell_pending'), null);
 });
+
+test('启动壳 cleanup 只保留当前、上一版本与 pending 壳', async () => {
+  const { SU, sandbox } = loadBoot();
+  const ls = sandbox.localStorage;
+  ls.setItem('cu_shell_current', JSON.stringify({ shellVersion: 'v2' }));
+  ls.setItem('cu_shell_previous', JSON.stringify({ shellVersion: 'v1' }));
+  ls.setItem('cu_shell_pending', JSON.stringify({ shellVersion: 'v4' }));
+  const names = ['cu-shell-v1', 'cu-shell-v2', 'cu-shell-v3', 'cu-shell-v4', 'cu-shell-meta', 'cu-data-sg-v2'];
+  const deleted = [];
+  sandbox.caches = {
+    keys: async () => names.slice(),
+    delete: async (name) => { deleted.push(name); const i = names.indexOf(name); if (i >= 0) names.splice(i, 1); return true; },
+  };
+  const removed = await SU.cleanup();
+  assert.deepEqual(removed, ['v3']);
+  assert.deepEqual(deleted, ['cu-shell-v3']);
+  assert.ok(names.includes('cu-shell-v1') && names.includes('cu-shell-v2') && names.includes('cu-shell-v4'));
+  assert.ok(names.includes('cu-shell-meta') && names.includes('cu-data-sg-v2'));
+});
