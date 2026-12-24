@@ -11,6 +11,6 @@
     "src/boot/shell-updater.js": "c624108217b4b3bc658c28742262ace3638c8bf599993248b2f87f1994bdbee1",
     "src/static/js/shared/content-update.js": "a35f2ae3fd53ca5a15d7a06423a180d7a29fc00e85173804cb9f64535612d9df",
     "src/static/js/shared/shell-update.js": "66d19efc228ee5521c5d96e9cf1d8d7b8a64bb05367c1e0d8afbd8532d816bbf",
-    "src/static/js/shared/hot-update-client.js": "e97a8ca77cc8d7aeda6b8ba9fb9fd04ead6ec281f1369ba7eaedeb9c12942ce9"
+    "src/static/js/shared/hot-update-client.js": "6a5e4295e9f00d0eae0597eb582646d8c59dea7a73ddc7574ee66e8fde47b9e8"
   }
 }

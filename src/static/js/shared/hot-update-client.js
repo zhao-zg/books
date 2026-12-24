@@ -146,7 +146,31 @@
     }).catch(function () { return null; });
   }
 
+  function isBootContainer() {
+    try {
+      if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' &&
+          window.Capacitor.isNativePlatform()) return true;
+      var p = (window.location && window.location.pathname) || '';
+      // PWA 引导壳把应用壳挂在 /run/（或 /app/run/），业务 SW 会抢占更深的
+      // scope 并缓存旧壳文件，导致壳热更 reload 后仍加载旧壳，这里直接抑制注册。
+      if (/(?:^|\/)run(?:\/|$)/.test(p)) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function suppressBusinessSW() {
+    if (!isBootContainer()) return;
+    try {
+      if (window.navigator && window.navigator.serviceWorker) {
+        window.navigator.serviceWorker.register = function () {
+          return Promise.resolve({ __cxBootSuppressed: true });
+        };
+      }
+    } catch (e) {}
+  }
+
   function init() {
+    suppressBusinessSW();
     try {
       if (typeof window.ContentUpdate === 'function') {
         content = new window.ContentUpdate({
