@@ -1,7 +1,7 @@
 {
   "files": {
-    "scripts/build_boot_shell.py": "22cae93d292d31a902e50604a14a9f710570eecc8c77284cb3e47c9aa729ffbf",
-    "scripts/shell_manifest.py": "35dc3da7062c10f59741b1b3079cae6569e8079bfa485589a5cc0c731649eb81",
+    "scripts/build_boot_shell.py": "51dc163c70c3bccf3431af8bfacfb803ae3968829b47f4c2fd87c786ffbf11d0",
+    "scripts/shell_manifest.py": "fbe1dbff2ed524fb984d8322b755540ef9cf1d97109a7bbeda0c0516fdd0c051",
     "scripts/content_manifest.py": "7e2e3636a7d68ac70bd87d0b1fa1ca39e072b14d39b19cc761575ef5bbed4b3c",
     "src/boot/index.html": "75d8d3e859fdd6faf95b10d40957f5ef9440cdd57fcab2b904a3141e73d3ab60",
     "src/boot/boot.js": "3cdec48a0c3fb1dabf979a321c971cb3c0490b4a0840f1146e25b5b236bac4d9",

@@ -127,6 +127,15 @@ def build_shell(root: str, out: str, ns: str, platforms: list[str] | None = None
     pack_rel = f'packs/{ns}-{version}.zip'
     pack_path = os.path.join(out, pack_rel)
     _deterministic_zip(pack_path, root, files)
+    # 只保留当前版本的壳包，避免旧版本包在部署目录中累积
+    packs_dir = os.path.join(out, 'packs')
+    if os.path.isdir(packs_dir):
+        for name in os.listdir(packs_dir):
+            if name.endswith('.zip') and name != os.path.basename(pack_path):
+                try:
+                    os.remove(os.path.join(packs_dir, name))
+                except OSError:
+                    pass
     with open(pack_path, 'rb') as f:
         pack_bytes = f.read()
     pack_desc = {

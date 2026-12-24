@@ -279,6 +279,13 @@ def build_boot_shell(project_root: str, ns: str, out_dir: str, root: str = None,
     # 5) 写入两个种子包（与发布应用壳全量包 / 内容种子逐字节一致）
     shutil.copy2(shell_pack_path, os.path.join(out_dir, 'seed-shell.zip'))
     shutil.copy2(content_seed_path, os.path.join(out_dir, 'seed-content.zip'))
+    # 内容种子只随启动壳（APK 首装）分发；从 Web 部署目录移除，避免超过
+    # Pages 单文件体积限制（bible/cx/books 种子 >25MB）
+    if os.path.abspath(out_dir) != os.path.dirname(os.path.abspath(content_seed_path)):
+        try:
+            os.remove(content_seed_path)
+        except OSError:
+            pass
 
     # 6) 白名单与体积断言
     validate_boot_dir(out_dir, enforce_budget=enforce_budget)

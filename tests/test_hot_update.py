@@ -110,6 +110,14 @@ class BootShellTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(pack_path), f'缺少应用壳包: {pack_path}')
         self.assertEqual(_sha256(pack_path), meta['seedShell']['sha256'])
 
+    def test_web_output_has_no_seed_zip_and_single_pack(self):
+        self.assertFalse(os.path.isfile(os.path.join(OUT, 'content', 'seed-content.zip')),
+                         'Web 部署目录不应含内容种子包')
+        packs_dir = os.path.join(OUT, 'shell', 'packs')
+        if os.path.isdir(packs_dir):
+            packs = [n for n in os.listdir(packs_dir) if n.endswith('.zip')]
+            self.assertEqual(len(packs), 1, f'壳包应只保留当前版本: {packs}')
+
     def test_web_boot_root_has_no_seeds(self):
         web_boot = os.path.join(OUT, 'app')
         if not os.path.isdir(web_boot):
