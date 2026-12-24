@@ -171,3 +171,94 @@ test('WebShellAdapter 安装不提前切当前壳，激活时写缓存元数据'
   assert.equal(activeMeta.current, 'v2');
   assert.equal(activeMeta.bucket, 'cu-shell-v2');
 });
+
+function installFakeLocalStorage() {
+  const ls = {};
+  global.localStorage = {
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null),
+    setItem: (k, v) => { ls[k] = String(v); },
+    removeItem: (k) => { delete ls[k]; },
+  };
+  return ls;
+}
+
+test('壳门控在能力满足时返回 ok', () => {
+  installFakeLocalStorage();
+  const su = new ShellUpdate({ namespace: 'sg', adapter: { install: async () => ({}) } });
+  assert.deepEqual(su._validateGate({}), { ok: true });
+  // 缺少能力时返回具体原因
+  const denied = su._validateGate({ requiredCapabilities: ['native-shell'] });
+  assert.equal(denied.ok, false);
+});
+
+test('install 可在无 JSZip 环境按清单安装（ensureJSZip 作用域可达）', async () => {
+  const ls = installFakeLocalStorage();
+  const adapter = {
+    install: async () => ({ done: 1, failed: 0, dir: 'shell/v2' }),
+    getCurrentDir: () => null,
+  };
+  const su = new ShellUpdate({ namespace: 'sg', adapter });
+  const res = await su.install({
+    needUpdate: true,
+    shellVersion: 'v2',
+    files: [{ path: 'index.html' }],
+  }, {});
+  assert.equal(res.installed, true);
+  assert.equal(res.dir, 'shell/v2');
+  assert.equal(JSON.parse(ls['cu_shell_pending']).shellVersion, 'v2');
+});
+
+test('install 拒绝越界路径', async () => {
+  installFakeLocalStorage();
+  const adapter = { install: async () => ({ done: 0, failed: 0 }), getCurrentDir: () => null };
+  const su = new ShellUpdate({ namespace: 'sg', adapter });
+  await assert.rejects(su.install({
+    needUpdate: true,
+    shellVersion: 'v2',
+    files: [{ path: '../evil.js' }],
+  }, {}), /非法路径/);
+});
+
+test('rollback 透传 persist/noReload，不强制持久化壳路径', async () => {
+  const ls = installFakeLocalStorage();
+  ls['cu_shell_previous'] = JSON.stringify({ shellVersion: 'v1', dir: 'shell/v1' });
+  ls['cu_shell_pending'] = JSON.stringify({ shellVersion: 'v2', attempts: 2 });
+  const activations = [];
+  const adapter = {
+    activate: async (version, opts) => { activations.push({ version, opts }); return {}; },
+    activateSeed: async () => ({}),
+    getCurrentDir: () => null,
+  };
+  const su = new ShellUpdate({ namespace: 'sg', adapter });
+  await su.rollback({ noReload: true, persist: false });
+  assert.equal(activations.length, 1);
+  assert.equal(activations[0].version, 'v1');
+  assert.equal(activations[0].opts.reload, false);
+  assert.equal(activations[0].opts.persist, false);
+  assert.equal(ls['cu_shell_pending'], undefined);
+});
+
+test('AndroidShellAdapter.activate 在 persist:false 时不调用 persistServerBasePath', async () => {
+  installFakeLocalStorage();
+  const calls = [];
+  const cap = {
+    Plugins: {
+      Filesystem: {
+        getUri: async () => ({ uri: 'file:///data/shell/v2' }),
+      },
+      WebView: {
+        setServerBasePath: async (arg) => { calls.push(['base', arg.path]); },
+        persistServerBasePath: async () => { calls.push(['persist']); },
+        reload: async () => { calls.push(['reload']); },
+      },
+    },
+    Config: { getPlatform: () => 'android' },
+  };
+  const adapter = new ShellUpdate.AndroidShellAdapter(cap);
+  await adapter.activate('v2', { reload: false, persist: false });
+  assert.ok(calls.some((c) => c[0] === 'base'));
+  assert.ok(!calls.some((c) => c[0] === 'persist'));
+  calls.length = 0;
+  await adapter.activate('v2', { reload: false });
+  assert.ok(calls.some((c) => c[0] === 'persist'));
+});

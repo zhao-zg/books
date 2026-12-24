@@ -77,6 +77,18 @@
     try { localStorage.removeItem(key); } catch (e) {}
   }
 
+  // 拒绝越界/绝对路径，防止 ZIP 或清单把文件写到壳目录之外
+  function isSafePath(p) {
+    if (!p || typeof p !== 'string') return false;
+    if (p.charAt(0) === '/' || p.charAt(0) === '\\') return false;
+    if (p.indexOf('\\') !== -1) return false;
+    var parts = p.split('/');
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+    }
+    return true;
+  }
+
   function compareVersion(a, b) {
     var pa = String(a || '0').split('.').map(function (n) { return parseInt(n, 10) || 0; });
     var pb = String(b || '0').split('.').map(function (n) { return parseInt(n, 10) || 0; });
@@ -194,6 +206,11 @@
           if (file.dir) return;
           entries.push({ path: relPath, file: file });
         });
+        for (var b = 0; b < entries.length; b++) {
+          if (!isSafePath(entries[b].path)) {
+            throw new Error('应用壳 ZIP 包含非法路径: ' + entries[b].path);
+          }
+        }
         entries.sort(function (a, b) { return a.path < b.path ? -1 : 1; });
         var done = 0;
         var failed = 0;
@@ -250,7 +267,7 @@
       if (plugins.WebView && typeof plugins.WebView.setServerBasePath === 'function') {
         return Promise.resolve(plugins.WebView.setServerBasePath({ path: absDir }))
           .then(function () {
-            if (plugins.WebView.persistServerBasePath) {
+            if ((!opts || opts.persist !== false) && plugins.WebView.persistServerBasePath) {
               return Promise.resolve(plugins.WebView.persistServerBasePath());
             }
           })
@@ -268,14 +285,14 @@
     });
   };
 
-  AndroidShellAdapter.prototype.activateSeed = function (shellVersion) {
+  AndroidShellAdapter.prototype.activateSeed = function (shellVersion, opts) {
     var self = this;
     return this._getDirUri(shellVersion).then(function (absDir) {
       var plugins = self._plugins();
       if (plugins.WebView && typeof plugins.WebView.setServerBasePath === 'function') {
         return Promise.resolve(plugins.WebView.setServerBasePath({ path: absDir }))
           .then(function () {
-            if (plugins.WebView.persistServerBasePath) {
+            if ((!opts || opts.persist !== false) && plugins.WebView.persistServerBasePath) {
               return Promise.resolve(plugins.WebView.persistServerBasePath());
             }
           });
@@ -284,7 +301,7 @@
     });
   };
 
-  AndroidShellAdapter.prototype.rollback = function () {
+  AndroidShellAdapter.prototype.rollback = function (opts) {
     var plugins = this._plugins();
     if (plugins.WebView) {
       var chain = Promise.resolve();
@@ -293,12 +310,13 @@
           return Promise.resolve(plugins.WebView.setServerAssetPath({ path: 'public' }));
         });
       }
-      if (typeof plugins.WebView.persistServerBasePath === 'function') {
+      if ((!opts || opts.persist !== false) && typeof plugins.WebView.persistServerBasePath === 'function') {
         chain = chain.then(function () {
           return Promise.resolve(plugins.WebView.persistServerBasePath());
         });
       }
-      if (typeof plugins.WebView.reload === 'function') {
+      if ((!opts || (opts.reload !== false && opts.noReload !== true)) &&
+          typeof plugins.WebView.reload === 'function') {
         chain = chain.then(function () {
           return Promise.resolve(plugins.WebView.reload());
         });
@@ -346,6 +364,11 @@
         var entries = plan.files.slice().sort(function (a, b) {
           return a.path < b.path ? -1 : 1;
         });
+        for (var b = 0; b < entries.length; b++) {
+          if (!isSafePath(entries[b].path)) {
+            throw new Error('壳清单包含非法路径: ' + entries[b].path);
+          }
+        }
         var done = 0;
         var failed = 0;
         var chain = Promise.resolve();
@@ -584,8 +607,10 @@
     for (var i = 0; i < required.length; i++) {
       if (caps.indexOf(required[i]) === -1) {
         return { ok: false, reason: '缺少能力 ' + required[i] + '，需要更新 App 基础包' };
+      }
     }
-  }
+    return { ok: true };
+  };
 
   // 部分端（sg）业务页未全局引入 JSZip，壳安装前按需加载
   function ensureJSZip() {
@@ -601,8 +626,6 @@
       document.head.appendChild(s);
     });
   }
-    return { ok: true };
-  };
 
   ShellUpdate.prototype._fetchReleaseAndManifest = function (shouldAbort, contentSchema) {
     var self = this;
@@ -775,19 +798,28 @@
   };
 
   ShellUpdate.prototype._unzipInMemory = function (bytes) {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       if (typeof window.JSZip === 'undefined') {
         resolve(null);
         return;
       }
       window.JSZip.loadAsync(bytes).then(function (zip) {
         var tasks = [];
+        var unsafe = null;
         zip.forEach(function (relPath, file) {
           if (file.dir) return;
+          if (!isSafePath(relPath)) {
+            unsafe = relPath;
+            return;
+          }
           tasks.push(file.async('uint8array').then(function (data) {
             return { path: relPath, data: data };
           }));
         });
+        if (unsafe) {
+          reject(new Error('应用壳 ZIP 包含非法路径: ' + unsafe));
+          return;
+        }
         Promise.all(tasks).then(function (entries) {
           var map = {};
           entries.forEach(function (e) { map[e.path] = e.data; });
@@ -802,6 +834,12 @@
     var self = this;
     if (!plan || !plan.needUpdate) {
       return Promise.resolve({ skipped: true, reason: 'up-to-date' });
+    }
+    var badFile = (plan.files || []).filter(function (f) {
+      return !isSafePath(f && (f.path || f.file));
+    })[0];
+    if (badFile) {
+      return Promise.reject(new Error('壳清单包含非法路径: ' + (badFile.path || badFile.file)));
     }
     if (this._applyActive) {
       if (this._applyPromise) {
@@ -914,27 +952,33 @@
     return Promise.resolve(res);
   };
 
-  ShellUpdate.prototype.rollback = function () {
+  ShellUpdate.prototype.rollback = function (opts) {
+    opts = opts || {};
     var pending = readLS(LS_PENDING, null);
     var prev = readLS(LS_PREVIOUS, null);
     var self = this;
     function applyRollback() {
       if (prev && prev.shellVersion && self.adapter.activate) {
         writeLS(LS_CURRENT, prev);
-        return Promise.resolve(self.adapter.activate(prev.shellVersion, { reload: false }));
+        return Promise.resolve(self.adapter.activate(prev.shellVersion, {
+          reload: false, persist: opts.persist,
+        }));
       }
       if (prev && prev.dir && self.adapter.activateSeed) {
         writeLS(LS_CURRENT, prev);
-        return self.adapter.activateSeed(prev.shellVersion);
+        return self.adapter.activateSeed(prev.shellVersion, { persist: opts.persist });
       }
       removeLS(LS_CURRENT);
-      return Promise.resolve(self.adapter.rollback ? self.adapter.rollback() : undefined);
+      return Promise.resolve(self.adapter.rollback ? self.adapter.rollback({
+        persist: opts.persist, reload: opts.reload, noReload: opts.noReload,
+      }) : undefined);
     }
     removeLS(LS_PENDING);
     return applyRollback().then(function () {
       dispatch('su:rolled-back', { namespace: self.namespace, previous: prev || null });
       return { shellVersion: prev ? prev.shellVersion : '' };
     }).then(function (res) {
+      if (opts.noReload || opts.reload === false) return res;
       return self._reloadAfterActivate(res);
     });
   };

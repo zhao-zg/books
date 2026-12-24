@@ -557,11 +557,17 @@
     var ns = meta.namespace;
     var seedVersion = meta.seedDataVersion || '';
     if (!opts.force && seedVersion) {
-      // 已安装同版本种子则跳过，避免每次冷启动重复解压 4~5MB 种子
+      // 已有已提交的内容版本（种子或之后的热更内容）时跳过，避免每次冷启动
+      // 重复解压种子，更不能用旧种子覆盖用户已热更到的新内容
       return caches.open(CU_META_BUCKET_PREFIX + ns).then(function (cache) {
         return cache.match('https://cu.local/__meta__/' + encodeURIComponent('state'));
       }).then(function (res) { return res ? res.json() : null; }).then(function (state) {
-        return state && state.appliedVersion === seedVersion ? { skipped: true, dataVersion: seedVersion } : null;
+        if (!state || !state.appliedVersion) return null;
+        var bucket = CU_DATA_BUCKET_PREFIX + ns + '-' + state.appliedVersion;
+        var exists = typeof caches.has === 'function' ? caches.has(bucket) : Promise.resolve(true);
+        return exists.then(function (ok) {
+          return ok ? { skipped: true, dataVersion: state.appliedVersion } : null;
+        });
       }).catch(function () { return null; }).then(function (done) {
         if (done) return done;
         return doInstallContentSeed(meta, opts, ns, seedVersion);

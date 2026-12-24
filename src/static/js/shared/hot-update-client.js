@@ -138,7 +138,8 @@
     return shell.check({ auto: true }).then(function (plan) {
       if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
       return shell.install(plan, {}).then(function () {
-        return shell.activate({ shellVersion: plan.shellVersion });
+        // 不持久化 serverBasePath：每次冷启动都先经过启动壳页执行守卫
+        return shell.activate({ shellVersion: plan.shellVersion, persist: false });
       }).catch(function (err) {
         if (window.console) console.warn('[HotUpdate] 应用壳更新失败', (err && err.message) || err);
         return null;
