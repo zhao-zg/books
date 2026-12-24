@@ -196,6 +196,10 @@
         if (window.console) console.warn('[HotUpdate] 内容更新失败', (err && err.message) || err);
         bumpStat('contentFailures');
         return null;
+      }).then(function (res) {
+        // 清理未被引用的旧内容版本桶，避免缓存无限增长（至少保留当前版本与种子）
+        try { if (content && typeof content.cleanup === 'function') content.cleanup(); } catch (e) {}
+        return res;
       });
     }).catch(function () { return null; });
   }

@@ -178,6 +178,7 @@ class BootShellTest(unittest.TestCase):
         self.assertIn("document.addEventListener('cu:updated'", js)
         self.assertIn("document.addEventListener('su:rolled-back'", js)
         self.assertIn('disabled: disabled', js)
+        self.assertIn("typeof content.cleanup === 'function'", js)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
