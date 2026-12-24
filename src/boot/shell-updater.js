@@ -152,6 +152,185 @@
   }
 
   // ── ZIP 解析（central directory + DecompressionStream('deflate-raw')）─────
+  // 旧版 Android WebView 没有 DecompressionStream('deflate-raw')（Chrome <103），
+  // 这里内嵌一个纯 JS raw-DEFLATE 解码器兜底，保证离线种子仍可解压。
+  var inflateRaw = (function () {
+    var MAXBITS = 15;
+    var LENS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    var DISTS = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+    var ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+    function Huff() {
+      this.count = new Array(MAXBITS + 1);
+      this.symbol = new Array(320);
+    }
+    function bits(s, n) {
+      var val = 0;
+      for (var i = 0; i < n; i++) {
+        if (!s.bitcnt) {
+          if (s.pos >= s.data.length) throw new Error('压缩数据不完整');
+          s.bitbuf = s.data[s.pos++];
+          s.bitcnt = 8;
+        }
+        val |= (s.bitbuf & 1) << i;
+        s.bitbuf >>= 1;
+        s.bitcnt--;
+      }
+      return val;
+    }
+    function construct(h, lens, off, len) {
+      var i;
+      for (i = 0; i <= MAXBITS; i++) h.count[i] = 0;
+      for (i = 0; i < len; i++) h.count[lens[off + i]]++;
+      var left = 1;
+      for (i = 1; i <= MAXBITS; i++) {
+        left <<= 1;
+        left -= h.count[i];
+        if (left < 0) throw new Error('Huffman 表无效');
+      }
+      var offs = new Array(MAXBITS + 1);
+      offs[1] = 0;
+      for (i = 1; i < MAXBITS; i++) offs[i + 1] = offs[i] + h.count[i];
+      for (i = 0; i < len; i++) {
+        var l = lens[off + i];
+        if (l) h.symbol[offs[l]++] = i;
+      }
+    }
+    function decode(h, s) {
+      var code = 0, first = 0, index = 0;
+      for (var len = 1; len <= MAXBITS; len++) {
+        code |= bits(s, 1);
+        var count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count;
+        first += count;
+        first <<= 1;
+        code <<= 1;
+      }
+      throw new Error('Huffman 译码失败');
+    }
+
+    var fixedLit = null, fixedDist = null;
+    function fixedTrees() {
+      if (!fixedLit) {
+        var l = new Array(288);
+        for (var i = 0; i < 144; i++) l[i] = 8;
+        for (; i < 256; i++) l[i] = 9;
+        for (; i < 280; i++) l[i] = 7;
+        for (; i < 288; i++) l[i] = 8;
+        var d = new Array(30);
+        for (i = 0; i < 30; i++) d[i] = 5;
+        fixedLit = new Huff();
+        fixedDist = new Huff();
+        construct(fixedLit, l, 0, 288);
+        construct(fixedDist, d, 0, 30);
+      }
+    }
+
+    return function inflateRaw(data) {
+      var s = { data: data, pos: 0, bitbuf: 0, bitcnt: 0 };
+      var out = new Uint8Array(1 << 16);
+      var outpos = 0;
+      function ensure(extra) {
+        if (outpos + extra <= out.length) return;
+        var next = out;
+        while (next.length < outpos + extra) {
+          var tmp = new Uint8Array(next.length * 2);
+          tmp.set(next);
+          next = tmp;
+        }
+        out = next;
+      }
+      var last = 0;
+      while (!last) {
+        last = bits(s, 1);
+        var type = bits(s, 2);
+        var lcode = null, dcode = null;
+        if (type === 0) {
+          // stored：丢弃当前字节剩余位，直接复制
+          s.bitbuf = 0;
+          s.bitcnt = 0;
+          var len = s.data[s.pos] | (s.data[s.pos + 1] << 8);
+          var nlen = s.data[s.pos + 2] | (s.data[s.pos + 3] << 8);
+          if ((len ^ 0xffff) !== nlen) throw new Error('stored 块长度无效');
+          s.pos += 4;
+          if (s.pos + len > s.data.length) throw new Error('压缩数据不完整');
+          ensure(len);
+          out.set(s.data.subarray(s.pos, s.pos + len), outpos);
+          outpos += len;
+          s.pos += len;
+          continue;
+        } else if (type === 1) {
+          fixedTrees();
+          lcode = fixedLit;
+          dcode = fixedDist;
+        } else if (type === 2) {
+          var nlenCodes = bits(s, 5) + 257;
+          var ndistCodes = bits(s, 5) + 1;
+          var ncode = bits(s, 4) + 4;
+          var lens = new Array(320);
+          var i;
+          for (i = 0; i < 19; i++) lens[i] = 0;
+          for (i = 0; i < ncode; i++) lens[ORDER[i]] = bits(s, 3);
+          var lencode = new Huff();
+          construct(lencode, lens, 0, 19);
+          var idx = 0;
+          while (idx < nlenCodes + ndistCodes) {
+            var sym = decode(lencode, s);
+            if (sym < 16) {
+              lens[idx++] = sym;
+            } else {
+              var rep;
+              var val = 0;
+              if (sym === 16) {
+                if (idx === 0) throw new Error('重复码缺少前值');
+                val = lens[idx - 1];
+                rep = 3 + bits(s, 2);
+              } else if (sym === 17) {
+                rep = 3 + bits(s, 3);
+              } else {
+                rep = 11 + bits(s, 7);
+              }
+              if (idx + rep > nlenCodes + ndistCodes) throw new Error('码长重复越界');
+              while (rep--) lens[idx++] = val;
+            }
+          }
+          lcode = new Huff();
+          dcode = new Huff();
+          construct(lcode, lens, 0, nlenCodes);
+          construct(dcode, lens, nlenCodes, ndistCodes);
+        } else {
+          throw new Error('无效的 DEFLATE 块类型');
+        }
+        while (true) {
+          var sym = decode(lcode, s);
+          if (sym < 256) {
+            ensure(1);
+            out[outpos++] = sym;
+          } else if (sym === 256) {
+            break;
+          } else {
+            sym -= 257;
+            if (sym >= 29) throw new Error('无效的长度码');
+            var copyLen = LENS[sym] + bits(s, LEXT[sym]);
+            var dsym = decode(dcode, s);
+            if (dsym >= 30) throw new Error('无效的距离码');
+            var dist = DISTS[dsym] + bits(s, DEXT[dsym]);
+            if (dist > outpos) throw new Error('距离超出已解压数据');
+            ensure(copyLen);
+            for (var k = 0; k < copyLen; k++) {
+              out[outpos] = out[outpos - dist];
+              outpos++;
+            }
+          }
+        }
+      }
+      return out.subarray(0, outpos);
+    };
+  })();
+
   function parseZip(bytes) {
     var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     var eocd = -1;
@@ -200,13 +379,15 @@
           var raw = bytes.subarray(start, start + e.compSize);
           if (e.method === 0) return Promise.resolve(raw.slice());
           if (e.method !== 8) return Promise.reject(new Error('不支持的 ZIP 压缩方式: ' + e.method));
-          if (typeof DecompressionStream === 'undefined') {
-            return Promise.reject(new Error('当前环境不支持 DecompressionStream'));
+          if (typeof DecompressionStream !== 'undefined') {
+            try {
+              var ds = new DecompressionStream('deflate-raw');
+              return new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer().then(function (buf) {
+                return new Uint8Array(buf);
+              }).catch(function () { return inflateRaw(raw); });
+            } catch (e2) {}
           }
-          var ds = new DecompressionStream('deflate-raw');
-          return new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer().then(function (buf) {
-            return new Uint8Array(buf);
-          });
+          try { return Promise.resolve(inflateRaw(raw)); } catch (e3) { return Promise.reject(e3); }
         } catch (err) { return Promise.reject(err); }
       };
     });
@@ -894,6 +1075,7 @@
     loadMeta: loadMeta,
     isNative: isNative,
     shellReady: shellReady,
+    _inflateRaw: inflateRaw,
     check: check,
     install: install,
     installSeed: function (opts) { return loadMeta().then(function (meta) { return installShellSeed(meta, opts); }); },
