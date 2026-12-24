@@ -142,6 +142,42 @@
     return String(base || '').replace(/\/+$/, '') || '.';
   }
 
+  function isSafeRelPath(path) {
+    var p = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!p || p.indexOf('\0') !== -1) return false;
+    var parts = p.split('/');
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === '..') return false;
+    }
+    return true;
+  }
+
+  var _jszipPromise = null;
+  function ensureContentJSZip() {
+    if (typeof window !== 'undefined' && window.JSZip) return Promise.resolve(window.JSZip);
+    if (_jszipPromise) return _jszipPromise;
+    _jszipPromise = new Promise(function (resolve, reject) {
+      if (typeof document === 'undefined') {
+        reject(new Error('JSZip 不可用'));
+        return;
+      }
+      var script = document.createElement('script');
+      var base = (document.baseURI || '').replace(/\/+$/, '');
+      script.src = (base ? base : '.') + '/vendor/jszip.min.js';
+      script.async = true;
+      script.onload = function () {
+        if (typeof window !== 'undefined' && window.JSZip) resolve(window.JSZip);
+        else { _jszipPromise = null; reject(new Error('JSZip 加载失败')); }
+      };
+      script.onerror = function () {
+        _jszipPromise = null;
+        reject(new Error('JSZip 加载失败'));
+      };
+      (document.head || document.documentElement).appendChild(script);
+    });
+    return _jszipPromise;
+  }
+
   function dispatch(name, detail) {
     try {
       if (typeof document !== 'undefined' && document.dispatchEvent) {
@@ -696,6 +732,23 @@
       // 数据必须先写入目标版本桶，全部条目成功后才提交状态指针；失败时还原读指针
       this.storage.useVersion(targetVersion);
     }
+
+    // 分组整包通道（manifest.packs）：仅当整包比该组逐文件总字节更小时才启用
+    var packByGroup = {};
+    var groupBytes = {};
+    tasks.forEach(function (t) {
+      groupBytes[t.group] = (groupBytes[t.group] || 0) + (t.size || 0);
+    });
+    var packList = (plan.manifest && Array.isArray(plan.manifest.packs) && plan.manifest.packs)
+      || (Array.isArray(plan.packs) && plan.packs) || [];
+    var shardDir = String(this.releasePath || '').replace(/^\/+/, '').replace(/\/[^/]*$/, '');
+    packList.forEach(function (p) {
+      if (!p || !p.group || !p.file) return;
+      var total = groupBytes[p.group] || 0;
+      if (!total || !(p.size || 0) || p.size >= total) return;
+      packByGroup[p.group] = p;
+    });
+
     this._applyActive = true;
     var myToken = ++this._applyToken;
     var total = tasks.length;
@@ -707,51 +760,109 @@
       return myToken !== self._applyToken || (opts.shouldAbort && opts.shouldAbort());
     };
 
+    var packLoading = {};
+    function loadPack(packDesc) {
+      var key = String(packDesc.file);
+      if (packLoading[key]) return packLoading[key];
+      var packRel = key.replace(/^\/+/, '');
+      if (shardDir && packRel.indexOf(shardDir + '/') !== 0) {
+        packRel = shardDir + '/' + packRel;
+      }
+      var packSuffix = plan.release && plan.release.dataVersion
+        ? ('?v=' + encodeURIComponent(plan.release.dataVersion)) : ('?t=' + Date.now());
+      var packUrls = (plan.bases || [plan.base || './']).map(function (b) {
+        return joinUrl(b, packRel) + packSuffix;
+      });
+      var promise = self._fetchBytes(packUrls, null, abort).then(function (bytes) {
+        if (self.verify && packDesc.size && bytes.length !== packDesc.size) {
+          throw new Error('整包大小校验失败: ' + packDesc.file);
+        }
+        return sha256Hex(bytes).then(function (sha) {
+          if (self.verify && packDesc.sha256 && sha !== packDesc.sha256) {
+            throw new Error('整包 SHA-256 校验失败: ' + packDesc.file);
+          }
+          return ensureContentJSZip().then(function (JSZip) {
+            return JSZip.loadAsync(bytes);
+          });
+        });
+      });
+      packLoading[key] = promise;
+      return promise;
+    }
+
+    function getTaskBytes(task) {
+      var packDesc = packByGroup[task.group];
+      if (!packDesc) return Promise.resolve(null);
+      return loadPack(packDesc).then(function (zip) {
+        var entry = zip && zip.file ? zip.file(task.path) : null;
+        if (!entry || typeof entry.async !== 'function') {
+          throw new Error('整包缺少条目: ' + task.path);
+        }
+        return entry.async('uint8array');
+      }).then(function (bytes) {
+        return toBytes(bytes);
+      }).catch(function (err) {
+        if (isCancelled(err)) throw err;
+        console.warn('[ContentUpdate] 整包通道失败，回退逐文件下载: ' + packDesc.file, err);
+        return null;
+      });
+    }
+
+    function storeTaskBytes(task, bytes, index) {
+      if (self.verify && task.size && bytes.length !== task.size) {
+        throw new Error('大小校验失败: ' + task.path);
+      }
+      return sha256Hex(bytes).then(function (sha) {
+        if (self.verify && task.sha256 && sha !== task.sha256) {
+          throw new Error('SHA-256 校验失败: ' + task.path);
+        }
+        var meta = {
+          sha256: task.sha256 || sha,
+          size: bytes.length,
+          group: task.group,
+          dataVersion: plan.dataVersion,
+          updatedAt: Date.now(),
+        };
+        return self.storage.putAsset(task.path, bytes, meta).then(function () {
+          return self.storage.setMeta('item:' + task.path, meta);
+        }).then(function () {
+          if (self.onAssetStored) {
+            try { self.onAssetStored(task, bytes, meta); } catch (e) {}
+          }
+        });
+      });
+    }
+
     function updateOne(task, index) {
       if (abort()) {
         var cErr = new Error('更新已取消'); cErr.code = ERR_CANCELLED; return Promise.reject(cErr);
+      }
+      if (!isSafeRelPath(task.path)) {
+        return Promise.reject(new Error('非法内容路径: ' + task.path));
       }
       return self.storage.getMeta('item:' + task.path).then(function (existing) {
         if (existing && existing.sha256 === task.sha256 && existing.size === task.size) {
           return { skipped: true };
         }
-        var suffix = plan.release && plan.release.dataVersion
-          ? ('?v=' + encodeURIComponent(plan.release.dataVersion)) : ('?t=' + Date.now());
-        var urls = (plan.bases || [plan.base || './']).map(function (b) {
-          return joinUrl(b, task.path) + suffix;
-        });
-        return self._fetchBytes(urls, function (received, totalBytes) {
-          if (opts.onProgress) {
-            opts.onProgress({
-              phase: 'download', namespace: self.namespace,
-              index: index, total: total, id: task.id, path: task.path,
-              received: received, bytesTotal: totalBytes,
-              percent: totalBytes > 0 ? Math.floor(received / totalBytes * 100) : 0,
-            });
-          }
-        }, abort).then(function (bytes) {
-          if (self.verify && task.size && bytes.length !== task.size) {
-            throw new Error('大小校验失败: ' + task.path);
-          }
-          return sha256Hex(bytes).then(function (sha) {
-            if (self.verify && task.sha256 && sha !== task.sha256) {
-              throw new Error('SHA-256 校验失败: ' + task.path);
-            }
-            var meta = {
-              sha256: task.sha256 || sha,
-              size: bytes.length,
-              group: task.group,
-              dataVersion: plan.dataVersion,
-              updatedAt: Date.now(),
-            };
-            return self.storage.putAsset(task.path, bytes, meta).then(function () {
-              return self.storage.setMeta('item:' + task.path, meta);
-            }).then(function () {
-              if (self.onAssetStored) {
-                try { self.onAssetStored(task, bytes, meta); } catch (e) {}
-              }
-            });
+        return getTaskBytes(task).then(function (packBytes) {
+          if (packBytes) return packBytes;
+          var suffix = plan.release && plan.release.dataVersion
+            ? ('?v=' + encodeURIComponent(plan.release.dataVersion)) : ('?t=' + Date.now());
+          var urls = (plan.bases || [plan.base || './']).map(function (b) {
+            return joinUrl(b, task.path) + suffix;
           });
+          return self._fetchBytes(urls, function (received, totalBytes) {
+            if (opts.onProgress) {
+              opts.onProgress({
+                phase: 'download', namespace: self.namespace,
+                index: index, total: total, id: task.id, path: task.path,
+                received: received, bytesTotal: totalBytes,
+                percent: totalBytes > 0 ? Math.floor(received / totalBytes * 100) : 0,
+              });
+            }
+          }, abort);
+        }).then(function (bytes) {
+          return storeTaskBytes(task, bytes, index);
         });
       });
     }

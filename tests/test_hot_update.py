@@ -118,6 +118,22 @@ class BootShellTest(unittest.TestCase):
             packs = [n for n in os.listdir(packs_dir) if n.endswith('.zip')]
             self.assertEqual(len(packs), 1, f'壳包应只保留当前版本: {packs}')
 
+    def test_content_packs_present_and_hashed(self):
+        manifest = _read_json(os.path.join(OUT, 'content', 'manifest.json'))
+        packs = manifest.get('packs') or []
+        self.assertTrue(packs, '内容分组达到阈值时应生成整包 manifest.packs')
+        pack = packs[0]
+        shard = next(s for s in manifest['shards'] if s['group'] == pack['group'])
+        self.assertEqual(pack['count'], shard['count'])
+        self.assertLess(pack['size'], shard['totalSize'], '整包应小于该组逐文件总字节')
+        pack_path = os.path.join(OUT, 'content', pack['file'])
+        self.assertTrue(os.path.isfile(pack_path), f'缺少内容整包: {pack_path}')
+        self.assertEqual(_sha256(pack_path), pack['sha256'])
+        self.assertEqual(os.path.getsize(pack_path), pack['size'])
+        shard_items = _read_json(os.path.join(OUT, 'content', shard['file']))['items']
+        with zipfile.ZipFile(pack_path) as zf:
+            self.assertEqual(set(zf.namelist()), {i['file'] for i in shard_items})
+
     def test_web_boot_root_has_no_seeds(self):
         web_boot = os.path.join(OUT, 'app')
         if not os.path.isdir(web_boot):

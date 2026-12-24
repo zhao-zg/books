@@ -154,6 +154,63 @@ test('apply 先写入目标版本桶，成功后提交版本指针', async () =>
   assert.equal(await cu.ready(), 'v3');
 });
 
+test('apply 走 manifest.packs 整包通道并写入全部条目', async () => {
+  const storage = makeStorage();
+  const files = {};
+  for (let i = 0; i < 4; i++) files['songs/a' + i + '.json'] = textBytes('{"i":' + i + '}');
+  const shaMap = {};
+  for (const [p, b] of Object.entries(files)) shaMap[p] = await ContentUpdate.sha256Hex(b);
+  const packBytes = textBytes('PK-FAKE');
+  const packSha = await ContentUpdate.sha256Hex(packBytes);
+  const prevWindow = global.window;
+  const prevFetch = global.fetch;
+  global.window = {
+    JSZip: {
+      loadAsync: async () => ({
+        file: (p) => (files[p] ? { async: async () => files[p] } : null),
+      }),
+    },
+  };
+  const fetchUrls = [];
+  global.fetch = async (url) => {
+    fetchUrls.push(String(url));
+    if (String(url).includes('content/packs/data.zip')) {
+      return new Response(packBytes, { status: 200, headers: { 'content-type': 'application/zip' } });
+    }
+    throw new Error('不应逐文件下载: ' + url);
+  };
+  try {
+    const items = Object.keys(files).map((p) => ({
+      path: p, id: p, sha256: shaMap[p], size: files[p].length, group: 'data',
+    }));
+    const plan = {
+      namespace: 'sg',
+      dataVersion: 'v9',
+      release: { dataVersion: 'v9' },
+      manifest: {
+        dataVersion: 'v9',
+        packs: [{ group: 'data', file: 'packs/data.zip', sha256: packSha, size: packBytes.length, count: 4 }],
+      },
+      base: '.',
+      bases: ['.'],
+      items,
+      toDownload: items,
+      needUpdate: true,
+    };
+    const cu = new ContentUpdate({ namespace: 'sg', storage, releasePath: 'content/release.json' });
+    const res = await cu.apply(plan, {});
+    assert.equal(res.failed, 0);
+    assert.equal(res.success, 4);
+    assert.ok(fetchUrls.length > 0 && fetchUrls.every((u) => u.includes('content/packs/data.zip')));
+    assert.ok(storage.buckets.v9['songs/a3.json']);
+    assert.equal(storage.meta.state.appliedVersion, 'v9');
+  } finally {
+    global.fetch = prevFetch;
+    if (prevWindow === undefined) delete global.window;
+    else global.window = prevWindow;
+  }
+});
+
 test('apply 失败时还原版本指针且不污染旧桶', async () => {
   const storage = makeStorage();
   storage.meta.state = { appliedVersion: 'seed' };

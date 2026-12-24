@@ -4,7 +4,8 @@
 
 读取完整业务站点目录（`--root`），按命名空间内容规则扫描业务数据文件，生成
 `content/release.json` → `content/manifest.json` → `content/manifests/<group>.json`
-哈希链，并生成 `content/seed-content.zip`（APK 首装离线内容种子）。
+哈希链，并生成 `content/seed-content.zip`（APK 首装离线内容种子）；
+满足阈值的内容分组同时生成 `content/packs/<group>.zip`（manifest.packs）。
 
 协议字段见 docs/hot-update-design.md §4.2：
   release.json   schema 1，绑定 manifest 的 sha256+size
@@ -25,6 +26,11 @@ from datetime import datetime, timezone
 SCHEMA_RELEASE = 1
 SCHEMA_MANIFEST = 2
 SCHEMA_SHARD = 1
+
+# 内容分组打包阈值：分片条目数 ≥ 4 且总字节 ≥ 64KB 时生成 zip 整包，
+# 供内容引擎在“整包比逐文件更省请求/流量”时走 pack 通道。
+PACK_MIN_COUNT = 4
+PACK_MIN_BYTES = 64 * 1024
 
 # 各端内容路径规则（与 shell_manifest.py 的 SHELL_INCLUDE 互斥）
 _CONTENT_DIRS = {
@@ -212,6 +218,35 @@ def build_content(root: str, out: str, ns: str, include_seed_zip: bool = True) -
 
     total_size = sum(item['size'] for items in groups.values() for item in items)
 
+    # 分组整包（packs）：减少整组更新时的请求数；派生文件，不进入 dataVersion。
+    packs = []
+    packs_dir = os.path.join(out, 'packs')
+    for group, items in groups.items():
+        group_size = sum(item['size'] for item in items)
+        if len(items) < PACK_MIN_COUNT or group_size < PACK_MIN_BYTES:
+            continue
+        pack_rel = f'packs/{_safe_group(group)}.zip'
+        pack_abs = os.path.join(out, pack_rel)
+        entries = [(item['file'], os.path.join(root, item['file'])) for item in items]
+        _deterministic_zip(pack_abs, entries)
+        with open(pack_abs, 'rb') as f:
+            pack_bytes = f.read()
+        packs.append({
+            'group': group,
+            'file': pack_rel,
+            'sha256': _sha256_bytes(pack_bytes),
+            'size': len(pack_bytes),
+            'count': len(items),
+        })
+    if os.path.isdir(packs_dir):
+        keep = {os.path.basename(p['file']) for p in packs}
+        for name in os.listdir(packs_dir):
+            if name.endswith('.zip') and name not in keep:
+                try:
+                    os.remove(os.path.join(packs_dir, name))
+                except OSError:
+                    pass
+
     # 幂等：内容未变沿用旧 publishedAt / generated_at
     old_manifest = None
     old_release = None
@@ -244,7 +279,7 @@ def build_content(root: str, out: str, ns: str, include_seed_zip: bool = True) -
         'totalItems': sum(len(items) for items in groups.values()),
         'totalSize': total_size,
         'shards': shards,
-        'packs': [],
+        'packs': packs,
     }
     manifest_bytes = _dump_json_bytes(manifest)
     _write_bytes(manifest_path, manifest_bytes)
