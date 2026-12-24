@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""热更启动壳产物验收测试。
+
+校验当前仓库构建出的 output-boot/ 满足设计约束：
+- 仅含启动壳白名单文件（种子包单列）；
+- 未压缩总体积 ≤100KB、gzip ≤40KB（种子包不计入）；
+- boot-meta.json 记录 seedShellVersion / seedDataVersion，且种子包内
+  `shell/manifest.json` 引用的 shellVersion 与 meta 一致；
+- output/shell 与 output/content 的 release.json 存在且版本哈希一致；
+- 若存在 output/app/，其中不含种子包。
+运行：python tests/test_hot_update.py
+未构建（无 output-boot）时跳过并返回 0。
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import unittest
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BOOT = os.path.join(ROOT, 'output-boot')
+OUT = os.path.join(ROOT, 'output')
+BOOT_WHITELIST = {
+    'index.html', 'boot.js', 'boot.css', 'shell-updater.js',
+    'sw.js', 'boot-meta.json', 'boot-guard.js', 'offline.html',
+}
+SEED_WHITELIST = {'seed-shell.zip', 'seed-content.zip'}
+
+
+def _read_json(path: str):
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class SyncTest(unittest.TestCase):
+    def test_shared_files_in_sync(self):
+        script = os.path.join(ROOT, 'scripts', 'check_hot_update_sync.py')
+        proc = subprocess.run([sys.executable, script], capture_output=True,
+                              text=True, encoding='utf-8', errors='replace')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+@unittest.skipUnless(os.path.isdir(BOOT), '未构建 output-boot，跳过')
+class BootShellTest(unittest.TestCase):
+    def test_whitelist_only(self):
+        names = {n for n in os.listdir(BOOT)
+                 if os.path.isfile(os.path.join(BOOT, n))}
+        self.assertTrue(names <= (BOOT_WHITELIST | SEED_WHITELIST),
+                        f'出现白名单外文件: {names - BOOT_WHITELIST - SEED_WHITELIST}')
+        for required in ('index.html', 'boot.js', 'boot.css', 'shell-updater.js',
+                         'boot-meta.json', 'seed-shell.zip', 'seed-content.zip'):
+            self.assertIn(required, names)
+
+    def test_size_budget(self):
+        total = 0
+        gz = 0
+        for name in os.listdir(BOOT):
+            if name in SEED_WHITELIST:
+                continue
+            path = os.path.join(BOOT, name)
+            if not os.path.isfile(path):
+                continue
+            with open(path, 'rb') as f:
+                data = f.read()
+            total += len(data)
+            gz += len(gzip.compress(data, compresslevel=9))
+        self.assertLessEqual(total, 100 * 1024, f'启动壳未压缩超预算: {total}')
+        self.assertLessEqual(gz, 40 * 1024, f'启动壳 gzip 超预算: {gz}')
+
+    def test_seed_hashes_and_meta(self):
+        meta = _read_json(os.path.join(BOOT, 'boot-meta.json'))
+        for key, file_key in (('seedShell', 'seed-shell.zip'),
+                              ('seedContent', 'seed-content.zip')):
+            info = meta.get(key) or {}
+            self.assertEqual(info.get('file'), file_key)
+            path = os.path.join(BOOT, file_key)
+            self.assertEqual(_sha256(path), info.get('sha256'))
+            self.assertEqual(os.path.getsize(path), info.get('size'))
+        manifest = _read_json(os.path.join(OUT, 'shell', 'manifest.json'))
+        self.assertEqual(manifest.get('shellVersion'), meta.get('seedShellVersion'))
+        with zipfile.ZipFile(os.path.join(BOOT, 'seed-shell.zip')) as zf:
+            names = zf.namelist()
+            self.assertIn('index.html', names)
+            self.assertFalse(any(n.startswith('content/') or n in ('songs/index.json',)
+                                 for n in names), '种子壳不应包含内容目录')
+        self.assertIn('seedDataVersion', meta)
+
+    def test_release_consistency(self):
+        shell_release = _read_json(os.path.join(OUT, 'shell', 'release.json'))
+        content_release = _read_json(os.path.join(OUT, 'content', 'release.json'))
+        meta = _read_json(os.path.join(BOOT, 'boot-meta.json'))
+        self.assertEqual(shell_release.get('shellVersion'), meta.get('seedShellVersion'))
+        self.assertEqual(content_release.get('dataVersion'), meta.get('seedDataVersion'))
+        pack = shell_release.get('pack') or {}
+        pack_path = os.path.join(OUT, pack.get('file', ''))
+        self.assertTrue(os.path.isfile(pack_path), f'缺少应用壳包: {pack_path}')
+        self.assertEqual(_sha256(pack_path), meta['seedShell']['sha256'])
+
+    def test_web_boot_root_has_no_seeds(self):
+        web_boot = os.path.join(OUT, 'app')
+        if not os.path.isdir(web_boot):
+            return
+        names = {n for n in os.listdir(web_boot)
+                 if os.path.isfile(os.path.join(web_boot, n))}
+        self.assertTrue(names <= BOOT_WHITELIST, f'PWA 引导根含多余文件: {names - BOOT_WHITELIST}')
+        self.assertNotIn('seed-shell.zip', names)
+        self.assertNotIn('seed-content.zip', names)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

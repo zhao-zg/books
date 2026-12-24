@@ -38,6 +38,22 @@
 /zl-data/*
   Cache-Control: no-cache, no-store, must-revalidate
 
+# 热更：壳 / 内容发布协议（按版本哈希寻址，清单不缓存 + 跨域）
+/shell/*
+  Cache-Control: no-store
+  Access-Control-Allow-Origin: *
+
+/content/*
+  Cache-Control: no-store
+  Access-Control-Allow-Origin: *
+
+/app/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/app/boot-meta.json
+  Cache-Control: no-store
+  Access-Control-Allow-Origin: *
+
 # config.json: 不缓存 + CORS（APK 内检查更新需要跨域访问，动态覆盖 sponsor_enabled 等）
 /config.json
   Cache-Control: no-cache, no-store, must-revalidate

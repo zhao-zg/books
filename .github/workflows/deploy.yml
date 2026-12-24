@@ -10,6 +10,7 @@ on:
       - 'process_ysz_books.py'
       - 'ysz_to_md.py'
       - 'src/**'
+      - 'scripts/**'
       - 'functions/**'
       - 'main.py'
       - 'config.yaml'
@@ -470,4 +471,3 @@ jobs:
           path: output/*.zip
           retention-days: 1
           if-no-files-found: warn
-

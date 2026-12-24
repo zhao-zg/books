@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#1f2937">
+  <title>正在启动…</title>
+  <link rel="stylesheet" href="./boot.css">
+</head>
+<body>
+  <main id="boot" class="boot">
+    <div class="boot-card">
+      <div id="boot-spinner" class="boot-spinner" aria-hidden="true"></div>
+      <h1 id="boot-title" class="boot-title">正在启动…</h1>
+      <p id="boot-detail" class="boot-detail">正在准备离线内容，请稍候</p>
+      <div id="boot-actions" class="boot-actions" hidden>
+        <button id="boot-retry" class="boot-btn boot-btn-primary" type="button">重试</button>
+        <a id="boot-offline" class="boot-btn" href="./offline.html">查看离线说明</a>
+      </div>
+    </div>
+  </main>
+  <script src="./shell-updater.js"></script>
+  <script src="./boot.js"></script>
+</body>
+</html>

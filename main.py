@@ -800,6 +800,22 @@ def main():
     else:
         print("⏭ 内置书籍资源复制已跳过（内置书已走 CDN，如需本地副本请在 config.yaml 设置 copy_book_resources: true）")
 
+    # ── 热更启动壳：output-boot/（APK webDir）与 PWA 引导根 output/app/ ──
+    try:
+        _books_root = os.path.dirname(os.path.abspath(__file__))
+        if _books_root not in sys.path:
+            sys.path.insert(0, _books_root)
+        from scripts.build_boot_shell import build_boot_shell
+        _boot = build_boot_shell(
+            _books_root, 'books', os.path.join(_books_root, 'output-boot'),
+            root=os.path.abspath(output_dir),
+            web_out=os.path.join(os.path.abspath(output_dir), 'app'),
+        )
+        print(f"✓ 启动壳已生成: shell={_boot['shellVersion']} data={_boot['dataVersion']}")
+    except Exception as e:
+        print(f"✗ 启动壳生成失败: {e}")
+        raise
+
     print(f"\n{'=' * 60}")
     print(f" 构建完成!")
     print(f" 输出目录: {output_dir}/")
