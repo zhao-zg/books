@@ -49,10 +49,11 @@
   }
 
   function bootNative(SU, meta, cur, usable, baseChanged, keepPending) {
+    var nativePersist = !!(SU.hasNativeShell && SU.hasNativeShell());
     if (usable) {
       return SU.installContentSeed({ force: baseChanged }).catch(function () {}).then(function () {
         setStatus('正在进入应用…', '');
-        return SU.activate({ shellVersion: cur.shellVersion, persist: false, noPending: keepPending });
+        return SU.activate({ shellVersion: cur.shellVersion, persist: nativePersist, noPending: keepPending || nativePersist });
       });
     }
     // 首装 / 整包升级 / 当前壳损坏：离线安装内置种子
@@ -60,7 +61,7 @@
       return SU.installContentSeed({ force: true }).catch(function () {});
     }).then(function () {
       setStatus('正在进入应用…', '');
-      return SU.activate({ shellVersion: meta.seedShellVersion, persist: false });
+      return SU.activate({ shellVersion: meta.seedShellVersion, persist: nativePersist, noPending: nativePersist });
     }).catch(function (seedErr) {
       // 种子缺失/校验失败 → 联网更新兜底
       setStatus('正在下载最新版本…', '内置资源不可用，尝试联网获取');
@@ -72,7 +73,7 @@
         if (plan.needUpdate) return SU.install(plan, {});
         return null;
       }).then(function () {
-        return SU.activate({ shellVersion: plan.shellVersion, persist: false });
+        return SU.activate({ shellVersion: plan.shellVersion, persist: nativePersist, noPending: nativePersist });
       }).catch(function (netErr) {
         throw new Error('内置启动资源不可用（' + ((seedErr && seedErr.message) || '校验失败') +
           '），联网更新也失败（' + ((netErr && netErr.message) || '网络不可用') + '）');
@@ -111,6 +112,9 @@
       return;
     }
     var meta = null, state = null, cur = null, pending = null, keepPending = false;
+    var nativePlugin = !!(SU.hasNativeShell && SU.hasNativeShell());
+    var nativeState = null;
+    var stopped = false;
     setStatus('正在启动…', '正在读取本地启动配置');
     SU.loadMeta().then(function (m) {
       meta = m;
@@ -119,6 +123,30 @@
       state = st;
       pending = st.pending;
       cur = st.current;
+      if (nativePlugin) {
+        // 原生插件接管启动守卫（ShellPlugin.prepareBoot）：JS 侧不再重复计数/回退
+        return Promise.resolve(SU.nativeState ? SU.nativeState() : null).then(function (ns) {
+          nativeState = ns;
+          if (ns && ns.currentPath) {
+            cur = {
+              shellVersion: ns.currentVersion || '',
+              dir: ns.currentPath,
+              baseVersion: (cur && cur.baseVersion) || (meta && meta.baseVersion) || '',
+            };
+          } else {
+            cur = null;
+          }
+          pending = null;
+          var guard = ns && ns.guard;
+          if (guard && guard.lastFailure && !(ns && ns.currentPath) &&
+              guard.lastFailure === (meta && meta.seedShellVersion)) {
+            // 内置种子壳也连续启动失败：停在错误页，避免死循环重装损坏的种子
+            stopped = true;
+            showError('启动失败', '应用壳连续启动失败，已回退到启动页。请重新安装应用或检查更新。');
+          }
+          return null;
+        });
+      }
       // 启动守卫：上次切入的壳未 markBootOk，计数达到阈值（2 次尝试）→ 回退
       if (pending && pending.shellVersion && (pending.attempts || 0) >= 2) {
         return SU.rollback({ noReload: true, persist: false }).then(function () {
@@ -132,13 +160,14 @@
       }
       return null;
     }).then(function () {
+      if (stopped) return null;
       var baseChanged = !!(cur && cur.baseVersion && meta.baseVersion && cur.baseVersion !== meta.baseVersion);
       if (SU.isNative() && baseChanged) {
         // 整包升级：旧 base 的壳不再使用，重新安装新版本内置种子
         keepPending = false;
         return bootNative(SU, meta, cur, false, true, false);
       }
-      keepPending = !!(pending && cur && pending.shellVersion === cur.shellVersion);
+      keepPending = !nativePlugin && !!(pending && cur && pending.shellVersion === cur.shellVersion);
       return (cur && cur.shellVersion ? SU.shellReady(cur.shellVersion) : Promise.resolve(false))
         .then(function (ok) {
           return SU.isNative()

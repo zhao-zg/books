@@ -354,6 +354,110 @@
     }).catch(function () { return []; });
   };
 
+  // ── Android 原生 Shell 插件适配器（M1）────────────────────────────────
+  function hasShellPlugin(cap) {
+    try {
+      var plugin = cap && cap.Plugins && cap.Plugins.Shell;
+      return !!(plugin && typeof plugin.stageShell === 'function');
+    } catch (e) { return false; }
+  }
+
+  function NativeShellAdapter(cap) {
+    this.cap = cap;
+    this.platform = 'android';
+    this.webRoot = 'shell';
+    this.namespace = '';
+  }
+
+  NativeShellAdapter.prototype._shell = function () {
+    return this.cap && this.cap.Plugins && this.cap.Plugins.Shell;
+  };
+
+  NativeShellAdapter.prototype._getDirUri = function (shellVersion) {
+    var cap = this.cap;
+    var fs = cap && cap.Plugins && cap.Plugins.Filesystem;
+    if (!fs || typeof fs.getUri !== 'function') return Promise.resolve('');
+    return Promise.resolve(fs.getUri({ path: 'shell/' + shellVersion, directory: 'DATA' }))
+      .then(function (res) { return String((res && res.uri) || '').replace(/^file:\/\//, ''); })
+      .catch(function () { return ''; });
+  };
+
+  NativeShellAdapter.prototype.getCurrentDir = function () {
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.getShellState !== 'function') {
+      return Promise.resolve(readLS(LS_CURRENT, null));
+    }
+    return Promise.resolve(plugin.getShellState()).then(function (st) {
+      if (st && st.currentPath) {
+        return { shellVersion: st.currentVersion || '', dir: st.currentPath };
+      }
+      return null;
+    }).catch(function () { return readLS(LS_CURRENT, null); });
+  };
+
+  NativeShellAdapter.prototype.install = function (plan, opts) {
+    opts = opts || {};
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.stageShell !== 'function') {
+      return Promise.resolve({ error: 'Shell 原生插件不可用' });
+    }
+    var pack = plan.pack || (plan.release && plan.release.pack);
+    if (!pack || !pack.file) return Promise.resolve({ error: '发布清单缺少全量包 pack' });
+    var bases = plan.bases || (plan.base ? [plan.base] : ['']);
+    var urls = [];
+    var seen = {};
+    bases.forEach(function (b) {
+      var u = joinUrl(b, pack.file) + '?v=' + encodeURIComponent(plan.shellVersion);
+      if (!seen[u]) { seen[u] = true; urls.push(u); }
+    });
+    return Promise.resolve(plugin.stageShell({
+      shellVersion: plan.shellVersion,
+      urls: urls,
+      manifest: plan.manifest,
+      pack: pack,
+      namespace: this.namespace || (plan.manifest && plan.manifest.namespace) || '',
+      force: !!opts.force,
+    })).then(function (res) {
+      return { dir: (res && res.dir) || '', done: (res && res.files) || 0, failed: 0 };
+    }).catch(function (err) {
+      return { error: (err && err.message) || String(err) };
+    });
+  };
+
+  NativeShellAdapter.prototype.activate = function (shellVersion, opts) {
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.activateShell !== 'function') {
+      return Promise.reject(new Error('Shell 原生插件不可用'));
+    }
+    return Promise.resolve(plugin.activateShell({
+      shellVersion: shellVersion,
+      persist: !opts || opts.persist !== false,
+      reload: !opts || opts.reload !== false,
+    })).then(function (res) { return res || {}; });
+  };
+
+  NativeShellAdapter.prototype.rollback = function (opts) {
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.rollbackShell !== 'function') return Promise.resolve();
+    return Promise.resolve(plugin.rollbackShell({
+      reload: !opts || (opts.reload !== false && opts.noReload !== true),
+    }));
+  };
+
+  NativeShellAdapter.prototype.markBootOk = function () {
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.markBootOk !== 'function') return Promise.resolve(true);
+    return Promise.resolve(plugin.markBootOk()).then(function () { return true; }).catch(function () { return true; });
+  };
+
+  NativeShellAdapter.prototype.cleanup = function (keep) {
+    var plugin = this._shell();
+    if (!plugin || typeof plugin.cleanupShells !== 'function') return Promise.resolve([]);
+    return Promise.resolve(plugin.cleanupShells({ keep: keep || [] })).then(function (res) {
+      return (res && res.removed) || [];
+    }).catch(function () { return []; });
+  };
+
   // ── PWA 适配器（Cache Storage cu-shell-<ver>）─────────────────────────
   function WebShellAdapter() {
     this.platform = 'web';
@@ -573,8 +677,11 @@
     this.verify = options.verify !== false;
     this.platform = options.platform || ((typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) ? 'android' : 'web');
     this.adapter = options.adapter || (this.platform === 'android'
-      ? new AndroidShellAdapter(window.Capacitor)
+      ? (hasShellPlugin(window.Capacitor)
+          ? new NativeShellAdapter(window.Capacitor)
+          : new AndroidShellAdapter(window.Capacitor))
       : new WebShellAdapter());
+    if (this.adapter && !this.adapter.namespace) this.adapter.namespace = this.namespace;
     this.whiteList = null;
     this._checkPromise = null;
     this._applyActive = false;
@@ -913,39 +1020,46 @@
       self._applyActive = false;
       return result;
     }
-    var run = ensureJSZip()
-      .then(function () {
-        return self._downloadPack(plan, Object.assign({}, opts, { shouldAbort: abort }));
-      })
-      .then(function (packBytes) {
-        var installPlan = Object.assign({}, plan, { packBytes: packBytes });
-        // 预先把 ZIP 解到内存，Android 适配器按文件写入、PWA 适配器按文件建桶
-        if (packBytes && typeof window.JSZip !== 'undefined') {
-          return self._unzipInMemory(packBytes).then(function (entries) {
-            installPlan._zipEntries = entries;
-            return self.adapter.install(installPlan, Object.assign({}, opts, { shouldAbort: abort }));
-          });
-        }
-        // 没有 ZIP 库/没有 pack：按 manifest 逐文件下载
-        return self.adapter.install(installPlan, Object.assign({}, opts, { shouldAbort: abort }));
-      })
+    var nativeInstall = !!(this.adapter && this.adapter._shell && this.adapter._shell());
+    var run = (nativeInstall
+      ? Promise.resolve().then(function () {
+          // 原生插件自行下载/校验/解压/原子落盘，不走 JS 侧 ZIP 管线
+          return self.adapter.install(plan, Object.assign({}, opts, { shouldAbort: abort }));
+        })
+      : ensureJSZip()
+        .then(function () {
+          return self._downloadPack(plan, Object.assign({}, opts, { shouldAbort: abort }));
+        })
+        .then(function (packBytes) {
+          var installPlan = Object.assign({}, plan, { packBytes: packBytes });
+          // 预先把 ZIP 解到内存，Android 适配器按文件写入、PWA 适配器按文件建桶
+          if (packBytes && typeof window.JSZip !== 'undefined') {
+            return self._unzipInMemory(packBytes).then(function (entries) {
+              installPlan._zipEntries = entries;
+              return self.adapter.install(installPlan, Object.assign({}, opts, { shouldAbort: abort }));
+            });
+          }
+          // 没有 ZIP 库/没有 pack：按 manifest 逐文件下载
+          return self.adapter.install(installPlan, Object.assign({}, opts, { shouldAbort: abort }));
+        }))
       .then(function (res) {
         if (res && res.error) throw new Error(res.error);
         if (res && res.failed) throw new Error('应用壳文件写入失败: ' + res.failed);
         // 暂存成功，写 pending 守卫标记（业务壳启动后 markBootOk 清除）
-        var prevDir = self.adapter.getCurrentDir();
-        writeLS(LS_PENDING, {
-          shellVersion: plan.shellVersion,
-          previousDir: prevDir && prevDir.dir ? prevDir.dir : null,
-          previousVersion: prevDir && prevDir.shellVersion ? prevDir.shellVersion : '',
-          attempts: (readLS(LS_PENDING + '_count', 0) || 0) + 1,
-          at: Date.now(),
+        return Promise.resolve(self.adapter.getCurrentDir ? self.adapter.getCurrentDir() : null).then(function (prevDir) {
+          writeLS(LS_PENDING, {
+            shellVersion: plan.shellVersion,
+            previousDir: prevDir && prevDir.dir ? prevDir.dir : null,
+            previousVersion: prevDir && prevDir.shellVersion ? prevDir.shellVersion : '',
+            attempts: (readLS(LS_PENDING + '_count', 0) || 0) + 1,
+            at: Date.now(),
+          });
+          dispatch('su:installed', {
+            namespace: self.namespace, shellVersion: plan.shellVersion,
+            dir: res && res.dir ? res.dir : '', done: res && res.done ? res.done : 0,
+          });
+          return finish(Object.assign({}, res, { shellVersion: plan.shellVersion, installed: true }));
         });
-        dispatch('su:installed', {
-          namespace: self.namespace, shellVersion: plan.shellVersion,
-          dir: res && res.dir ? res.dir : '', done: res && res.done ? res.done : 0,
-        });
-        return finish(Object.assign({}, res, { shellVersion: plan.shellVersion, installed: true }));
       })
       .catch(function (err) {
         finish();
@@ -972,8 +1086,11 @@
     var reload = opts.reload !== false;
     var adapterOpts = Object.assign({}, opts, { reload: false });
     return Promise.resolve(this.adapter.activate(version, adapterOpts)).then(function () {
-      var cur = self.adapter.getCurrentDir ? self.adapter.getCurrentDir() : null;
-      writeLS(LS_PREVIOUS, cur && cur.shellVersion && cur.shellVersion !== version ? cur : readLS(LS_PREVIOUS, null));
+      return Promise.resolve(self.adapter.getCurrentDir ? self.adapter.getCurrentDir() : null).then(function (cur) {
+        writeLS(LS_PREVIOUS, cur && cur.shellVersion && cur.shellVersion !== version ? cur : readLS(LS_PREVIOUS, null));
+        return null;
+      });
+    }).then(function () {
       return Promise.resolve(self.adapter._getDirUri ? self.adapter._getDirUri(version) : '').then(function (dir) {
         var old = readLS(LS_CURRENT, {}) || {};
         writeLS(LS_CURRENT, {
@@ -1050,6 +1167,9 @@
         if (meta) { meta.pending = null; writeLS(META_KEY, meta); }
       } catch (e) {}
     }
+    if (this.adapter && typeof this.adapter.markBootOk === 'function') {
+      try { this.adapter.markBootOk(); } catch (e) {}
+    }
     // 健康启动后异步清理更旧的壳版本（保留当前/上一版本）
     try { this.cleanup().catch(function () {}); } catch (e) {}
     return Promise.resolve(true);
@@ -1087,6 +1207,7 @@
   ShellUpdate.prototype.cancel = function () { this._applyToken++; };
 
   ShellUpdate.AndroidShellAdapter = AndroidShellAdapter;
+  ShellUpdate.NativeShellAdapter = NativeShellAdapter;
   ShellUpdate.WebShellAdapter = WebShellAdapter;
   ShellUpdate.compareVersion = compareVersion;
   ShellUpdate.version = SU_VERSION;

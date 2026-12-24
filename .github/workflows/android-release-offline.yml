@@ -239,7 +239,8 @@ jobs:
         PLUGIN_DIR="android/app/src/main/java/com/books/app"
         for f in MainActivity.java ApkInstallerPlugin.java ImageSaverPlugin.java \
                   NativeTTSPlugin.java TTSForegroundService.java \
-                  CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java; do
+                  CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java \
+                  ShellPlugin.java ShellRouteProcessor.java; do
           if [ -f "$PLUGIN_DIR/$f" ]; then
             echo "✓ $f 已恢复"
           else
@@ -324,7 +325,8 @@ jobs:
         mkdir -p android/app/src/main/java/com/books/app
         for f in MainActivity.java ApkInstallerPlugin.java ImageSaverPlugin.java \
                   NativeTTSPlugin.java TTSForegroundService.java \
-                  CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java; do
+                  CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java \
+                  ShellPlugin.java ShellRouteProcessor.java; do
           git checkout HEAD -- android/app/src/main/java/com/books/app/$f
         done
         

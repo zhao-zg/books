@@ -36,6 +36,11 @@ public class MainActivity extends BridgeActivity {
         // 最早安装崩溃日志收集器（在 super.onCreate 前），覆盖尽可能多的异常
         Thread.setDefaultUncaughtExceptionHandler(new CrashReporter(this));
 
+        // 壳热更：冷启动守卫必须在 super.onCreate() 之前执行（此时 Bridge 尚未加载 WebView）
+        ShellPlugin.prepareBoot(this);
+        bridgeBuilder.setRouteProcessor(new ShellRouteProcessor(this));
+        registerPlugin(ShellPlugin.class);
+
         // 重要：必须在 super.onCreate() 之前注册插件！
         registerPlugin(ApkInstallerPlugin.class);
         registerPlugin(ImageSaverPlugin.class);

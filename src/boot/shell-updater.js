@@ -411,7 +411,20 @@
     return {
       Filesystem: c.Plugins && c.Plugins.Filesystem,
       WebView: c.Plugins && c.Plugins.WebView,
+      Shell: c.Plugins && c.Plugins.Shell,
     };
+  }
+  function shellPlugin() {
+    var plugin = capPlugins().Shell;
+    return plugin && typeof plugin.getShellState === 'function' ? plugin : null;
+  }
+  function hasNativeShell() {
+    return isNative() && !!shellPlugin();
+  }
+  function nativeShellState() {
+    var plugin = shellPlugin();
+    if (!plugin) return Promise.resolve(null);
+    return Promise.resolve(plugin.getShellState()).catch(function () { return null; });
   }
 
   // ── 元数据 ──────────────────────────────────────────────────────────────
@@ -638,6 +651,22 @@
     var ver = meta.seedShellVersion;
     if (!ver) return Promise.reject(new Error('boot-meta 缺少 seedShellVersion'));
     if (isNative()) {
+      var shell = shellPlugin();
+      if (shell && typeof shell.installBundledSeeds === 'function') {
+        return Promise.resolve(shell.installBundledSeeds({ kind: 'shell', force: !!opts.force }))
+          .then(function (res) {
+            var dir = (res && res.dir) || '';
+            if (!dir) dir = '';
+            writeLS(LS_CURRENT + '_installed', { shellVersion: (res && res.shellVersion) || ver, dir: dir });
+            return {
+              shellVersion: (res && res.shellVersion) || ver,
+              dir: dir,
+              files: (res && res.files) || 0,
+              failed: 0,
+              skipped: !!(res && res.skipped),
+            };
+          });
+      }
       var exists = androidDirExists(ver);
       return exists.then(function (ok) {
         if (ok && !opts.force) return { shellVersion: ver, skipped: true };
@@ -872,6 +901,12 @@
   function cleanupShells() {
     var keep = keepShellVersions();
     if (isNative()) {
+      var shell = shellPlugin();
+      if (shell && typeof shell.cleanupShells === 'function') {
+        return Promise.resolve(shell.cleanupShells({ keep: keep })).then(function (res) {
+          return (res && res.removed) || [];
+        }).catch(function () { return []; });
+      }
       var plugins = capPlugins();
       if (!plugins.Filesystem || typeof plugins.Filesystem.readdir !== 'function') return Promise.resolve([]);
       return Promise.resolve(plugins.Filesystem.readdir({ path: 'shell', directory: 'DATA' })).then(function (res) {
@@ -917,6 +952,23 @@
     var prev = readLS(LS_PREVIOUS, null);
     if (!opts.noPending) recordPending(shellVersion, prev, isNative() ? 'android' : 'web');
     if (isNative()) {
+      var shell = shellPlugin();
+      if (shell && typeof shell.activateShell === 'function') {
+        return Promise.resolve(shell.activateShell({
+          shellVersion: shellVersion,
+          persist: opts.persist !== false,
+          reload: opts.noReload !== true && opts.reload !== false,
+        })).then(function (res) {
+          var dir = (res && res.dir) || '';
+          writeLS(LS_CURRENT, {
+            shellVersion: shellVersion, dir: dir, baseVersion: META ? META.baseVersion : '',
+            source: 'android', activatedAt: Date.now(),
+          });
+          return cleanupShells().then(function () {
+            return { shellVersion: shellVersion, dir: dir };
+          });
+        });
+      }
       return androidDirUri(shellVersion).then(function (dir) {
         if (!dir) throw new Error('无法取得应用壳目录');
         writeLS(LS_CURRENT, {
@@ -956,6 +1008,27 @@
     var prev = readLS(LS_PREVIOUS, null);
     removeLS(LS_PENDING);
     if (isNative()) {
+      var shell = shellPlugin();
+      if (shell && typeof shell.rollbackShell === 'function') {
+        return Promise.resolve(shell.rollbackShell({
+          reload: !opts.noReload && opts.reload !== false,
+        })).then(function (res) {
+          var ver = (res && res.shellVersion) || '';
+          if (ver) {
+            writeLS(LS_CURRENT, {
+              shellVersion: ver, dir: prev && prev.dir ? prev.dir : '',
+              baseVersion: META ? META.baseVersion : '', source: 'android', activatedAt: Date.now(),
+            });
+          } else {
+            removeLS(LS_CURRENT);
+          }
+          return {
+            shellVersion: ver,
+            rolledBack: true,
+            needsBootPage: !!(res && res.needsBootPage),
+          };
+        });
+      }
       if (prev && prev.shellVersion && prev.dir) {
         writeLS(LS_CURRENT, prev);
         if (opts.noReload) return Promise.resolve({ shellVersion: prev.shellVersion, rolledBack: true });
@@ -983,6 +1056,10 @@
   }
 
   function markBootOk() {
+    var shell = shellPlugin();
+    if (shell && typeof shell.markBootOk === 'function') {
+      try { shell.markBootOk(); } catch (e) {}
+    }
     // 只清理当前运行壳对应的 pending；旧壳页面慢启动时不能清掉新壳的守卫标记
     var pending = readLS(LS_PENDING, null);
     var cur = readLS(LS_CURRENT, null);
@@ -1130,6 +1207,8 @@
   window.ShellUpdater = {
     loadMeta: loadMeta,
     isNative: isNative,
+    hasNativeShell: hasNativeShell,
+    nativeState: nativeShellState,
     shellReady: shellReady,
     _inflateRaw: inflateRaw,
     check: check,
