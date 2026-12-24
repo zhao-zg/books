@@ -31,6 +31,14 @@
       }
     } catch (e) {}
     if (!urls.length) urls.push('./');
+    // PWA：远端全部不可用时回退同源站点根（部署根有 content/、shell/）
+    try {
+      var native = window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' &&
+        window.Capacitor.isNativePlatform();
+      if (!native && window.location && window.location.origin) {
+        add(window.location.origin + '/');
+      }
+    } catch (e) {}
     return urls;
   }
 

@@ -560,13 +560,20 @@
   ContentUpdate.prototype._runCheck = function (opts, shouldAbort, isAuto) {
     var self = this;
     if (this._checkPromise) return this._checkPromise;
+    // 分片清单路径按设计相对内容目录（release.json 所在目录）解析，
+    // 例如 content/release.json + manifests/songs.json → content/manifests/songs.json。
+    var shardDir = String(this.releasePath || '').replace(/^\/+/, '').replace(/\/[^/]*$/, '');
     var work = this._fetchReleaseAndManifest(shouldAbort, opts.contentSchema).then(function (pack) {
       var manifest = pack.manifest;
       var shardItems = [];
       var chain = Promise.resolve();
       (manifest.shards || []).forEach(function (shardDesc) {
         chain = chain.then(function () {
-          return self._fetchVerified(pack, shardDesc.file, shardDesc, { shouldAbort: shouldAbort })
+          var shardFile = String(shardDesc.file || '').replace(/^\/+/, '');
+          if (shardDir && shardFile.indexOf(shardDir + '/') !== 0) {
+            shardFile = shardDir + '/' + shardFile;
+          }
+          return self._fetchVerified(pack, shardFile, shardDesc, { shouldAbort: shouldAbort })
             .then(function (res) {
               var shard = JSON.parse(bytesToText(res.bytes));
               if (!shard || shard.schema !== 1 || !Array.isArray(shard.items)) {

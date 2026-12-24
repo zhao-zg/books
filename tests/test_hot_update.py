@@ -163,5 +163,11 @@ class BootShellTest(unittest.TestCase):
         self.assertIn("document.readyState === 'complete'", js)
         self.assertIn('failed = true', js)
 
+    def test_web_content_falls_back_to_site_origin(self):
+        with open(os.path.join(ROOT, 'src', 'static', 'js', 'shared', 'hot-update-client.js'), 'r', encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn('window.location.origin + \'/\'', js)
+        self.assertIn('window.Capacitor.isNativePlatform()', js)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

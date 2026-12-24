@@ -335,3 +335,46 @@ test('markBootOk 只清除当前运行壳对应的 pending', async () => {
   await su.markBootOk();
   assert.equal(ls['cu_shell_pending'], undefined);
 });
+
+test('check 的分片清单路径按内容目录（content/）解析', async () => {
+  const storage = makeStorage();
+  const shard = {
+    schema: 1,
+    items: [{ id: 'songs/a.json', file: 'songs/a.json', sha256: 'x', size: 2 }],
+  };
+  const shardBytes = textBytes(JSON.stringify(shard));
+  const shardSha = await ContentUpdate.sha256Hex(shardBytes);
+  const manifest = {
+    schema: 2,
+    dataVersion: 'v2',
+    shards: [{ group: 'songs', file: 'manifests/songs.json', sha256: shardSha, size: shardBytes.length }],
+  };
+  const manifestBytes = textBytes(JSON.stringify(manifest));
+  const manifestSha = await ContentUpdate.sha256Hex(manifestBytes);
+  const release = {
+    schema: 1,
+    dataVersion: 'v2',
+    manifest: { file: 'content/manifest.json', sha256: manifestSha, size: manifestBytes.length },
+  };
+  const urls = [];
+  const enc = (obj) => new Response(JSON.stringify(obj), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+  global.fetch = async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u.indexOf('release.json') !== -1) return enc(release);
+    if (u.indexOf('content/manifest.json') !== -1) {
+      return new Response(manifestBytes, { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.indexOf('content/manifests/songs.json') !== -1) {
+      return new Response(shardBytes, { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+  };
+  const cu = new ContentUpdate({ namespace: 'sg', storage, baseUrls: ['https://example.test'] });
+  const plan = await cu.check({});
+  assert.equal(plan.needUpdate, true);
+  assert.ok(urls.some((u) => u.indexOf('https://example.test/content/manifests/songs.json') === 0));
+  assert.ok(!urls.some((u) => u.indexOf('https://example.test/manifests/songs.json') === 0));
+});
