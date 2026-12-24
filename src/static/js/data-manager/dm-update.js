@@ -482,6 +482,8 @@ function getSeriesShardMap(seriesId) {
 
 function checkForUpdates(opts) {
   opts = opts || {};
+  var hotPlan = _hotCheckForUpdates(opts);
+  if (hotPlan) return hotPlan;
   var shouldAbort = opts.shouldAbort || function () { return false; };
   var isAuto = !!opts.auto;
 
@@ -689,6 +691,10 @@ function _dmDispatchUpdateEvent(name, detail) {
 
 function applyDataUpdate(plan, opts) {
   opts = opts || {};
+  if (plan && plan._hot) {
+    var hotApply = _hotApplyDataUpdate(plan, opts);
+    if (hotApply) return hotApply;
+  }
   if (!plan || !plan.toDownload) {
     return Promise.resolve({ success: 0, failed: 0, errors: [], skipped: true });
   }
@@ -844,10 +850,141 @@ function applyDataUpdate(plan, opts) {
 
 function cancelDataUpdate() {
   _updateAbortToken++;
+  var cu = _hotContent();
+  if (cu) cu.cancel();
 }
 
 function getDataUpdateState() {
+  var cu = _hotContent();
+  if (cu) {
+    return cu.ready().then(function () {
+      return { dataVersion: cu.currentDataVersion || '', checkedAt: Date.now() };
+    });
+  }
   return _dmReadUpdateState();
+}
+
+// ── 热更容器接入（与启动壳/共享内容引擎共用一套协议）──────────────────
+// 在热更容器（APK 启动壳 / PWA /app/）内，内容统一由 window.CXHotUpdate
+// 管理的 ContentUpdate 提供；旧 dm-update 的 release.json 链不再使用，
+// 仅保留其对外 API 供 dm-index / 渲染层无缝调用。
+function _hotContent() {
+  if (!win.__CX_HOT_CONTAINER__) return null;
+  var hu = win.CXHotUpdate;
+  if (!hu || !hu.content) return null;
+  return hu.content;
+}
+
+var _hotApplying = false;
+
+function _hotCheckForUpdates(opts) {
+  var cu = _hotContent();
+  if (!cu) return null;
+  opts = opts || {};
+  var check = cu.check({
+    auto: !!opts.auto,
+    throttle: opts.throttle,
+    shouldAbort: opts.shouldAbort,
+  }).catch(function () { return null; });
+  return check.then(function (cuPlan) {
+    return cu.ready().then(function () {
+      return cu.readJson('zl-data/books-index.json');
+    }).then(function (index) {
+      return { cuPlan: cuPlan, index: index };
+    }, function () {
+      return { cuPlan: cuPlan, index: null };
+    });
+  }).then(function (res) {
+    var cuPlan = res.cuPlan;
+    var index = res.index;
+    if (!index || !Array.isArray(index.books)) {
+      if (cuPlan && cuPlan.skipped) return cuPlan;
+      return { skipped: true, reason: 'no-index' };
+    }
+    return storeGet(KEY_MANIFEST).then(function (localManifest) {
+      localManifest = localManifest || {};
+      var dv = (cuPlan && cuPlan.dataVersion) || cu.currentDataVersion || '';
+      var localDv = localManifest.dataVersion || '';
+      var needUpdate = !!(cuPlan && cuPlan.needUpdate) || localDv !== dv;
+      return {
+        _hot: true,
+        _cuPlan: cuPlan,
+        dataVersion: dv,
+        manifest: {
+          version: localManifest.version || 0,
+          dataVersion: dv,
+          index: { file: 'zl-data/books-index.json' }
+        },
+        index: index,
+        indexChanged: localDv !== dv,
+        needUpdate: needUpdate,
+        toDownload: [],
+        legacy: [],
+        previousVersion: localDv,
+        previousLegacyVersion: localManifest.version || 0
+      };
+    });
+  });
+}
+
+function _hotApplyDataUpdate(plan, opts) {
+  var cu = _hotContent();
+  if (!cu) return null;
+  opts = opts || {};
+  _hotApplying = true;
+  var cuPlan = plan._cuPlan;
+  var chain = Promise.resolve();
+  if (cuPlan && cuPlan.needUpdate) {
+    chain = cu.apply(cuPlan, {
+      background: !!opts.background,
+      concurrency: opts.concurrency,
+      onProgress: opts.onProgress,
+      shouldAbort: opts.shouldAbort,
+    });
+  }
+  return chain.then(function (result) {
+    var cancelled = !!(result && result.cancelled);
+    var failed = (result && result.failed) || 0;
+    if (cancelled || failed > 0) {
+      return {
+        success: 0, failed: failed, cancelled: cancelled,
+        errors: (result && result.errors) || []
+      };
+    }
+    var dv = plan.dataVersion || cu.currentDataVersion || '';
+    return cu.ready().then(function () {
+      return cu.readJson('zl-data/books-index.json');
+    }).then(function (index) {
+      return index;
+    }, function () {
+      return plan.index || null;
+    }).then(function (index) {
+      var dm = win.DataManager;
+      var purge = (dm && typeof dm.purgeDataCache === 'function')
+        ? dm.purgeDataCache().catch(function () {})
+        : Promise.resolve();
+      return purge.then(function () {
+        var mf = {
+          version: (plan.manifest && plan.manifest.version) || 0,
+          dataVersion: dv,
+          index: { file: 'zl-data/books-index.json' }
+        };
+        win.BK_DATA_VERSION = dv;
+        return storeSet(KEY_MANIFEST, mf).then(function () {
+          if (index) return storeSet(KEY_INDEX, index);
+        }).then(function () {
+          try { _dmDispatchUpdateEvent('zl:data-updated', { dataVersion: dv, success: 0, failed: 0, background: !!opts.background }); } catch (e) {}
+          return { success: 0, failed: 0, errors: [], cancelled: false };
+        });
+      });
+    });
+  }).then(function (res) {
+    _hotApplying = false;
+    return res;
+  }, function (err) {
+    _hotApplying = false;
+    throw err;
+  });
 }
 
 function _dmNotifyUpdate(detail) {
@@ -917,6 +1054,20 @@ function autoCheckDataUpdates(opts) {
 // time instead of capturing it during startup.
 (function () {
   if (typeof document === 'undefined' || !document.addEventListener) return;
+  // 共享内容引擎在后台应用新内容后，清掉旧数据层的正文缓存并通知重绘；
+  // 已下载的书会在下次打开时由引擎桶按需重新取回，用户导入书保留。
+  document.addEventListener('cu:updated', function (event) {
+    if (!win.__CX_HOT_CONTAINER__ || _hotApplying) return;
+    var detail = (event && event.detail) || {};
+    if (detail.namespace !== 'books' || !detail.dataVersion) return;
+    win.BK_DATA_VERSION = detail.dataVersion;
+    var dm = win.DataManager;
+    if (dm && typeof dm.purgeDataCache === 'function') {
+      dm.purgeDataCache().catch(function () {}).then(function () {
+        try { document.dispatchEvent(new CustomEvent('zl:index-updated')); } catch (e) {}
+      });
+    }
+  });
   document.addEventListener('zl:data-updated', function (event) {
     _dmNotifyUpdate(event && event.detail);
   });
