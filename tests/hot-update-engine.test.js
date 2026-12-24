@@ -64,6 +64,64 @@ function makePlan(dataVersion, path, bytes, sha256) {
   };
 }
 
+test('原生 Shell 插件存在时走 NativeShellAdapter（不下载/不解压 ZIP）', async () => {
+  const calls = [];
+  const prevWindow = global.window;
+  global.window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        Shell: {
+          async stageShell(args) {
+            calls.push(['stage', args]);
+            return { dir: '/data/shell/v2', files: 3, skipped: false };
+          },
+          async activateShell(args) {
+            calls.push(['activate', args]);
+            return { dir: '/data/shell/v2' };
+          },
+          async markBootOk() {
+            calls.push(['ok']);
+            return { ok: true };
+          },
+          async getShellState() {
+            calls.push(['state']);
+            return { currentPath: '', currentVersion: '' };
+          },
+          async cleanupShells() {
+            return { removed: [] };
+          },
+        },
+      },
+    },
+  };
+  try {
+    const su = new ShellUpdate({ namespace: 'sg', baseUrls: ['https://example.test'], networkAllowed: () => true });
+    assert.ok(su.adapter instanceof ShellUpdate.NativeShellAdapter);
+    const plan = {
+      needUpdate: true,
+      shellVersion: 'v2',
+      manifest: { schema: 1, shellVersion: 'v2', files: [] },
+      pack: { file: 'shell/packs/sg-v2.zip', size: 10, sha256: 'abc' },
+      base: 'https://example.test',
+      bases: ['https://example.test'],
+    };
+    const res = await su.install(plan, {});
+    assert.equal(res.installed, true);
+    assert.equal(calls[0][0], 'stage');
+    assert.equal(calls[0][1].shellVersion, 'v2');
+    assert.match(calls[0][1].urls[0], /shell\/packs\/sg-v2\.zip\?v=v2$/);
+    const act = await su.activate({ shellVersion: 'v2', reload: false });
+    assert.equal(act.shellVersion, 'v2');
+    assert.ok(calls.some((c) => c[0] === 'activate' && c[1].shellVersion === 'v2'));
+    await su.markBootOk();
+    assert.ok(calls.some((c) => c[0] === 'ok'));
+  } finally {
+    if (prevWindow === undefined) delete global.window;
+    else global.window = prevWindow;
+  }
+});
+
 test('ready 按 state.appliedVersion 恢复读取桶', async () => {
   const storage = makeStorage();
   storage.meta.state = { appliedVersion: 'v2' };
