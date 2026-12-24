@@ -206,8 +206,9 @@
     return shell.check({ auto: true }).then(function (plan) {
       if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
       return shell.install(plan, {}).then(function () {
-        // 不持久化 serverBasePath：每次冷启动都先经过启动壳页执行守卫
-        return shell.activate({ shellVersion: plan.shellVersion, persist: false });
+        // 原生持久化 serverBasePath，冷启动由 ShellPlugin.prepareBoot 做启动守卫；
+        // Web 适配器忽略 persist，由引导页/引导 SW 按桶激活。
+        return shell.activate({ shellVersion: plan.shellVersion, persist: true });
       }).catch(function (err) {
         if (window.console) console.warn('[HotUpdate] 应用壳更新失败', (err && err.message) || err);
         bumpStat('shellFailures');

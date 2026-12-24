@@ -133,6 +133,15 @@
               dir: ns.currentPath,
               baseVersion: (cur && cur.baseVersion) || (meta && meta.baseVersion) || '',
             };
+          } else if (ns && ns.guard && ns.guard.shellDir) {
+            // 未持久化 serverBasePath（persist:false 激活）时，从守卫记录恢复当前壳
+            var guardDir = ns.guard.shellDir;
+            var guardVer = ns.guard.shellVersion || '';
+            cur = {
+              shellVersion: guardVer,
+              dir: guardDir,
+              baseVersion: (cur && cur.baseVersion) || (meta && meta.baseVersion) || '',
+            };
           } else {
             cur = null;
           }
