@@ -86,7 +86,12 @@ public class ShellRouteProcessor implements RouteProcessor {
             return "index.html";
         }
         String rel = path.replace('\\', '/');
-        if (rel.contains(":") || rel.startsWith("/")) {
+        // WebView 传进来的 path 通常以 "/" 开头（如 "/"、"/js/app.js"），去掉前导斜杠再校验；
+        // 仍拒绝盘符/反斜杠穿越（".." 在下面逐段拒绝）。
+        while (rel.startsWith("/")) {
+            rel = rel.substring(1);
+        }
+        if (rel.contains(":")) {
             return null;
         }
         if (rel.isEmpty()) {
