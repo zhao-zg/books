@@ -120,6 +120,19 @@ class BootShellTest(unittest.TestCase):
         self.assertNotIn('seed-shell.zip', names)
         self.assertNotIn('seed-content.zip', names)
 
+    def test_pwa_entry_points_to_boot(self):
+        manifest = _read_json(os.path.join(OUT, 'manifest.json'))
+        self.assertEqual(manifest.get('start_url'), './app/')
+        self.assertEqual(manifest.get('scope'), './app/')
+        with open(os.path.join(OUT, 'app', 'index.html'), 'r', encoding='utf-8') as f:
+            boot_html = f.read()
+        self.assertIn('href="../manifest.json"', boot_html)
+        with open(os.path.join(OUT, 'app', 'sw.js'), 'r', encoding='utf-8') as f:
+            boot_sw = f.read()
+        self.assertIn('rewriteManifest', boot_sw)
+        with open(os.path.join(OUT, 'sw.js'), 'r', encoding='utf-8') as f:
+            biz_sw = f.read()
+        self.assertIn('业务 SW 不得拦截', biz_sw)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -169,8 +169,23 @@
     } catch (e) {}
   }
 
+  // 根站（旧全量页）预先注册引导 SW，确保新安装的 PWA 离线启动时
+  // /app/ 引导页已在缓存中；引导容器内由 boot.js 自行注册。
+  function registerBootSW() {
+    if (isBootContainer()) return;
+    try {
+      var sw = window.navigator && window.navigator.serviceWorker;
+      if (!sw || typeof sw.register !== 'function') return;
+      var base = (typeof document !== 'undefined' && document.baseURI) || window.location.href;
+      var appRoot = new URL('./app/', base).href;
+      if (window.location.href.indexOf(appRoot) === 0) return;
+      sw.register(new URL('./app/sw.js', base).href, { scope: appRoot }).catch(function () {});
+    } catch (e) {}
+  }
+
   function init() {
     suppressBusinessSW();
+    registerBootSW();
     try {
       if (typeof window.ContentUpdate === 'function') {
         content = new window.ContentUpdate({

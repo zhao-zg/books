@@ -33,6 +33,18 @@ self.addEventListener('activate', function (event) {
 
 function shellKey(path) { return 'https://shell.local/' + String(path || '').replace(/^\/+/, ''); }
 
+function rewriteManifest(hit) {
+  if (!hit) return hit;
+  return hit.clone().json().then(function (m) {
+    m.start_url = './';
+    m.scope = './';
+    return new Response(JSON.stringify(m), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
+  }).catch(function () { return hit; });
+}
+
 function activeBucket() {
   return caches.open(SHELL_META_BUCKET).then(function (cache) {
     return cache.match(SHELL_META_KEY);
@@ -71,8 +83,8 @@ function serveShellAsset(request, rel) {
     return caches.open(bucket).then(function (cache) {
       return cache.match(shellKey(rel));
     }).then(function (hit) {
-      if (hit) return hit;
-      return rootFallback(rel);
+      if (!hit) return rootFallback(rel);
+      return rel === 'manifest.json' ? rewriteManifest(hit) : hit;
     });
   }).catch(function () { return rootFallback(rel); });
 }
@@ -82,7 +94,9 @@ function serveShellAsset(request, rel) {
 function rootFallback(rel) {
   try {
     var target = new URL('../' + String(rel || '').replace(/^\/+/, ''), self.registration.scope);
-    return fetch(new Request(target.href, { credentials: 'same-origin' }));
+    return fetch(new Request(target.href, { credentials: 'same-origin' })).then(function (res) {
+      return rel === 'manifest.json' && res && res.ok ? rewriteManifest(res) : res;
+    });
   } catch (e) {
     return fetch(rel);
   }

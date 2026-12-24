@@ -22,10 +22,17 @@
 
 const CACHE_NAME = 'bk-main';
 const DATA_CACHE_PREFIX = 'bk-data-';
+// SW 迁移老用户时专用的安装包前缀：与老页面进度条写入的 bk-data-* 隔离，
+// 避免老页面安装过程中的 preClean/deleteOldBuckets 把正在迁移的包删掉。
+const STAGE_BUNDLE_PREFIX = 'bk-bundle-';
 // 安装包完成标记：由「最后一个写入」保证包完整，SW 也据此判断是否需要迁移
 const BUNDLE_MARKER = './__bk_bundle__';
+// 迁移进度戳：同一构建重试时据此跳过已下载条目（断点续传），避免每次重下整包
+const BUNDLE_STAMP = './__bk_build__';
 // 本 SW 对应的应用版本（构建时注入，供迁移路径命名安装包）
 const APP_VERSION = '{{APP_VERSION}}';
+// 本次构建的唯一 ID（构建时注入，用于判断迁移进度是否属于同一构建）
+const BUILD_ID = '{{BUILD_ID}}';
 
 const CONFIG = {
   TIMEOUT: 5000,
@@ -49,7 +56,7 @@ const HTML_OK_URLS = ['./', './index.html'];
 
 async function cacheUrls(cache, urls) {
   const batchSize = 6;
-  let failed = 0;
+  const failedUrls = [];
   for (let i = 0; i < urls.length; i += batchSize) {
     const batch = urls.slice(i, i + batchSize);
     await Promise.all(batch.map(async url => {
@@ -69,20 +76,26 @@ async function cacheUrls(cache, urls) {
         }
         await cache.put(url, res);
       } catch (e) {
-        failed++;
+        failedUrls.push(url);
         console.warn('[SW] Cache refresh failed:', url, e);
       }
     }));
   }
-  return { failed: failed };
+  return { failed: failedUrls.length, failedUrls: failedUrls };
 }
 
 // ── 安装包（bk-data-*）辅助 ────────────────────────────────────────────
 // 完成标记由安装流程最后写入，因此「有标记 = 整包可用」。
 // 只有唯一的当前包会保留标记（切换成功后会删掉旧包）。
 
+function _isBundleName(name) {
+  return name.indexOf(DATA_CACHE_PREFIX) === 0 || name.indexOf(STAGE_BUNDLE_PREFIX) === 0;
+}
+
 function _bundleVersion(name) {
-  return String(name || '').replace(DATA_CACHE_PREFIX, '');
+  return String(name || '')
+    .replace(DATA_CACHE_PREFIX, '')
+    .replace(STAGE_BUNDLE_PREFIX, '');
 }
 
 function _compareBundle(a, b) {
@@ -92,6 +105,10 @@ function _compareBundle(a, b) {
     const d = (pa[i] || 0) - (pb[i] || 0);
     if (d !== 0) return d > 0 ? -1 : 1;
   }
+  // 同版本优先页面进度条安装的 bk-data-*（校验最完整）
+  const da = a.indexOf(DATA_CACHE_PREFIX) === 0 ? 0 : 1;
+  const db = b.indexOf(DATA_CACHE_PREFIX) === 0 ? 0 : 1;
+  if (da !== db) return da - db;
   return 0;
 }
 
@@ -99,7 +116,7 @@ function _compareBundle(a, b) {
 async function findCompleteBundle() {
   try {
     const keys = await caches.keys();
-    const names = keys.filter(k => k.indexOf(DATA_CACHE_PREFIX) === 0).sort(_compareBundle);
+    const names = keys.filter(_isBundleName).sort(_compareBundle);
     for (const name of names) {
       try {
         const cache = await caches.open(name);
@@ -115,7 +132,7 @@ async function deleteOtherBundles(keepName) {
   try {
     const keys = await caches.keys();
     await Promise.all(keys
-      .filter(k => k.indexOf(DATA_CACHE_PREFIX) === 0 && k !== keepName)
+      .filter(k => _isBundleName(k) && k !== keepName)
       .map(k => caches.delete(k)));
   } catch (e) {}
 }
@@ -140,26 +157,60 @@ function invalidateBundle() {
  * 旧模型一次性迁移：把整份清单写进版本化安装包并打完成标记，同时删掉旧的 bk-main。
  * 老用户的页面只会在「SW 刷新 bk-main」时拿到新代码，所以这一步必须由 SW 完成；
  * 迁移完成后由页面进度条接管安装。
+ *
+ * ★ 使用独立的 bk-bundle-* 桶：老页面同时也会用 bk-data-{新版本} 自行更新，
+ *   两边若写同一个桶，老页面的 preClean/失败清理会把迁移中的桶删掉，导致
+ *   迁移必然失败、页面每次更新后又被旧 SW 的 bk-main 拉回旧版本。
+ * ★ 下载失败的 URL 自动重试；同一构建再次触发 install 时跳过已下载条目续传，
+ *   避免弱网下一个资源失败就要把 ~10MB 整包重新下载一遍（「更新一直失败」）。
  * 返回 true 表示迁移成功。
  */
 async function migrateLegacyCache() {
-  const bucketName = DATA_CACHE_PREFIX + (APP_VERSION || 'legacy');
+  const bucketName = STAGE_BUNDLE_PREFIX + (APP_VERSION || 'legacy');
   const urls = Array.from(new Set(
     APP_CORE_URLS.concat(VENDOR_CMAP_FONT_URLS).filter(u => u && u !== BUNDLE_MARKER)
   ));
   if (!urls.length) return false;
-  const cache = await caches.open(bucketName);
-  const res = await cacheUrls(cache, urls);
-  if (res.failed > 0) {
-    // 不完整：删掉半成品包（没有标记本来就永远不会被命中），保留旧缓存，下次重试
-    console.warn('[SW] 迁移未完成（' + res.failed + ' 个资源失败），本次不切换');
+  let cache = await caches.open(bucketName);
+  const prevStamp = await cache.match(BUNDLE_STAMP);
+  const prevBuild = prevStamp ? await prevStamp.text() : '';
+  let pending = urls;
+  if (prevBuild !== String(BUILD_ID)) {
+    // 新的构建：旧进度作废，重新开始
     await caches.delete(bucketName).catch(() => {});
+    cache = await caches.open(bucketName);
+    try {
+      await cache.put(BUNDLE_STAMP, new Response(String(BUILD_ID), {
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      }));
+    } catch (e) {}
+    pending = urls;
+  } else {
+    // 同一构建的重试：续传，只补缺失的 URL
+    pending = [];
+    for (const url of urls) {
+      let hit = null;
+      try { hit = await cache.match(url); } catch (e) {}
+      if (!hit) pending.push(url);
+    }
+  }
+  let failedUrls = pending;
+  for (let attempt = 1; attempt <= 3 && failedUrls.length; attempt++) {
+    const res = await cacheUrls(cache, failedUrls);
+    failedUrls = res.failedUrls || [];
+    if (failedUrls.length && attempt < 3) {
+      await new Promise(resolve => setTimeout(resolve, attempt * 400));
+    }
+  }
+  if (failedUrls.length > 0) {
+    // 不完整：不写标记、不切换；保留半成品与进度戳，下次 install 续传
+    console.warn('[SW] 迁移未完成（' + failedUrls.length + ' 个资源失败，已保留进度待续传）');
     return false;
   }
   await cache.put(BUNDLE_MARKER, new Response(String(APP_VERSION || '1'), {
     headers: { 'Content-Type': 'text/plain; charset=utf-8' }
   }));
-  // 保证命中这份新包（旧包会按创建顺序抢先命中）
+  // 保证命中这份新包（删除其它安装包，包括老页面落入的 bk-data-*）
   await deleteOtherBundles(bucketName);
   // 旧 bk-main 里是整份旧应用，迁移后已无人使用（SW 优先读安装包）：
   // 在这里删而不是等 activate —— install 与 activate 不一定在同一个 worker 实例，
@@ -307,6 +358,8 @@ self.addEventListener('fetch', event => {
     // 避免：超时/缓存旧数据/CORS 错误被吞掉/取消下载不生效等问题。
     const requestUrl = new URL(request.url);
     if (requestUrl.origin !== self.location.origin) return;
+    // PWA 引导壳部署在 /app/（引导 SW scope），业务 SW 不得拦截
+    if (/(^|\/)app(\/|$)/.test(requestUrl.pathname)) return;
 
     const normalizedUrl = normalizeUrl(request.url);
 
@@ -484,7 +537,7 @@ self.addEventListener('message', event => {
       caches.keys().catch(() => []).then(allKeys => {
         port.postMessage({
           ok: allKeys.includes(CACHE_NAME),
-          dataOk: allKeys.some(k => k.indexOf(DATA_CACHE_PREFIX) === 0)
+          dataOk: allKeys.some(_isBundleName)
         });
       }).catch(err => {
         port.postMessage({ ok: false });
