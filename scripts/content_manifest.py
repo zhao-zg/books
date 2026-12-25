@@ -51,6 +51,26 @@ _CONTENT_FILES = {
 _TRAINING_DIR_RE = re.compile(r'^\d{4}-\d{2}$')
 
 
+def _packed_training_paths(root: str) -> set[str]:
+    """cx: 已由 resource-packs 合辑管理的历史训练目录不进入内容热更。
+
+    历史训练批次走合辑 zip 独立下载（资源包通道），只有未合辑的近期批次
+    才通过内容热更增量更新；判定依据是输出目录里的 resource-packs.json。
+    """
+    try:
+        with open(os.path.join(root, 'resource-packs.json'), 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    packed: set[str] = set()
+    for pack in data.get('packs') or []:
+        for training in pack.get('trainings') or []:
+            path = (training.get('path') or '').strip().strip('/')
+            if path and '/' not in path:
+                packed.add(path)
+    return packed
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -73,7 +93,7 @@ def _safe_group(group: str) -> str:
     return re.sub(r'[^A-Za-z0-9._-]+', '__', group).strip('_') or 'group'
 
 
-def _is_content_path(ns: str, rel_path: str) -> bool:
+def _is_content_path(ns: str, rel_path: str, cx_packed: set[str] | None = None) -> bool:
     """判断站点根相对路径是否属于内容（与 shell_manifest.py 保持一致）。"""
     parts = rel_path.split('/')
     top = parts[0]
@@ -82,9 +102,13 @@ def _is_content_path(ns: str, rel_path: str) -> bool:
     if len(parts) == 1 and top in _CONTENT_FILES.get(ns, ()):
         return True
     if ns == 'cx' and _TRAINING_DIR_RE.match(top):
-        return True
+        return top not in (cx_packed or set())
     if ns == 'books' and top == 'zl-data':
-        return True
+        # 批量书籍（zl-data 系列目录）由书籍数据管理器独立下载，不进入内容热更
+        # 与种子；仅保留索引和系列分片清单（供下载器读取）。
+        if len(parts) == 1:
+            return False
+        return parts[1] == 'books-index.json' or parts[1] == 'manifests'
     return False
 
 
@@ -135,12 +159,13 @@ def _excluded_from_content(ns: str, rel_path: str) -> bool:
 def collect_items(root: str, ns: str) -> dict[str, list[dict]]:
     """扫描站点根，返回 group -> items（按 file 排序）。"""
     groups: dict[str, list[dict]] = {}
+    cx_packed = _packed_training_paths(root) if ns == 'cx' else None
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         for name in sorted(filenames):
             abs_path = os.path.join(dirpath, name)
             rel_path = _rel(abs_path, root)
-            if not _is_content_path(ns, rel_path) or _excluded_from_content(ns, rel_path):
+            if not _is_content_path(ns, rel_path, cx_packed) or _excluded_from_content(ns, rel_path):
                 continue
             with open(abs_path, 'rb') as f:
                 data = f.read()

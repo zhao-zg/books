@@ -31,6 +31,8 @@
   var HEARTBEAT_MS = 60 * 1000;
   var REMOTE_TIMEOUT_MS = 4000;
   var REPORT_TIMEOUT_MS = 15000;
+  var HOT_MIN_GAP_MS = 60 * 1000;
+  var HOT_DEBOUNCE_MS = 3000;
   var DEFAULT_ENDPOINT = 'https://usage.1189.dpdns.org/v1/report';
   var DEFAULT_ENDPOINTS = [
     DEFAULT_ENDPOINT,
@@ -445,6 +447,8 @@
         timerId: null,
         listenersBound: false,
         reporting: false,
+        hotReporting: false,
+        hotTimerId: null,
         identity: null,
         identityPromise: null,
         deviceInfoPromise: null,
@@ -1009,12 +1013,25 @@
     function onVisibilityChange() {
       if (!state || !state.tracking || state.destroyed) return;
       refreshActivity(deps.now());
-      if (!isHidden()) requestReport();
+      if (!isHidden()) {
+        requestReport();
+        kickHotReport();
+      }
     }
 
     function onPageHide() {
       if (!state || !state.tracking || state.destroyed) return;
       endActivity(deps.now());
+      kickHotReport();
+    }
+
+    function kickHotReport() {
+      try {
+        var pending = flushHotReport();
+        if (pending && typeof pending.catch === 'function') pending.catch(noop);
+      } catch (error) {
+        setError(error);
+      }
     }
 
     function bindListeners() {
@@ -1273,6 +1290,137 @@
       }
     }
 
+    function hotInt(value, max) {
+      var number = Number(value);
+      if (!Number.isFinite(number) || number < 0) return 0;
+      var rounded = Math.floor(number);
+      return rounded > max ? max : rounded;
+    }
+
+    function sanitizeHot(raw) {
+      if (!isObject(raw)) return null;
+      var dayTs = Number(raw.day_ts);
+      if (!Number.isFinite(dayTs) || dayTs <= 0 || Math.floor(dayTs) !== dayTs) {
+        var now = deps.now();
+        var tz = state && state.settings ? state.settings.timezoneOffset : 8;
+        dayTs = dayStartTs(dayKey(now, tz), tz);
+      }
+      if (!Number.isFinite(dayTs)) return null;
+      return {
+        day_ts: dayTs,
+        content_checks: hotInt(raw.content_checks, 10000000),
+        content_updates: hotInt(raw.content_updates, 10000000),
+        content_failures: hotInt(raw.content_failures, 10000000),
+        shell_checks: hotInt(raw.shell_checks, 10000000),
+        shell_installs: hotInt(raw.shell_installs, 10000000),
+        shell_failures: hotInt(raw.shell_failures, 10000000),
+        shell_rollbacks: hotInt(raw.shell_rollbacks, 10000000),
+        shell_version: sanitizeText(raw.shell_version || '', 64),
+        content_version: sanitizeText(raw.content_version || '', 64),
+        storage_bytes: hotInt(raw.storage_bytes, 10 * 1024 * 1024 * 1024),
+        shell_pending: raw.shell_pending ? 1 : 0
+      };
+    }
+
+    function scheduleHotReport(delayMs) {
+      if (!state || state.destroyed) return;
+      if (state.hotTimerId !== null) {
+        try { deps.clearTimeout(state.hotTimerId); } catch (e) { /* ignore */ }
+        state.hotTimerId = null;
+      }
+      var delay = typeof delayMs === 'number' && delayMs >= 0 ? delayMs : HOT_DEBOUNCE_MS;
+      state.hotTimerId = deps.setTimeout(function() {
+        if (!state) return;
+        state.hotTimerId = null;
+        try {
+          var pending = flushHotReport();
+          if (pending && typeof pending.catch === 'function') pending.catch(noop);
+        } catch (error) {
+          setError(error);
+        }
+      }, delay);
+    }
+
+    function flushHotReport() {
+      if (!state || state.destroyed) return Promise.resolve(false);
+      if (!isEnabledNow()) return Promise.resolve(false);
+      if (state.hotReporting) {
+        scheduleHotReport(HOT_DEBOUNCE_MS);
+        return Promise.resolve(false);
+      }
+      var raw = storageGet(key('hot_pending'));
+      if (!raw) return Promise.resolve(false);
+      var hot = null;
+      try { hot = sanitizeHot(JSON.parse(raw)); } catch (e) { hot = null; }
+      if (!hot) {
+        storageRemove(key('hot_pending'));
+        return Promise.resolve(false);
+      }
+      var now = deps.now();
+      var lastOk = Number(storageGet(key('hot_last_ok_ms'))) || 0;
+      var lastFail = Number(storageGet(key('hot_last_fail_ms'))) || 0;
+      if (lastFail > lastOk && now - lastFail < state.retryMs) return Promise.resolve(false);
+      if (lastOk && now - lastOk < HOT_MIN_GAP_MS) {
+        scheduleHotReport(HOT_MIN_GAP_MS - (now - lastOk));
+        return Promise.resolve(false);
+      }
+      state.hotReporting = true;
+      storageSet(key('hot_attempt_ms'), String(now));
+      return Promise.all([resolveIdentity(), resolveDeviceInfo()]).then(function(results) {
+        var payload = {
+          v: V1,
+          app: state.app,
+          type: 'hot',
+          install_id: results[0].id,
+          id_source: results[0].source,
+          ts: now,
+          app_version: getVersion(),
+          platform: state.platform,
+          data: results[1],
+          hot: hot
+        };
+        return sendReport(payload).then(function(ok) {
+          if (ok) {
+            storageSet(key('hot_last_ok_ms'), String(now));
+            storageRemove(key('hot_attempt_ms'));
+            var current = null;
+            try { current = sanitizeHot(JSON.parse(storageGet(key('hot_pending')) || 'null')); } catch (e) { current = null; }
+            if (current && JSON.stringify(current) === JSON.stringify(hot)) {
+              storageRemove(key('hot_pending'));
+            } else if (current) {
+              // 发送期间又有新计数，等最小间隔后补发最新快照
+              scheduleHotReport(HOT_MIN_GAP_MS);
+            }
+          } else {
+            storageSet(key('hot_last_fail_ms'), String(now));
+          }
+          return ok;
+        });
+      }).catch(function(error) {
+        storageSet(key('hot_last_fail_ms'), String(now));
+        setError(error);
+        logWarning('hot report failed', error);
+        return false;
+      }).then(function(result) {
+        if (state) state.hotReporting = false;
+        return result;
+      }, function(error) {
+        if (state) state.hotReporting = false;
+        setError(error);
+        return false;
+      });
+    }
+
+    // 热更观测上报入口：存入最新当日快照并排队发送（由 usage-stats 安装ID/端点/开关统一控制）。
+    function reportHotStats(hot) {
+      if (!state || state.destroyed) return false;
+      var clean = sanitizeHot(hot);
+      if (!clean) return false;
+      storageSet(key('hot_pending'), JSON.stringify(clean));
+      scheduleHotReport(HOT_DEBOUNCE_MS);
+      return true;
+    }
+
     function fetchJson(url, timeoutMs) {
       var fetchFn = getFetch(deps);
       if (!fetchFn) return Promise.reject(new Error('fetch unavailable'));
@@ -1401,6 +1549,7 @@
         if (state.initialized) {
           syncTracking();
           requestReport();
+          kickHotReport();
         }
       }
       return patch;
@@ -1432,7 +1581,12 @@
       withTimeout(remote, state.remoteTimeoutMs).then(function() {
         if (!state || state.destroyed) return;
         requestReport();
+        kickHotReport();
       }).catch(noop);
+      if (queuedHot) {
+        try { reportHotStats(queuedHot); } catch (e) {}
+        queuedHot = null;
+      }
       return state.startPromise;
     }
 
@@ -1462,6 +1616,7 @@
         lastReportDay: storageGet(key('last_report_day')) || '',
         identitySource: state.identity ? state.identity.source : '',
         clientIpv4: state.clientIpv4 || '',
+        hotPending: !!storageGet(key('hot_pending')),
         lastError: state.lastError || ''
       };
     }
@@ -1481,11 +1636,13 @@
       applyConfig: applyConfig,
       getStatus: getStatus,
       setSpeechPlaying: setSpeechPlaying,
+      reportHotStats: reportHotStats,
       destroy: destroy
     };
   }
 
   var defaultInstance = null;
+  var queuedHot = null;
   function start(options) {
     if (!defaultInstance) defaultInstance = createUsage(options || {});
     return defaultInstance.start(options || {});
@@ -1497,6 +1654,16 @@
   function setSpeechPlaying(playing) {
     if (!defaultInstance) return false;
     return defaultInstance.setSpeechPlaying(playing);
+  }
+  function reportHotStats(hot) {
+    if (!defaultInstance) defaultInstance = createUsage({});
+    var accepted = defaultInstance.reportHotStats(hot);
+    if (accepted) return true;
+    var status = defaultInstance.getStatus();
+    if (status && status.started) return false;
+    // 尚未 start 时先缓存最新快照，start 初始化后补报
+    queuedHot = hot;
+    return true;
   }
 
   var exported = {
@@ -1511,6 +1678,7 @@
     start: start,
     applyUsageStatsConfig: applyUsageStatsConfig,
     setSpeechPlaying: setSpeechPlaying,
+    reportHotStats: reportHotStats,
     createUsage: createUsage,
     _internal: {
       normalizeConfig: normalizeConfig,
@@ -1524,4 +1692,5 @@
     }
   };
   root.CXUsage = exported;
+  root.CX_HOT_STATS_REPORT = reportHotStats;
 })(typeof window !== 'undefined' ? window : this);

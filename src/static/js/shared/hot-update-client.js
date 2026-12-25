@@ -49,30 +49,94 @@
   var assetsPromise = null;
   var disabled = false;
   var STATS_KEY = 'cu_hot_stats_v1';
+  var STATS_DAY_TZ_MS = 8 * 3600 * 1000; // 与 usage-stats 默认统计时区（UTC+8）一致
 
-  // 轻量观测计数（本地持久化，供排查/上报使用）
+  // 轻量观测计数（本地持久化，供排查/上报使用）；累计计数 + 当日计数两套，
+  // 上报服务端时只发当日计数（按统计日归属），避免跨天累计重复。
+  function statsDay(now) {
+    var shifted = new Date(now + STATS_DAY_TZ_MS);
+    var y = shifted.getUTCFullYear();
+    var m = shifted.getUTCMonth() + 1;
+    var d = shifted.getUTCDate();
+    return {
+      key: y + '-' + (m < 10 ? '0' : '') + m + '-' + (d < 10 ? '0' : '') + d,
+      ts: Date.UTC(y, m - 1, d) - STATS_DAY_TZ_MS
+    };
+  }
+  function ensureStatsDay(s, now) {
+    var day = statsDay(now);
+    if (s.dayKey !== day.key || !s.dayCounters || typeof s.dayCounters !== 'object') {
+      s.dayKey = day.key;
+      s.dayTs = day.ts;
+      s.dayCounters = {};
+    }
+    return s;
+  }
   function readStats() {
     try {
       var raw = window.localStorage.getItem(STATS_KEY);
       return raw ? JSON.parse(raw) : {};
     } catch (e) { return {}; }
   }
+  function writeStats(s) {
+    try { window.localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) {}
+  }
+  function emitHotStats(s) {
+    try {
+      var c = s.dayCounters || {};
+      var pending = null;
+      try {
+        pending = JSON.parse(window.localStorage.getItem('cu_shell_pending') || 'null');
+      } catch (ex) {}
+      var snapshot = {
+        day_ts: s.dayTs,
+        content_checks: Number(c.contentChecks) || 0,
+        content_updates: Number(c.contentUpdates) || 0,
+        content_failures: Number(c.contentFailures) || 0,
+        shell_checks: Number(c.shellChecks) || 0,
+        shell_installs: Number(c.shellInstalls) || 0,
+        shell_failures: Number(c.shellFailures) || 0,
+        shell_rollbacks: Number(c.shellRollbacks) || 0,
+        shell_version: typeof s.lastShellVersion === 'string' ? s.lastShellVersion : '',
+        content_version: typeof s.lastContentVersion === 'string' ? s.lastContentVersion : '',
+        storage_bytes: Math.max(0, Math.round(Number(s.storageBytes) || 0)),
+        shell_pending: pending ? 1 : 0
+      };
+      if (typeof window.CX_HOT_STATS_REPORT === 'function') window.CX_HOT_STATS_REPORT(snapshot);
+      else if (window.CXUsage && typeof window.CXUsage.reportHotStats === 'function') {
+        window.CXUsage.reportHotStats(snapshot);
+      }
+    } catch (e) {}
+  }
   function bumpStat(key, by) {
     var s = readStats();
+    var now = Date.now();
+    ensureStatsDay(s, now);
     s[key] = (Number(s[key]) || 0) + (by === undefined ? 1 : by);
-    s.updatedAt = Date.now();
-    try { window.localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) {}
-    try {
-      if (typeof window.CX_HOT_STATS_REPORT === 'function') window.CX_HOT_STATS_REPORT(s);
-    } catch (e) {}
+    s.dayCounters[key] = (Number(s.dayCounters[key]) || 0) + (by === undefined ? 1 : by);
+    s.updatedAt = now;
+    writeStats(s);
+    emitHotStats(s);
     return s;
   }
   function setStat(key, value) {
     var s = readStats();
+    ensureStatsDay(s, Date.now());
     s[key] = value;
     s.updatedAt = Date.now();
-    try { window.localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) {}
+    writeStats(s);
+    emitHotStats(s);
     return s;
+  }
+  function refreshStorageBytes() {
+    try {
+      var storage = window.navigator && window.navigator.storage;
+      if (!storage || typeof storage.estimate !== 'function') return;
+      storage.estimate().then(function (estimate) {
+        var used = estimate && Number(estimate.usage);
+        if (used && used > 0) setStat('storageBytes', Math.round(used));
+      }).catch(function () {});
+    } catch (e) {}
   }
   function hotDisabled() {
     if (disabled) return true;
@@ -87,8 +151,8 @@
     document.addEventListener('cu:checked', function (e) {
       bumpStat('contentChecks');
       try {
-        var v = e && e.detail && e.detail.dataVersion;
-        if (v) setStat('lastContentVersion', v);
+        var d = e && e.detail || {};
+        if (d.needUpdate !== true && d.dataVersion) setStat('lastContentVersion', d.dataVersion);
       } catch (ex) {}
     });
     document.addEventListener('cu:updated', function (e) {
@@ -99,10 +163,29 @@
       } catch (ex) {}
     });
     document.addEventListener('cu:failed', function () { bumpStat('contentFailures'); });
-    document.addEventListener('su:checked', function () { bumpStat('shellChecks'); });
-    document.addEventListener('su:installed', function () { bumpStat('shellInstalls'); });
+    document.addEventListener('su:checked', function (e) {
+      bumpStat('shellChecks');
+      try {
+        var d = e && e.detail || {};
+        var v = d.currentVersion || (d.needUpdate !== true ? d.shellVersion : '');
+        if (v) setStat('lastShellVersion', v);
+      } catch (ex) {}
+    });
+    document.addEventListener('su:installed', function (e) {
+      bumpStat('shellInstalls');
+      try {
+        var v = e && e.detail && e.detail.shellVersion;
+        if (v) setStat('lastShellVersion', v);
+      } catch (ex) {}
+    });
     document.addEventListener('su:failed', function () { bumpStat('shellFailures'); });
-    document.addEventListener('su:rolled-back', function () { bumpStat('shellRollbacks'); });
+    document.addEventListener('su:rolled-back', function (e) {
+      bumpStat('shellRollbacks');
+      try {
+        var prev = e && e.detail && e.detail.previous;
+        if (prev && prev.shellVersion) setStat('lastShellVersion', prev.shellVersion);
+      } catch (ex) {}
+    });
   }
 
   function refreshAssets() {
@@ -199,6 +282,7 @@
       }).then(function (res) {
         // 清理未被引用的旧内容版本桶，避免缓存无限增长（至少保留当前版本与种子）
         try { if (content && typeof content.cleanup === 'function') content.cleanup(); } catch (e) {}
+        refreshStorageBytes();
         return res;
       });
     }).catch(function () { return null; });
@@ -321,7 +405,21 @@
     // 避免应用外壳 JS 崩溃却立刻清掉 pending 导致回退守卫失效。
     scheduleMarkBootOk();
     if (content) {
-      assetsPromise = content.ready().then(function () { return refreshAssets(); });
+      assetsPromise = content.ready().then(function () {
+        try {
+          var status = typeof content.getStatus === 'function' ? content.getStatus() : null;
+          var current = status && status.dataVersion;
+          if (current) setStat('lastContentVersion', current);
+        } catch (e) {}
+        return refreshAssets();
+      });
+    }
+    if (shell && typeof shell.getState === 'function') {
+      try {
+        Promise.resolve(shell.getState()).then(function (st) {
+          if (st && st.currentVersion) setStat('lastShellVersion', st.currentVersion);
+        }).catch(function () {});
+      } catch (e) {}
     }
     installFetch();
     if (typeof document !== 'undefined' && document.addEventListener) {
@@ -331,6 +429,7 @@
     if (!disabled) {
       setTimeout(function () { refreshContent(); }, 1200);
       setTimeout(function () { checkShell(); }, 2500);
+      setTimeout(function () { refreshStorageBytes(); }, 3000);
     }
     window.CXHotUpdate = {
       version: VERSION,
