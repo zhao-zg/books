@@ -25,6 +25,11 @@
   var HOT_META_CACHE = 'hot-meta';
   var HOT_META_KEY = 'https://hot.local/meta';
   var MAX_BASE_URLS = 8;
+  var CHANGELOG_PATH = 'changelog.json';
+  var CHANGELOG_TIMEOUT = 6000;
+  var CHANGELOG_TTL = 5 * 60 * 1000;
+  var CHANGELOG_HISTORY_PAGE = 5;
+  var _changelogCache = {};
 
   // 旧设置键兼容（仅用于首次迁移读取）
   var LEGACY_AUTO_KEYS = ['cx_auto_check_update', 'bk_auto_check_update'];
@@ -430,7 +435,29 @@
       '.hot-btn.primary{background:var(--brand,#4f7cff);border-color:var(--brand,#4f7cff);color:#fff;}',
       '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
       '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
-      '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}'
+      '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}',
+      '.hot-cl{margin:2px 0 12px;padding-top:10px;border-top:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl-head{font-size:12px;color:var(--text-muted,#999);margin-bottom:6px;}',
+      '.hot-cl-loading{font-size:12px;color:var(--text-muted,#999);padding:4px 0;}',
+      '.hot-cl-inline{max-height:28vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
+      '.hot-cl-note{font-size:12px;color:var(--text-muted,#888);margin-bottom:4px;}',
+      '.hot-cl-empty{font-size:12px;color:var(--text-muted,#999);padding:4px 0;}',
+      '.hot-cl-item{padding:6px 0;border-bottom:1px solid var(--border,#f0f0f0);}',
+      '.hot-cl-item:last-child{border-bottom:none;}',
+      '.hot-cl-ver{font-weight:600;color:var(--brand,#3D8A5A);margin-bottom:2px;}',
+      '.hot-cl-date{font-weight:400;color:var(--text-muted,#999);font-size:12px;margin-left:2px;}',
+      '.hot-cl-group{margin:3px 0;}',
+      '.hot-cl-tag{display:inline-block;font-size:12px;font-weight:600;}',
+      '.hot-cl-tag-new{color:#16a34a;}',
+      '.hot-cl-tag-opt{color:var(--brand,#3D8A5A);}',
+      '.hot-cl-tag-fix{color:#dc2626;}',
+      '.hot-cl-ul{margin:1px 0 2px 16px;padding:0;font-size:13px;color:var(--text,#333);}',
+      '.hot-cl-hist-link{display:block;width:100%;margin-top:6px;padding:4px 0;border:none;background:transparent;text-align:left;color:var(--brand,#3D8A5A);font-size:13px;font-weight:600;cursor:pointer;}',
+      '.hot-cl-hist-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:6px;border-bottom:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl-back{border:none;background:transparent;color:var(--brand,#3D8A5A);font-size:14px;font-weight:600;cursor:pointer;padding:2px 6px 2px 0;}',
+      '.hot-cl-hist-title{font-size:15px;font-weight:600;color:var(--heading,#1A1918);}',
+      '.hot-cl-list{max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
+      '.hot-cl-more{width:100%;margin-top:6px;padding:9px;border:1px solid var(--border,#E5E2DD);border-radius:8px;background:transparent;color:var(--text-muted,#999);font-size:13px;cursor:pointer;}'
     ].join('');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -581,17 +608,37 @@
       var prefix = detectDialogPrefix();
       var cls = dialogClassNames(prefix);
       var decided = false;
+      var clCfg = o.changelog || null;
+      var clBlock = '';
+      if (clCfg) {
+        clBlock = '<div class="hot-cl" data-hot-cl>' +
+          '<div class="hot-cl-head">更新内容</div>' +
+          '<div class="hot-cl-inline" data-hot-cl-inline></div>' +
+          '<div class="hot-cl-loading" data-hot-cl-loading>正在加载更新内容…</div>' +
+          '<button class="hot-cl-hist-link" data-hot="history" type="button" style="display:none;">📖 历史版本 ›</button>' +
+          '</div>';
+      }
       var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
       var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
         '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
         '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
+        clBlock +
         '<div class="' + cls.actions + '">' + cancelText +
         '<button class="' + cls.confirm + '" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
         '</div></div>';
       var overlay;
+      var histOverlay = null;
+      var clView = null;
+      function closeHistory() {
+        var h = histOverlay;
+        histOverlay = null;
+        if (!h) return;
+        try { h.close(); } catch (e) {}
+      }
       function finish(v) {
         if (decided) return;
         decided = true;
+        closeHistory();
         resolve(v);
         overlay.close();
       }
@@ -599,6 +646,7 @@
         onClose: function () {
           if (!decided) {
             decided = true;
+            closeHistory();
             resolve(o.cancelValue || 'later');
           }
         }
@@ -608,8 +656,89 @@
         if (!btn) return;
         var act = btn.getAttribute('data-hot');
         if (act === 'confirm') finish(o.confirmValue || 'confirm');
-        else finish(o.cancelValue || 'later');
+        else if (act === 'later') finish(o.cancelValue || 'later');
+        else if (act === 'history') openHistoryPanel();
       });
+
+      function openHistoryPanel() {
+        if (!clView || !clView.history.length || histOverlay || decided) return;
+        var versions = clView.history;
+        var histHtml = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
+          '<div class="hot-cl-hist-head">' +
+          '<button class="hot-cl-back" data-hot="hist-back" type="button">← 返回</button>' +
+          '<span class="hot-cl-hist-title">📖 历史版本</span>' +
+          '</div>' +
+          '<div class="hot-cl-list" data-hot-cl-hist-list></div>' +
+          '</div>';
+        histOverlay = openDialogHtml(histHtml, {
+          onClose: function () { histOverlay = null; }
+        }, prefix);
+        var hm = histOverlay.mask;
+        var listEl = hm.querySelector('[data-hot-cl-hist-list]');
+        var shown = 0;
+        function renderPage() {
+          if (!listEl) return;
+          var oldMore = listEl.querySelector('.hot-cl-more');
+          if (oldMore && oldMore.parentNode) oldMore.parentNode.removeChild(oldMore);
+          var end = Math.min(shown + CHANGELOG_HISTORY_PAGE, versions.length);
+          var pageHtml = renderChangelogVersions(versions.slice(shown, end), clView.list, true);
+          if (pageHtml) {
+            var tmp = document.createElement('div');
+            tmp.innerHTML = pageHtml;
+            while (tmp.firstChild) listEl.appendChild(tmp.firstChild);
+          }
+          shown = end;
+          if (shown < versions.length) {
+            var more = document.createElement('button');
+            more.type = 'button';
+            more.className = 'hot-cl-more';
+            more.setAttribute('data-hot', 'hist-more');
+            more.textContent = '更多（还有 ' + (versions.length - shown) + ' 个版本）';
+            listEl.appendChild(more);
+          }
+        }
+        renderPage();
+        hm.addEventListener('click', function (e) {
+          var btn = findAction(e.target);
+          if (!btn) return;
+          var act = btn.getAttribute('data-hot');
+          if (act === 'hist-back') closeHistory();
+          else if (act === 'hist-more') renderPage();
+        });
+      }
+
+      if (clCfg) {
+        var clEl = overlay.mask.querySelector('[data-hot-cl]');
+        var inlineEl = overlay.mask.querySelector('[data-hot-cl-inline]');
+        var loadingEl = overlay.mask.querySelector('[data-hot-cl-loading]');
+        var histBtn = overlay.mask.querySelector('[data-hot="history"]');
+        Promise.resolve().then(function () {
+          if (typeof clCfg.load === 'function') return clCfg.load();
+          return clCfg.data || null;
+        }).then(function (data) {
+          if (decided) return;
+          clView = data ? selectChangelogView(data, {
+            current: clCfg.current,
+            latest: clCfg.latest,
+            inline: clCfg.inline || 'none'
+          }) : null;
+          if (loadingEl) loadingEl.style.display = 'none';
+          if (!clView || (!clView.inline.length && !clView.history.length)) {
+            if (clEl) clEl.style.display = 'none';
+            return;
+          }
+          if (inlineEl) {
+            inlineEl.innerHTML = clView.inline.length
+              ? renderChangelogVersions(clView.inline, clView.list)
+              : '<div class="hot-cl-empty">暂无更新说明</div>';
+          }
+          if (histBtn && clView.history.length) histBtn.style.display = '';
+        }).catch(function () {
+          if (decided) return;
+          if (loadingEl) loadingEl.style.display = 'none';
+          if (clEl) clEl.style.display = 'none';
+        });
+      }
     });
   }
 
@@ -797,6 +926,120 @@
     var json = null;
     try { json = JSON.parse(text); } catch (e) { throw new Error('manifest 解析失败'); }
     return validateManifest(json, release.version, APP);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 更新内容 / 历史版本（站点根 changelog.json，仅展示、失败静默降级）
+  // ---------------------------------------------------------------------------
+
+  function normalizeVersionText(v) {
+    var s = String(v === null || v === undefined ? '' : v).trim();
+    if (s.charAt(0) === 'v' || s.charAt(0) === 'V') s = s.slice(1);
+    return parseSemver(s) ? s : '';
+  }
+
+  function parseChangelog(changelog) {
+    var list = [];
+    if (!changelog || typeof changelog !== 'object' || Object.prototype.toString.call(changelog) === '[object Array]') return list;
+    var seen = {};
+    var keys = Object.keys(changelog);
+    for (var i = 0; i < keys.length; i++) {
+      var ver = normalizeVersionText(keys[i]);
+      if (!ver || seen[ver]) continue;
+      seen[ver] = true;
+      var entry = changelog[keys[i]];
+      list.push({ version: ver, entry: (entry && typeof entry === 'object') ? entry : {} });
+    }
+    list.sort(function (a, b) { return compareSemver(b.version, a.version); });
+    return list;
+  }
+
+  // 返回 { inline: [...本次更新展示的版本], history: [...≤ 当前版本的版本], list }
+  function selectChangelogView(changelog, opts) {
+    opts = opts || {};
+    var list = parseChangelog(changelog);
+    var cur = normalizeVersionText(opts.current);
+    var lat = normalizeVersionText(opts.latest !== undefined && opts.latest !== null ? opts.latest : opts.current);
+    var between = [];
+    var history = [];
+    var inline = [];
+    if (cur) {
+      for (var i = 0; i < list.length; i++) {
+        var v = list[i].version;
+        var c = compareSemver(v, cur);
+        if (c <= 0) history.push(v);
+        if (c > 0 && lat && compareSemver(v, lat) <= 0) between.push(v);
+      }
+      if (opts.inline === 'between') inline = between.slice();
+      else if (opts.inline === 'current') inline = history.length ? [history[0]] : [];
+    } else if (list.length && (opts.inline === 'current' || opts.inline === 'between')) {
+      // 本机版本无法解析时兜底展示最新一条
+      inline = [list[0].version];
+    }
+    return { inline: inline, history: history, list: list };
+  }
+
+  function renderChangelogEntry(version, entry) {
+    entry = entry || {};
+    var html = '<div class="hot-cl-item">';
+    html += '<div class="hot-cl-ver">v' + escHtml(version);
+    if (entry.date) html += ' <span class="hot-cl-date">' + escHtml(entry.date) + '</span>';
+    html += '</div>';
+    var groups = [
+      { key: 'new', label: '✨ 新增' },
+      { key: 'opt', label: '⚡ 优化' },
+      { key: 'fix', label: '🔧 修复' }
+    ];
+    for (var i = 0; i < groups.length; i++) {
+      var items = entry[groups[i].key];
+      if (!items) continue;
+      if (typeof items === 'string') items = [items];
+      if (!items.length) continue;
+      html += '<div class="hot-cl-group"><span class="hot-cl-tag hot-cl-tag-' + groups[i].key + '">' + groups[i].label + '</span><ul class="hot-cl-ul">';
+      for (var j = 0; j < items.length; j++) html += '<li>' + escHtml(items[j]) + '</li>';
+      html += '</ul></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderChangelogVersions(versions, list, noNote) {
+    if (!versions || !versions.length) return '';
+    var map = {};
+    var src = list || [];
+    for (var i = 0; i < src.length; i++) map[src[i].version] = src[i].entry;
+    var html = '';
+    if (!noNote && versions.length > 1) html += '<div class="hot-cl-note">本次更新包含以下版本：</div>';
+    for (var j = 0; j < versions.length; j++) html += renderChangelogEntry(versions[j], map[versions[j]]);
+    return html;
+  }
+
+  async function fetchChangelog(base, baseUrls, signal) {
+    var primary = ensureTrailingSlash(String(base || ''));
+    if (primary && _changelogCache[primary] && Date.now() - _changelogCache[primary].at < CHANGELOG_TTL) {
+      return _changelogCache[primary].data;
+    }
+    var candidates = [primary].concat(baseUrls || []);
+    var seen = {};
+    for (var i = 0; i < candidates.length; i++) {
+      var b = ensureTrailingSlash(String(candidates[i] || ''));
+      if (!b || seen[b]) continue;
+      seen[b] = true;
+      try {
+        var url = joinUrl(b, CHANGELOG_PATH) + '?t=' + Date.now();
+        var res = await fetchWithTimeout(url, { cache: 'no-store' }, CHANGELOG_TIMEOUT, signal);
+        if (!res || !res.ok) throw new Error('changelog 请求失败: HTTP ' + (res ? res.status : '?'));
+        var json = JSON.parse(await res.text());
+        if (!json || typeof json !== 'object' || Object.prototype.toString.call(json) === '[object Array]') {
+          throw new Error('changelog 格式无效');
+        }
+        _changelogCache[primary || b] = { at: Date.now(), data: json };
+        return json;
+      } catch (e) {
+        if (isCancelError(e)) return null;
+      }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1459,6 +1702,15 @@
         var base = fetched.base;
         var remoteVersion = release.version;
 
+        // 更新内容懒加载：仅弹窗真正显示时才拉取 changelog.json，失败静默降级
+        var changelogPromise = null;
+        function loadChangelog() {
+          if (!changelogPromise) {
+            changelogPromise = fetchChangelog(base, baseUrls, manual ? opts.signal : null).catch(function () { return null; });
+          }
+          return changelogPromise;
+        }
+
         var ap = getAdapter();
         var state = await ap.getState();
         var kind = classifyVersion(remoteVersion, state, release);
@@ -1471,7 +1723,13 @@
               desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
               confirmText: '知道了',
               confirmValue: 'ok',
-              cancelValue: 'ok'
+              cancelValue: 'ok',
+              changelog: {
+                load: loadChangelog,
+                current: state.activeVersion || BUILD_VERSION,
+                latest: release.version,
+                inline: 'current'
+              }
             });
           }
           return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
@@ -1495,7 +1753,13 @@
             cancelText: '稍后',
             confirmText: '去更新',
             confirmValue: 'update',
-            cancelValue: 'later'
+            cancelValue: 'later',
+            changelog: {
+              load: loadChangelog,
+              current: state.baseVersion || BUILD_VERSION,
+              latest: release.version,
+              inline: 'between'
+            }
           });
           if (baseChoice !== 'update') {
             writeLS(LS_DISMISS, remoteVersion);
@@ -1532,7 +1796,13 @@
           cancelText: '稍后',
           confirmText: '立即更新',
           confirmValue: 'update',
-          cancelValue: 'later'
+          cancelValue: 'later',
+          changelog: {
+            load: loadChangelog,
+            current: state.activeVersion || BUILD_VERSION,
+            latest: release.version,
+            inline: 'between'
+          }
         });
         if (decision !== 'update') {
           writeLS(LS_DISMISS, remoteVersion);
@@ -1775,6 +2045,10 @@
       showActionDialog: showActionDialog,
       openDialogHtml: openDialogHtml,
       performUpdate: performUpdate,
+      fetchChangelog: fetchChangelog,
+      parseChangelog: parseChangelog,
+      selectChangelogView: selectChangelogView,
+      renderChangelogVersions: renderChangelogVersions,
       getDialogHost: getDialogHost,
       checkForUpdates: checkForUpdates,
       cancel: cancel,

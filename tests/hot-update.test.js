@@ -430,3 +430,115 @@ test('弹框优先复用各端 CX.openDialog / BK.openDialog', async () => {
     delete global.CX;
   }
 });
+
+test('更新内容：版本筛选、排序与非法键过滤', () => {
+  const hot = loadModule();
+  const I = hot._internal;
+  const clog = {
+    'v0.6.5': { date: 'd1', new: ['a'], opt: [], fix: [] },
+    '0.7.0': { date: 'd2', fix: ['b'] },
+    '0.6.9': { date: 'd3' },
+    'bad': { date: 'x' },
+    '0.7.1': { new: 'single' }
+  };
+  assert.deepStrictEqual(I.parseChangelog(clog).map((e) => e.version), ['0.7.1', '0.7.0', '0.6.9', '0.6.5']);
+
+  const avail = I.selectChangelogView(clog, { current: '0.6.5', latest: '0.7.1', inline: 'between' });
+  assert.deepStrictEqual(avail.inline, ['0.7.1', '0.7.0', '0.6.9']);
+  assert.deepStrictEqual(avail.history, ['0.6.5']);
+
+  const latest = I.selectChangelogView(clog, { current: '0.7.1', latest: '0.7.1', inline: 'current' });
+  assert.deepStrictEqual(latest.inline, ['0.7.1']);
+  assert.deepStrictEqual(latest.history, ['0.7.1', '0.7.0', '0.6.9', '0.6.5']);
+
+  const none = I.selectChangelogView({}, { current: '0.7.0', latest: '0.7.1', inline: 'between' });
+  assert.deepStrictEqual(none.inline, []);
+  assert.deepStrictEqual(none.history, []);
+});
+
+test('更新内容：渲染转义与分组', () => {
+  const I = loadModule()._internal;
+  const list = I.parseChangelog({
+    '0.7.0': { date: '2026-12-25', new: ['<img src=x onerror=1>'], opt: ['o'], fix: ['f'] }
+  });
+  const html = I.renderChangelogVersions(['0.7.0'], list);
+  assert.ok(html.indexOf('&lt;img src=x onerror=1&gt;') >= 0);
+  assert.ok(html.indexOf('<img') < 0);
+  assert.ok(html.indexOf('新增') >= 0 && html.indexOf('优化') >= 0 && html.indexOf('修复') >= 0);
+
+  const two = I.parseChangelog({ '0.7.0': {}, '0.7.1': {} });
+  assert.ok(I.renderChangelogVersions(['0.7.1', '0.7.0'], two).indexOf('本次更新包含以下版本') >= 0);
+  assert.ok(I.renderChangelogVersions(['0.7.1', '0.7.0'], two, true).indexOf('本次更新包含以下版本') < 0);
+});
+
+test('changelog 拉取：主站失败回退备用站、成功缓存、异常返回 null', async () => {
+  const calls = [];
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).indexOf('https://a.example/') === 0) return { ok: false, status: 404, text: async () => '' };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ '0.7.0': { new: ['x'] } }) };
+  };
+  try {
+    const I = loadModule()._internal;
+    const data = await I.fetchChangelog('https://a.example/', ['https://b.example/']);
+    assert.ok(data && data['0.7.0']);
+    assert.strictEqual(calls.length, 2);
+
+    const cached = await I.fetchChangelog('https://a.example/', ['https://b.example/']);
+    assert.ok(cached && cached['0.7.0']);
+    assert.strictEqual(calls.length, 2);
+
+    global.fetch = async () => { throw new Error('network down'); };
+    assert.strictEqual(await I.fetchChangelog('https://c.example/', []), null);
+
+    global.fetch = async () => ({ ok: true, status: 200, text: async () => 'not-json' });
+    assert.strictEqual(await I.fetchChangelog('https://d.example/', []), null);
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('检查更新弹窗：仅传 changelog 时渲染更新内容区块', async () => {
+  let opened = null;
+  let clickHandler = null;
+  let closed = false;
+  global.CX = {
+    openDialog(o) {
+      opened = o;
+      return {
+        mask: {
+          addEventListener(type, fn) { if (type === 'click') clickHandler = fn; },
+          querySelector() { return null; }
+        },
+        close() { closed = true; }
+      };
+    }
+  };
+  try {
+    const hot = loadModule();
+    const p = hot._internal.showActionDialog({
+      title: '发现新版本 v0.7.1', desc: '说明', confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok',
+      changelog: { data: { '0.7.1': { new: ['x'] } }, current: '0.7.0', latest: '0.7.1', inline: 'between' }
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(opened.html.indexOf('data-hot-cl') >= 0);
+    assert.ok(opened.html.indexOf('历史版本') >= 0);
+    clickHandler({ target: { getAttribute(k) { return k === 'data-hot' ? 'confirm' : null; }, parentNode: null } });
+    assert.strictEqual(await p, 'ok');
+    assert.strictEqual(closed, true);
+
+    opened = null;
+    closed = false;
+    const p2 = hot._internal.showActionDialog({
+      title: '检查更新', desc: '已是最新', confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(opened.html.indexOf('data-hot-cl') < 0);
+    assert.ok(opened.html.indexOf('历史版本') < 0);
+    clickHandler({ target: { getAttribute(k) { return k === 'data-hot' ? 'confirm' : null; }, parentNode: null } });
+    assert.strictEqual(await p2, 'ok');
+  } finally {
+    delete global.CX;
+  }
+});
