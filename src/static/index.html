@@ -260,6 +260,9 @@
     <script src="js/sponsor-schedule.js"></script>
   <script src="js/sponsor-core.js"></script>
     <script src="js/usage-stats-core.js"></script>
+    <!-- 构建注入统一热更配置（main.py 替换），供热更客户端读取 -->
+    <script>/* CX_HOT_INJECT */</script>
+    <script src="js/shared/hot-update.js"></script>
     <script src="js/webdav-presets.js"></script>
     <script src="js/data-manager/dm-shared.js"></script>
     <script src="js/data-manager/dm-storage.js"></script>
@@ -458,7 +461,7 @@
         './js/scripture-popup/sp-shared.js','./js/scripture-popup/sp-dom.js','./js/scripture-popup/sp-render.js','./js/scripture-popup/sp-events.js','./js/scripture-popup/sp-annotate.js','./js/scripture-popup/sp-init.js',
         './js/nav-stack/nav-back.js','./js/nav-stack/nav-float-bar.js','./js/bible-dict.js','./js/highlight/highlight-shared.js','./js/highlight/highlight-core.js','./js/highlight/highlight-apply.js','./js/highlight/highlight-crud.js','./js/highlight/highlight-ui.js','./js/highlight/highlight-events.js','./js/bookmark.js',        './js/export/export-core.js','./js/sync/sync-shared.js','./js/sync/book-convert.js','./js/export/export-book.js','./js/sync/sync-data-collect.js','./js/sync/sync-core.js','./js/sync/lan-sync-qr.js','./js/sync/lan-sync.js','./js/sync/lan-sync-panel.js','./js/sync/lan-sync-webrtc.js','./js/sync/lan-sync-webrtc-ui.js','./js/sync/sync-webdav.js','./js/sync/sync-webdav-trigger.js','./js/sync/data-sync-page.js','./js/export/export-pdf-annotated.js','./js/note-summary.js',
         './js/resource-pack/rp-shared.js','./js/resource-pack/rp-dialogs.js','./js/resource-pack/rp-import.js','./js/data-manager/dm-shared.js','./js/data-manager/dm-storage.js','./js/data-manager/dm-index.js','./js/data-manager/dm-download.js','./js/data-manager/dm-book-ops.js','./js/data-manager/dm-update.js','./js/data-manager/dm-api.js','./js/data-manager/dm-pack-download.js','./js/background-download.js',
-        './js/remote-config.js','./js/sponsor-schedule.js','./js/sponsor-core.js','./js/usage-stats-core.js','./js/webdav-presets.js','./js/app-lifecycle.js','./js/image-utils.js',
+        './js/remote-config.js','./js/sponsor-schedule.js','./js/sponsor-core.js','./js/usage-stats-core.js','./js/shared/hot-update.js','./js/webdav-presets.js','./js/app-lifecycle.js','./js/image-utils.js',
         './js/import-manager/import-shared.js','./js/import-manager/import-file-picker.js','./js/import-manager/import-txt.js',
         './js/import-manager/import-epub.js','./js/import-manager/import-epub-style.js','./js/import-manager/import-html-converter.js',
         './js/import-manager/import-markdown.js','./js/import-manager/import-pdf.js','./js/import-manager/import-storage.js',
@@ -525,7 +528,12 @@
     window.BK._forceNetwork = false;
     window.BK.shouldAllowNetworkRequest = function() {
         if (window.BK._forceNetwork) return true;
-        try { return localStorage.getItem('bk_auto_check_update') === '1'; } catch(e) { return false; }
+        try {
+            if (window.CXHotUpdate && typeof window.CXHotUpdate.getAutoCheckSetting === 'function') {
+                return window.CXHotUpdate.getAutoCheckSetting();
+            }
+            return localStorage.getItem('bk_auto_check_update') === '1';
+        } catch(e) { return false; }
     };
     window.BK.withNetworkAllowed = async function(fn) {
         // ⚠️ 并发注意：全局 _forceNetwork 在 finally 中重置，并发调用可能提前重置
@@ -982,8 +990,8 @@
         // 更新：写新桶 bk-data-{newVersion}，全量成功后删除所有其它 bk-data-* 桶——切换桶
         //       中途断网/失败则旧桶完好不动，下次重试
         function install(mode, onProgress, version) {
-            // 热更容器内由 ContentUpdate 管理内容，旧 PWA 全量缓存不再参与
-            if (window.__CX_HOT_CONTAINER__) {
+            // v3 统一热更：旧 PWA 全量缓存不再参与，由 CXHotUpdate 按需更新
+            if (window.CXHotUpdate) {
                 return Promise.resolve({ ok: 0, total: 0, failed: 0, skipped: true, hot: true });
             }
             // 1. 确定版本号
@@ -1055,7 +1063,7 @@
         // 首次安装自动弹进度框；有新版本时只弹 toast，由用户自主选择是否更新
         // 受"自动检查更新"开关控制：关闭时不在启动时发起网络请求（首次安装除外）
         function checkOnStartup(){
-            if (window.__CX_HOT_CONTAINER__) return;
+            if (window.CXHotUpdate) return;
             var isPwa = BK_ENV.isStandalone && !BK_ENV.isCapacitorApp && ('caches' in window);
             if(!isPwa) return;
             var local = getLocalVersion();
@@ -1332,6 +1340,7 @@
     window.showMandatoryInstallDialog=showMandatoryInstallDialog;
 
     function checkPwaStartupCache(){
+        if(window.CXHotUpdate)return;
         if(window.__bkUpdateInProgress)return;
         // ★ 清理数据后重建缓存：无条件触发安装进度条（跟初次安装一样）
         try{var _recache=sessionStorage.getItem('bk_recache_after_clear')==='1';}catch(e){var _recache=false;}
@@ -1421,74 +1430,38 @@
     }
 
     // 注册 Service Worker（非 Capacitor 原生环境）
-    if('serviceWorker' in navigator && !window.__CX_HOT_CONTAINER__){
+    // v3 统一热更：版本检查与内容缓存由 CXHotUpdate 管理，旧 PWA 全量缓存流程停用
+    if('serviceWorker' in navigator){
         var _isNativeApp=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
-        if(_isNativeApp){
-            // ★ APK 首次打开：内置全部资源数据，无需也不应弹缓存进度框或重建数据桶。
-            //   仅静默记录远端版本号（供 APK 更新判断），不做任何缓存。
-            //   仍受"自动检查更新"开关控制：关闭时不发起网络请求。
-            if('caches' in window){
-                var _capVer=null;try{_capVer=localStorage.getItem('bk_pwa_version');}catch(e){}
-                if(_capVer && !(window.BK&&window.BK.shouldAllowNetworkRequest&&window.BK.shouldAllowNetworkRequest())){
-                    // 关闭自动检查更新且已有版本：跳过联网
-                } else {
-                    fetch('./version.json?t='+Date.now(),{cache:'no-store'})
-                        .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-                        .then(function(v){
-                            var _ver=v.version||v.apk_version||'';
-                            if(_ver)try{localStorage.setItem('bk_pwa_version',_ver);}catch(e){}
-                        })
-                        .catch(function(){/* 离线时跳过 */});
-                }
-            }
-        } else {
-        // ★ 清理数据后重建缓存：不等 SW 注册/激活，立刻进入重建流程。
-        //   旧逻辑要等 navigator.serviceWorker.ready —— 清理数据时 SW 刚被注销，
-        //   ready 要等新 SW 安装 + 全量预缓存（数百个 URL，数秒到数十秒），
-        //   用户看到的就是"点了清理数据，过好几秒才弹缓存进度条"。
-        //   重建进度框自己的请求带 cache:'no-cache'，不依赖 SW 接管，可以先跑。
-        var _recacheAtBoot=false;
-        try{_recacheAtBoot=sessionStorage.getItem('bk_recache_after_clear')==='1';}catch(e){}
-        if(_recacheAtBoot){
-            try{checkPwaStartupCache();}catch(e){console.warn('[PWA] 清理数据后重建缓存启动失败:',e&&e.message);}
-        }
-        navigator.serviceWorker.register('./sw.js').then(function(reg){
-            // ★ 仅在开启自动检查更新时主动检查 SW 更新
-            if(window.BK&&window.BK.shouldAllowNetworkRequest&&window.BK.shouldAllowNetworkRequest()) reg.update().catch(function(){});
-            reg.addEventListener('updatefound',function(){
-                var nw=reg.installing;
-                if(nw)nw.addEventListener('statechange',function(){
-                    if(nw.state==='installed'&&navigator.serviceWorker.controller){
-                        // 存储等待中的 SW，供更新对话框控制激活时机
-                        window.__bkSwWaiting=nw;
-                        checkPendingSwBuild(reg);
+        if(!_isNativeApp){
+            navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(function(reg){
+                // 主动检查 SW 更新受统一自动检查开关控制；关闭时跳过 reg.update()
+                try {
+                    if (window.CXHotUpdate && typeof window.CXHotUpdate.getAutoCheckSetting === 'function') {
+                        if (!window.CXHotUpdate.getAutoCheckSetting()) return;
                     }
+                } catch(e) {}
+                reg.update().catch(function(){});
+                reg.addEventListener('updatefound',function(){
+                    var nw=reg.installing;
+                    if(nw)nw.addEventListener('statechange',function(){
+                        if(nw.state==='installed'&&navigator.serviceWorker.controller)nw.postMessage({type:'SKIP_WAITING'});
+                    });
                 });
+                return navigator.serviceWorker.ready;
+            }).catch(function(e){console.error('[SW]',e);});
+            var refreshing=false;
+            navigator.serviceWorker.addEventListener('controllerchange',function(){
+                if(refreshing)return;
+                if(window.__bkUpdateInProgress)return;
+                if(window.__bkSwRefreshing)return;
+                var isNative=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
+                if(isNative)return;
+                refreshing=true;window.location.reload();
             });
-            return navigator.serviceWorker.ready.then(function(){ return reg; });
-        }).then(function(reg){
-            // 上一轮会话就已经装好的等待中 SW：之前只在 updatefound 里记录，
-            // 会漏掉「新 SW 早在本次启动前就 waiting」的情况，更新对话框就拿不到它。
-            if(reg&&reg.waiting&&!window.__bkSwWaiting)window.__bkSwWaiting=reg.waiting;
-            // SW 迁移出的安装包先对齐本地版本记录，避免误判「有新版本」再下一遍整包
-            reconcileBundleRecord().then(function(){
-                // recache 场景已在启动时立即触发，不重复执行
-                if(!_recacheAtBoot) checkPwaStartupCache();
-                // 方案B：应用资源只由进度条安装，SW 更新本身不再带代码；
-                // 因此「有等待中的新 SW」= 有新构建可用，需要提示用户安装。
-                checkPendingSwBuild(reg);
-            });
-        }).catch(function(e){console.error('[SW]',e);});
-        var refreshing=false;
-        navigator.serviceWorker.addEventListener('controllerchange',function(){
-            if(refreshing)return;
-            if(window.__bkUpdateInProgress)return;
-            if(window.__bkSwRefreshing)return;
-            var isNative=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
-            if(isNative)return;
-            refreshing=true;window.location.reload();
-        });
-        } // end else (non-native)
+        } else {
+            // v3：原生环境由 HotUpdatePlugin + CXHotUpdate 管理，不再填充 WebView Cache
+        }
     }
 
     // 主页 PWA/清理功能委托（供 theme-toggle.js 调用）
@@ -1499,7 +1472,6 @@
     function clearAllCachesAndMemory(opts){
         opts=opts||{};
         var goHome=function(){
-            try{sessionStorage.setItem('bk_recache_after_clear','1');}catch(e){}
             try{window.history.replaceState(null,'',window.location.pathname);}catch(e){}
             window.location.reload();
         };

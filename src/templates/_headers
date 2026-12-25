@@ -38,19 +38,8 @@
 /zl-data/*
   Cache-Control: no-cache, no-store, must-revalidate
 
-# 热更：壳 / 内容发布协议（按版本哈希寻址，清单不缓存 + 跨域）
-/shell/*
-  Cache-Control: no-store
-  Access-Control-Allow-Origin: *
-
-/content/*
-  Cache-Control: no-store
-  Access-Control-Allow-Origin: *
-
-/app/sw.js
-  Cache-Control: no-cache, no-store, must-revalidate
-
-/app/boot-meta.json
+# 统一热更 v3：热更发布元数据与文件不缓存 + 跨域
+/hot/*
   Cache-Control: no-store
   Access-Control-Allow-Origin: *
 

@@ -65,7 +65,6 @@ src/static/zl-data/
 
 # Output
 output/
-output-boot/
 deploy-staging/
 
 # Temporary downloads

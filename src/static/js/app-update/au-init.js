@@ -72,7 +72,7 @@
     // ── 静默后台检查更新 ────────────────────────────────────────────
     AppUpdate.silentCheckUpdate = async function() {
         // 热更容器：自动检查由 CXHotUpdate.checkForUpdates 统一管理，不再重复请求
-        if (window.__CX_HOT_CONTAINER__) return;
+        if (window.CXHotUpdate) return;
         if (window.__BK_LOCAL_DEV__) return;
         if (this._configReady) { await this._configReady; this._configReady = null; }
         try { if (sessionStorage.getItem('bk_update_toast_shown')) return; } catch(e) {}
@@ -177,6 +177,9 @@
     (function() {
         // ★ 启动时立即应用本地缓存的 sponsor_enabled（避免远程配置未返回时按钮闪烁）
         AppUpdate.applyCachedSponsor();
+
+        // v3 统一热更：自动检查与更新提示由 CXHotUpdate 接管
+        if (window.CXHotUpdate) return;
 
         var isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
         if (isCapacitor) return;

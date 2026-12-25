@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+"""热更发布脚本（build_hot_release.py / bump_version.py）单元测试。"""
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import sys
+
+if os.path.join(ROOT, 'scripts') not in sys.path:
+    sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+
+import build_hot_release as bhr  # noqa: E402
+
+
+def _write(path, content=b'x'):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(content if isinstance(content, bytes) else content.encode('utf-8'))
+
+
+def _write_json(path, data):
+    _write(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+class VersionTests(unittest.TestCase):
+    def test_parse_and_base_line(self):
+        self.assertEqual(bhr.parse_version('0.6.7'), (0, 6, 7))
+        self.assertEqual(bhr.base_line('0.6.7'), '0.6')
+        self.assertEqual(bhr.base_line('1.10.3'), '1.10')
+        with self.assertRaises(ValueError):
+            bhr.parse_version('1.0')
+
+    def test_bump_sg_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_json(os.path.join(tmp, 'package.json'), {'name': 'sg', 'version': '0.6.7'})
+            r = bhr.bump_version(tmp, 'sg', 'hot')
+            self.assertEqual(r['new'], '0.6.8')
+            with open(os.path.join(tmp, 'package.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['version'], '0.6.8')
+            r = bhr.bump_version(tmp, 'sg', 'apk')
+            self.assertEqual(r['new'], '0.7.0')
+
+    def test_bump_bible_updates_both_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_json(os.path.join(tmp, 'app_config.json'), {'version': '1.0.5', 'app_id': 'x'})
+            _write_json(os.path.join(tmp, 'package.json'), {'version': '1.0.5'})
+            r = bhr.bump_version(tmp, 'bible', 'hot')
+            self.assertEqual(r['new'], '1.0.6')
+            self.assertEqual(sorted(r['changed']), ['app_config.json', 'package.json'])
+            for name in ('app_config.json', 'package.json'):
+                with open(os.path.join(tmp, name), encoding='utf-8') as f:
+                    self.assertEqual(json.load(f)['version'], '1.0.6')
+
+    def test_bump_cx_only_app_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_json(os.path.join(tmp, 'app_config.json'), {'version': '1.6.6'})
+            _write_json(os.path.join(tmp, 'package.json'), {'version': '1.0.0'})
+            r = bhr.bump_version(tmp, 'cx', 'apk')
+            self.assertEqual(r['new'], '1.7.0')
+            self.assertEqual(r['changed'], ['app_config.json'])
+            with open(os.path.join(tmp, 'package.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['version'], '1.0.0')
+
+
+class ManifestTests(unittest.TestCase):
+    def _build(self, ns, files, version='1.0.0', config_yaml=None, packs=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = os.path.join(tmp.name, ns)
+        out = os.path.join(root, 'output')
+        for rel, content in files.items():
+            _write(os.path.join(out, *rel.split('/')), content)
+        _write_json(os.path.join(root, 'app_config.json'), {'version': version})
+        _write_json(os.path.join(root, 'package.json'), {'version': version})
+        if config_yaml:
+            _write(os.path.join(root, 'config.yaml'), config_yaml)
+        if packs is not None:
+            _write_json(os.path.join(out, 'resource-packs.json'), packs)
+        return root, out
+
+    def _manifest(self, root, ns, out):
+        result = bhr.build_hot_release(root, ns, out)
+        with open(os.path.join(out, 'hot', 'manifest.json'), encoding='utf-8') as f:
+            manifest = json.load(f)
+        with open(os.path.join(out, 'hot', 'release.json'), encoding='utf-8') as f:
+            release = json.load(f)
+        return result, manifest, release
+
+    def test_sg_excludes_big_resources_and_metadata(self):
+        root, out = self._build('sg', {
+            'index.html': 'a',
+            'js/app.js': 'b',
+            'songs/index.json': 'c',
+            'jianpu/letter.json': 'd',
+            'resource-packs/big.zip': 'e',
+            'hot/old-manifest.json': 'f',
+            'version.json': '{}',
+            'functions/worker.js': 'g',
+        }, version='0.6.7')
+        result, manifest, release = self._manifest(root, 'sg', out)
+        paths = [item['path'] for item in manifest['files']]
+        self.assertEqual(paths, ['index.html', 'jianpu/letter.json', 'js/app.js', 'songs/index.json'])
+        self.assertEqual(manifest['schema'], 1)
+        self.assertEqual(manifest['app'], 'sg')
+        self.assertEqual(manifest['version'], '0.6.7')
+        self.assertEqual(release['schema'], 1)
+        self.assertEqual(release['baseLine'], '0.6')
+        self.assertEqual(release['minBase'], '0.6')
+        self.assertEqual(release['version'], '0.6.7')
+        raw = open(os.path.join(out, 'hot', 'manifest.json'), 'rb').read()
+        self.assertEqual(release['manifest']['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(release['manifest']['size'], len(raw))
+        self.assertEqual(result['fileCount'], 4)
+        expected_total = sum(len(v) for k, v in {
+            'index.html': 'a', 'jianpu/letter.json': 'd', 'js/app.js': 'b', 'songs/index.json': 'c'
+        }.items())
+        self.assertEqual(manifest['totalSize'], expected_total)
+        for item in manifest['files']:
+            self.assertEqual(len(item['sha256']), 64)
+
+    def test_bible_excludes_other_translations_and_parsing(self):
+        root, out = self._build('bible', {
+            'index.html': 'a',
+            'data/bible/01.json': 'main',
+            'data/bible/zh-cuv/01.json': 'other',
+            'data/parsing/01.json': 'parsing',
+            'data/bible-versions.json': 'meta',
+            'speedtest.bin': 'speed',
+            'js/app.js': 'b',
+        }, version='1.0.5')
+        _, manifest, _ = self._manifest(root, 'bible', out)
+        paths = [item['path'] for item in manifest['files']]
+        self.assertEqual(paths, ['data/bible-versions.json', 'data/bible/01.json', 'index.html', 'js/app.js'])
+
+    def test_cx_excludes_packed_and_old_trainings(self):
+        root, out = self._build('cx', {
+            'index.html': 'a',
+            'data/x.json': 'b',
+            'resource-packs/rp.zip': 'c',
+            'data-sql/x.db': 'd',
+            'resource-packs.json': '{}',
+            'trainings.json': '[]',
+            '2026-06/2026-06/a.json': 'latest-packed',
+            '2026-05/2026-05/a.json': 'keep',
+            '2025-01/2025-01/a.json': 'old',
+        }, version='1.6.6', config_yaml='max_latest_trainings: 2\n', packs={
+            'packs': [{'trainings': [{'path': '2026-06'}]}]
+        })
+        _, manifest, _ = self._manifest(root, 'cx', out)
+        paths = [item['path'] for item in manifest['files']]
+        self.assertIn('2026-05/2026-05/a.json', paths)
+        self.assertNotIn('2025-01/2025-01/a.json', paths)
+        self.assertNotIn('2026-06/2026-06/a.json', paths)
+        self.assertNotIn('resource-packs/rp.zip', paths)
+        self.assertNotIn('data-sql/x.db', paths)
+        self.assertIn('resource-packs.json', paths)
+        self.assertIn('trainings.json', paths)
+        self.assertIn('data/x.json', paths)
+
+    def test_books_only_keeps_index_and_manifests_under_zl_data(self):
+        root, out = self._build('books', {
+            'index.html': 'a',
+            'data/bible.json': 'b',
+            'books/b.json': 'c',
+            'zl-data/books-index.json': '{}',
+            'zl-data/manifests/series.json': '{}',
+            'zl-data/books/one.json': 'big',
+            'zl-data/packs/p.zip': 'big',
+            'zl-data/release.json': '{}',
+            'release.json': '{}',
+            'js/app.js': 'd',
+        }, version='0.6.4')
+        _, manifest, _ = self._manifest(root, 'books', out)
+        paths = [item['path'] for item in manifest['files']]
+        self.assertIn('zl-data/books-index.json', paths)
+        self.assertIn('zl-data/manifests/series.json', paths)
+        self.assertIn('data/bible.json', paths)
+        self.assertIn('books/b.json', paths)
+        self.assertNotIn('zl-data/books/one.json', paths)
+        self.assertNotIn('zl-data/packs/p.zip', paths)
+        self.assertNotIn('release.json', paths)
+
+    def test_prune_apk_matches_manifest_exclusions(self):
+        root, out = self._build('books', {
+            'index.html': 'a',
+            'js/app.js': 'b',
+            'zl-data/books-index.json': '{}',
+            'zl-data/manifests/series.json': '{}',
+            'zl-data/books/one.json': 'big',
+            'app/old.html': 'old',
+            'content/old.json': 'old',
+            'shell/old.html': 'old',
+            'shell-meta.json': 'old',
+            'version.json': '{}',
+        }, version='0.6.4')
+        self._manifest(root, 'books', out)
+        removed = bhr.prune_output_for_apk(root, 'books', out)
+        self.assertIn('zl-data/books/', removed)
+        self.assertIn('app/', removed)
+        self.assertIn('content/', removed)
+        self.assertIn('shell/', removed)
+        self.assertTrue(os.path.isfile(os.path.join(out, 'index.html')))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'hot', 'manifest.json')))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'hot', 'release.json')))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'zl-data', 'books-index.json')))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'zl-data', 'manifests', 'series.json')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'zl-data', 'books')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'app')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'shell-meta.json')))
+
+    def test_cleanup_legacy_output(self):
+        root, out = self._build('sg', {'index.html': 'a'}, version='0.6.7')
+        for rel in ('app/index.html', 'content/release.json', 'shell/release.json', 'shell-meta.json'):
+            _write(os.path.join(out, *rel.split('/')), 'old')
+        removed = bhr.cleanup_legacy_output(root, out)
+        self.assertEqual(sorted(removed), sorted(['app/', 'content/', 'shell/', 'shell-meta.json']))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'index.html')))
+
+    def test_web_legacy_app_compat_written_and_pruned_for_apk(self):
+        root, out = self._build('sg', {
+            'index.html': 'a',
+            'js/app.js': 'b',
+        }, version='0.6.7')
+        result, manifest, _ = self._manifest(root, 'sg', out)
+        paths = [item['path'] for item in manifest['files']]
+        self.assertNotIn('app/index.html', paths)
+        self.assertNotIn('app/sw.js', paths)
+        self.assertEqual(sorted(result['legacyCompat']), ['app/index.html', 'app/sw.js'])
+        old_index = open(os.path.join(out, 'app', 'index.html'), encoding='utf-8').read()
+        self.assertIn('location.replace', old_index)
+        self.assertIn('../', old_index)
+        old_sw = open(os.path.join(out, 'app', 'sw.js'), encoding='utf-8').read()
+        self.assertIn('unregister', old_sw)
+        self.assertIn('caches.keys', old_sw)
+        removed = bhr.prune_output_for_apk(root, 'sg', out)
+        self.assertIn('app/', removed)
+        self.assertFalse(os.path.exists(os.path.join(out, 'app')))
+        self.assertTrue(os.path.isfile(os.path.join(out, 'hot', 'release.json')))
+
+    def test_manifest_is_deterministic(self):
+        root, out = self._build('sg', {
+            'z.json': 'z',
+            'a.json': 'a',
+            'm/b.json': 'b',
+        }, version='0.6.7')
+        _, m1, r1 = self._manifest(root, 'sg', out)
+        _, m2, r2 = self._manifest(root, 'sg', out)
+        self.assertEqual(m1, m2)
+        self.assertEqual(r1['manifest'], r2['manifest'])
+        self.assertEqual([f['path'] for f in m1['files']], ['a.json', 'm/b.json', 'z.json'])
+
+
+if __name__ == '__main__':
+    unittest.main()

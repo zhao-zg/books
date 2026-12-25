@@ -4,8 +4,7 @@
    * 加载全局索引 books-index.json
    * 策略：**缓存优先**（离线可用优先）。有缓存就直接用，不发任何网络请求；
    *       只有「没有缓存」（首次安装）才必须联网拉取。
-   *       数据更新走显式入口：设置页「检查更新」→ checkIndexUpdate()，
-   *       或开启「自动检查更新」后的静默探测（shouldAllowNetworkRequest 门控）。
+   *       数据更新走显式入口：设置页「检查更新」→ checkIndexUpdate()。
    * 返回 { series: [...], books: [...] }
    */
   function loadIndex() {
@@ -14,7 +13,6 @@
       if (cached && (cached.books || []).length) {
         _cachedIndex = cached;
         console.log('[DataManager] 使用缓存索引（' + ((cached.books || []).length) + ' 本书）');
-        _silentCheckUpdate();
         return cached;
       }
       // 无缓存 / 空缓存：首次启动必须联网。优先走 release.json 哈希链；
@@ -73,34 +71,6 @@
   }
 
   /**
-   * 后台静默检查索引更新，有新版本则自动拉取
-   */
-  function _silentCheckUpdate() {
-    if (win.__BK_LOCAL_DEV__) return;
-    // 热更容器：自动检查由 CXHotUpdate.checkForUpdates 统一管理，不再重复请求/静默应用
-    if (win.__CX_HOT_CONTAINER__) return;
-    // ★ 未开启自动检查更新时，跳过网络请求
-    if (!(win.BK && win.BK.shouldAllowNetworkRequest && win.BK.shouldAllowNetworkRequest())) return;
-    if (typeof autoCheckDataUpdates !== 'function') return;
-    autoCheckDataUpdates({ throttle: true })
-      .catch(function (e) {
-        console.warn('[data-manager] 静默更新检查失败', e);
-        // ★ 静默检查失败：清理竞速缓存，下次请求重新竞速
-        if (win.BK && win.BK.RaceFastest) {
-          win.BK.RaceFastest.invalidateVersion();
-        }
-        // 保留"静默不弹窗"语义；离线时尝试展示已有离线提示条
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          var banner = document.getElementById('bkOfflineBanner');
-          if (banner) {
-            banner.hidden = false;
-            banner.classList.add('bk-offline-visible');
-          }
-        }
-      });
-  }
-
-  /**
    * 获取已缓存的索引（同步）
    */
   function getCachedIndex() {
@@ -110,7 +80,7 @@
   /**
    * 手动检查数据更新（设置页「检查更新」/ 重新缓存流程调用）。
    *
-   * 这是**唯一**会主动联网刷新索引的入口（另外就是开启「自动检查更新」后的静默探测）。
+   * 这是**唯一**会主动联网刷新索引的入口。
    * 发现新版本时：切换 BK_DATA_VERSION → 拉新索引 → 派发 zl:index-updated。
    * 返回 { needUpdate, updated, remoteVersion, localVersion }
    */

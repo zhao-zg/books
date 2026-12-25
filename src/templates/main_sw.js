@@ -22,6 +22,53 @@
 
 const CACHE_NAME = 'bk-main';
 const DATA_CACHE_PREFIX = 'bk-data-';
+const HOT_META_CACHE = 'hot-meta';
+const HOT_META_KEY = 'https://hot.local/meta';
+let _hotMetaCache = null;
+let _hotMetaLoadedAt = 0;
+
+async function readHotMeta(force) {
+  if (!force && _hotMetaCache && (Date.now() - _hotMetaLoadedAt) < 2000) return _hotMetaCache;
+  try {
+    const cache = await caches.open(HOT_META_CACHE);
+    const res = await cache.match(HOT_META_KEY);
+    _hotMetaCache = res ? await res.json() : null;
+  } catch (e) { _hotMetaCache = null; }
+  _hotMetaLoadedAt = Date.now();
+  return _hotMetaCache;
+}
+
+function activeHotCacheFromMeta(meta) {
+  if (meta && meta.app && meta.activeVersion) return 'hot-' + meta.app + '-' + meta.activeVersion;
+  return '';
+}
+
+/** 当前激活的统一热更桶（hot-<app>-<version>）优先查找；目录请求兼容 index.html 别名 */
+async function matchHotCache(request, normalizedUrl) {
+  const meta = await readHotMeta();
+  const hotName = activeHotCacheFromMeta(meta);
+  if (!hotName) return null;
+  const candidates = [];
+  if (normalizedUrl) candidates.push(normalizedUrl);
+  if (request) candidates.push(request);
+  try {
+    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    if (path.endsWith('/')) candidates.push(url.origin + path + 'index.html');
+    else if (path.endsWith('/index.html')) candidates.push(url.origin + path.slice(0, -10));
+  } catch (e) {}
+  try {
+    const cache = await caches.open(hotName);
+    for (const cand of candidates) {
+      try {
+        const hit = await cache.match(cand);
+        if (hit) return hit;
+      } catch (e) {}
+    }
+  } catch (e) {}
+  return null;
+}
+
 // SW 迁移老用户时专用的安装包前缀：与老页面进度条写入的 bk-data-* 隔离，
 // 避免老页面安装过程中的 preClean/deleteOldBuckets 把正在迁移的包删掉。
 const STAGE_BUNDLE_PREFIX = 'bk-bundle-';
@@ -358,7 +405,9 @@ self.addEventListener('fetch', event => {
     // 避免：超时/缓存旧数据/CORS 错误被吞掉/取消下载不生效等问题。
     const requestUrl = new URL(request.url);
     if (requestUrl.origin !== self.location.origin) return;
-    // PWA 引导壳部署在 /app/（引导 SW scope），业务 SW 不得拦截
+    // 统一热更发布文件（release/manifest）始终走网络，不缓存
+    if (requestUrl.pathname.indexOf('/hot/') !== -1) return;
+    // PWA 旧引导壳部署在 /app/（引导 SW scope），业务 SW 不得拦截
     if (/(^|\/)app(\/|$)/.test(requestUrl.pathname)) return;
 
     const normalizedUrl = normalizeUrl(request.url);
@@ -424,15 +473,21 @@ self.addEventListener('fetch', event => {
     // 因此不会被命中，页面在整个安装期间继续用旧包（切换是原子的）。
     event.respondWith((async () => {
       try {
-        // 1. 应用安装包优先（bk-data-*，取版本最高且有完成标记的包）
+        // 1. 统一热更桶优先（用户确认后激活的 hot-<app>-<version>）
         let cached = null;
         try {
-          const bundle = await getActiveBundle();
-          if (bundle) {
-            cached = (await bundle.cache.match(request)) || (await bundle.cache.match(normalizedUrl));
-          }
+          cached = await matchHotCache(request, normalizedUrl);
         } catch (e) {}
-        // 2. 运行时缓存（bk-main：图片 / 字体 / 按需资源）
+        // 2. 应用安装包（bk-data-*，取版本最高且有完成标记的包）
+        if (!cached) {
+          try {
+            const bundle = await getActiveBundle();
+            if (bundle) {
+              cached = (await bundle.cache.match(request)) || (await bundle.cache.match(normalizedUrl));
+            }
+          } catch (e) {}
+        }
+        // 3. 运行时缓存（bk-main：图片 / 字体 / 按需资源）
         if (!cached) {
           cached = await caches.match(request) || await caches.match(normalizedUrl);
         }
@@ -484,6 +539,8 @@ self.addEventListener('fetch', event => {
         // ★ 伪装页污染的缓存条目不作为兑底
         if (request.mode === 'navigate') {
           try {
+            const hotFallback = await matchHotCache(request, normalizedUrl);
+            if (hotFallback && !(await _isDisguiseHtml(hotFallback))) return hotFallback;
             const fallback = await caches.match('./');
             if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
           } catch (e) {}
@@ -521,6 +578,11 @@ self.addEventListener('message', event => {
   if (event.data.type === 'BK_BUNDLE_UPDATED') {
     invalidateBundle();
     event.waitUntil(getActiveBundle());
+  }
+
+  if (event.data.type === 'HOT_META_CHANGED') {
+    _hotMetaCache = null;
+    _hotMetaLoadedAt = 0;
   }
 
   if (event.data.type === 'CLEAR_ALL_CACHES') {

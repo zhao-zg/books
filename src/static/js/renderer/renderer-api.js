@@ -226,7 +226,13 @@
       // 高级开关初始化
       if (canUpdate) {
         var ac0 = document.getElementById('meAutoCheckToggle');
-        if (ac0) { try { ac0.checked = localStorage.getItem('bk_auto_check_update') === '1'; } catch (e) {} }
+        if (ac0) {
+          try {
+            ac0.checked = (win.CXHotUpdate && typeof win.CXHotUpdate.getAutoCheckSetting === 'function')
+              ? win.CXHotUpdate.getAutoCheckSetting()
+              : localStorage.getItem('bk_auto_check_update') === '1';
+          } catch (e) {}
+        }
       }
       var dt0 = document.getElementById('meDevToggle');
       if (dt0) { try { dt0.checked = localStorage.getItem('bk_dev_mode') === '1'; } catch (e) {} }
@@ -260,7 +266,7 @@
             } else if (action === 'check-update') {
               // ★ 手动检查更新——临时允许网络请求
               var _doCheck = function() {
-                if (win.__CX_HOT_CONTAINER__ && win.CXHotUpdate && typeof win.CXHotUpdate.checkForUpdates === 'function') {
+                if (win.CXHotUpdate && typeof win.CXHotUpdate.checkForUpdates === 'function') {
                   win.CXHotUpdate.checkForUpdates({ manual: true });
                   return;
                 }
@@ -332,7 +338,15 @@
       if (canUpdate) {
         var ac2 = document.getElementById('meAutoCheckToggle');
         if (ac2) ac2.addEventListener('change', function() {
-          try { if (this.checked) localStorage.setItem('bk_auto_check_update', '1'); else localStorage.removeItem('bk_auto_check_update'); } catch (e) {}
+          try {
+            if (win.CXHotUpdate && typeof win.CXHotUpdate.setAutoCheckSetting === 'function') {
+              win.CXHotUpdate.setAutoCheckSetting(this.checked);
+            } else if (this.checked) {
+              localStorage.setItem('bk_auto_check_update', '1');
+            } else {
+              localStorage.removeItem('bk_auto_check_update');
+            }
+          } catch (e) {}
           try {
             if (win.CXHotUpdate && typeof win.CXHotUpdate.applyAutoCheckSetting === 'function') win.CXHotUpdate.applyAutoCheckSetting();
           } catch (e) {}

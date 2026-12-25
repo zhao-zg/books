@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""统一热更发布清单构建脚本（四端共用）。
+
+设计文档：docs/hot-update-redesign.md
+- 扫描 output/ 下应纳入热更的文件（排除大资源、旧热更目录、version.json、hot/ 自身等）
+- 计算相对路径、大小、sha256
+- 生成 output/hot/manifest.json 与 output/hot/release.json
+- 同一份排除规则用于 APK 打包前裁剪（prune_output_for_apk）
+
+用法：
+  python scripts/build_hot_release.py            # 构建清单（main.py 末尾自动调用）
+  python scripts/build_hot_release.py --prune-apk # 裁剪 output/（仅保留热更文件），用于 cap sync
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from typing import Any, Dict, Iterable, List, Optional, Set
+
+SCHEMA_RELEASE = 1
+SCHEMA_MANIFEST = 1
+
+TRAINING_DIR_RE = re.compile(r'^\d{4}-\d{2}$')
+SEMVER_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$')
+
+APP_CONFIG: Dict[str, Dict[str, Any]] = {
+    'sg': {
+        'name': '诗歌',
+        'version_files': [('package.json', 'version')],
+        'auto_check_default': True,
+        'legacy_auto_key': 'cx_auto_check_update',
+        'legacy_auto_default': True,
+        'site_urls': [
+            'https://sg.1189.dpdns.org/',
+            'https://sg.07170501.xyz/',
+            'https://sg.zhaozg.dpdns.org/',
+            'https://sg.zzgxxx.eu.org/',
+        ],
+    },
+    'bible': {
+        'name': '圣经',
+        'version_files': [('app_config.json', 'version'), ('package.json', 'version')],
+        'auto_check_default': False,
+        'legacy_auto_key': 'cx_auto_check_update',
+        'legacy_auto_default': False,
+        'site_urls': [
+            'https://bible.1189.dpdns.org/',
+            'https://bible.07170501.xyz/',
+        ],
+    },
+    'cx': {
+        'name': '晨兴',
+        'version_files': [('app_config.json', 'version')],
+        'auto_check_default': False,
+        'legacy_auto_key': 'cx_auto_check_update',
+        'legacy_auto_default': False,
+        'site_urls': [
+            'https://cx.1189.dpdns.org/',
+            'https://cx.07170501.xyz/',
+        ],
+    },
+    'books': {
+        'name': '书报',
+        'version_files': [('app_config.json', 'version')],
+        'auto_check_default': False,
+        'legacy_auto_key': 'bk_auto_check_update',
+        'legacy_auto_default': False,
+        'site_urls': [
+            'https://books.1189.dpdns.org/',
+            'https://books.07170501.xyz/',
+        ],
+    },
+}
+
+# 站点部署/服务端文件，不属于客户端热更内容
+GENERIC_EXCLUDE_EXACT = {
+    'version.json',
+    '_headers',
+    '_redirects',
+    '.nojekyll',
+    '.trainings_fingerprint',
+}
+GENERIC_EXCLUDE_PREFIXES = ('hot/', 'functions/', 'app/')
+LEGACY_HOT_DIRS = ('app', 'content', 'shell')
+LEGACY_HOT_FILES = ('shell-meta.json',)
+
+# 旧版 /app/ 范围安装的 PWA 兼容跳转页：新方案已回归根路径，这里引导旧用户回根入口。
+LEGACY_APP_INDEX_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url=../">
+<title>正在进入新版…</title>
+</head>
+<body>
+<p style="text-align:center;margin-top:40px;font-family:sans-serif;">
+正在进入新版，如未自动跳转请<a id="go" href="../">点此进入</a>。
+</p>
+<script>
+(function () {
+  var target = '../' + (location.search || '') + (location.hash || '');
+  if (location.replace) { location.replace(target); }
+})();
+</script>
+</body>
+</html>
+"""
+
+# 旧 /app/sw.js 迁移：自毁式 SW，清理旧缓存、注销自身并让旧页面回到根入口。
+LEGACY_APP_SW_JS = """/* 旧 /app/ scope 引导壳迁移脚本：清理旧缓存并注销自身 */
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (event) {
+  event.waitUntil((async function () {
+    try {
+      var keys = await caches.keys();
+      await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+    } catch (e) {}
+    try { await self.registration.unregister(); } catch (e) {}
+    try {
+      var clients = await self.clients.matchAll({ type: 'window' });
+      for (var i = 0; i < clients.length; i++) {
+        try { clients[i].navigate(clients[i].url.replace(/\\/app(\\/|$)/, '/')); } catch (e) {}
+      }
+    } catch (e) {}
+  })());
+});
+"""
+
+
+def _rel(path: str, root: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, '/')
+
+
+def _read_json(path: str) -> Dict[str, Any]:
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _write_bytes(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(data)
+
+
+def _json_bytes(data: Any) -> bytes:
+    return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_version(version: str) -> tuple[int, int, int]:
+    m = SEMVER_RE.match(str(version or '').strip())
+    if not m:
+        raise ValueError('无法解析版本号: %r（需要 X.Y.Z）' % (version,))
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def base_line(version: str) -> str:
+    major, minor, _ = parse_version(version)
+    return '%d.%d' % (major, minor)
+
+
+def read_project_version(project_root: str, ns: str) -> str:
+    cfg = APP_CONFIG.get(ns)
+    if not cfg:
+        raise ValueError('未知应用: %s' % ns)
+    for rel_path, key in cfg['version_files']:
+        path = os.path.join(project_root, rel_path)
+        if not os.path.isfile(path):
+            continue
+        data = _read_json(path)
+        value = data.get(key)
+        if value:
+            return str(value)
+    raise FileNotFoundError('找不到 %s 的版本文件' % ns)
+
+
+def write_project_version(project_root: str, ns: str, version: str) -> List[str]:
+    cfg = APP_CONFIG.get(ns)
+    if not cfg:
+        raise ValueError('未知应用: %s' % ns)
+    parse_version(version)
+    changed: List[str] = []
+    for rel_path, key in cfg['version_files']:
+        path = os.path.join(project_root, rel_path)
+        if not os.path.isfile(path):
+            continue
+        data = _read_json(path)
+        if data.get(key) == version:
+            continue
+        data[key] = version
+        _write_bytes(path, _json_bytes(data))
+        changed.append(rel_path)
+    if not changed and not any(
+        os.path.isfile(os.path.join(project_root, p)) for p, _ in cfg['version_files']
+    ):
+        raise FileNotFoundError('找不到 %s 的版本文件' % ns)
+    # 确保至少写入第一个存在的版本文件
+    primary = None
+    for rel_path, key in cfg['version_files']:
+        if os.path.isfile(os.path.join(project_root, rel_path)):
+            primary = (rel_path, key)
+            break
+    if primary and primary[0] not in changed:
+        # 值本来就相同，无需写入
+        pass
+    return changed
+
+
+def bump_version(project_root: str, ns: str, kind: str = 'hot') -> Dict[str, Any]:
+    """提升版本号：hot -> patch+1；apk -> minor+1, patch=0。"""
+    if kind not in ('hot', 'apk'):
+        raise ValueError('kind 必须是 hot 或 apk')
+    old = read_project_version(project_root, ns)
+    major, minor, patch = parse_version(old)
+    if kind == 'hot':
+        new = '%d.%d.%d' % (major, minor, patch + 1)
+    else:
+        new = '%d.%d.0' % (major, minor + 1)
+    changed = write_project_version(project_root, ns, new)
+    return {'app': ns, 'old': old, 'new': new, 'kind': kind, 'changed': changed}
+
+
+# ── 大资源排除规则（热更清单与 APK 裁剪共用） ─────────────────────────
+
+
+def _cx_packed_training_paths(output_root: str) -> Set[str]:
+    path = os.path.join(output_root, 'resource-packs.json')
+    if not os.path.isfile(path):
+        return set()
+    try:
+        data = _read_json(path)
+    except Exception:
+        return set()
+    result: Set[str] = set()
+    for pack in data.get('packs') or []:
+        for item in pack.get('trainings') or []:
+            p = str(item.get('path') or '').strip('/')
+            if p:
+                result.add(p.split('/')[0])
+    return result
+
+
+def _cx_latest_training_limit(project_root: str) -> int:
+    cfg = os.path.join(project_root, 'config.yaml')
+    try:
+        with open(cfg, 'r', encoding='utf-8') as f:
+            text = f.read()
+        m = re.search(r'(?m)^\s*max_latest_trainings:\s*(\d+)', text)
+        if m:
+            return int(m.group(1))
+    except OSError:
+        pass
+    return 7
+
+
+def _cx_excluded_training_dirs(output_root: str, project_root: str) -> Set[str]:
+    excluded = set(_cx_packed_training_paths(output_root))
+    try:
+        names = [
+            n for n in os.listdir(output_root)
+            if TRAINING_DIR_RE.match(n) and os.path.isdir(os.path.join(output_root, n))
+        ]
+    except OSError:
+        names = []
+    names.sort(reverse=True)
+    limit = max(0, _cx_latest_training_limit(project_root))
+    excluded.update(names[limit:])
+    return excluded
+
+
+def _build_context(output_root: str, project_root: str, ns: str) -> Dict[str, Any]:
+    ctx: Dict[str, Any] = {}
+    if ns == 'cx':
+        ctx['cx_excluded_trainings'] = _cx_excluded_training_dirs(output_root, project_root)
+    return ctx
+
+
+def is_big_resource(ns: str, rel_path: str, ctx: Dict[str, Any]) -> bool:
+    """该路径是否为大资源（不进热更清单、APK 裁剪删除）。"""
+    parts = rel_path.split('/')
+    top = parts[0]
+    if ns == 'sg':
+        return top == 'resource-packs'
+    if ns == 'bible':
+        if top == 'speedtest.bin':
+            return True
+        if top == 'data':
+            if len(parts) >= 2 and parts[1] == 'parsing':
+                return True
+            # data/bible/<子目录>/... 多译本按需在线下载；仅 data/bible/*.json 主译本进入热更
+            if len(parts) >= 4 and parts[1] == 'bible':
+                return True
+        return False
+    if ns == 'cx':
+        if top in ('resource-packs', 'data-sql'):
+            return True
+        if TRAINING_DIR_RE.match(top):
+            return top in ctx.get('cx_excluded_trainings', set())
+        return False
+    if ns == 'books':
+        if top == 'zl-data':
+            if len(parts) == 1:
+                return True
+            if parts[1] == 'books-index.json':
+                return False
+            if len(parts) >= 2 and parts[1] == 'manifests':
+                return False
+            return True
+        return False
+    return False
+
+
+def _is_generic_excluded(ns: str, rel_path: str) -> bool:
+    if rel_path in GENERIC_EXCLUDE_EXACT:
+        return True
+    for prefix in GENERIC_EXCLUDE_PREFIXES:
+        if rel_path == prefix.rstrip('/') or rel_path.startswith(prefix):
+            return True
+    # books 站点根 release.json 是书籍数据管理器的数据版本清单，不属于客户端热更
+    if ns == 'books' and rel_path == 'release.json':
+        return True
+    return False
+
+
+def is_hot_manifest_excluded(ns: str, rel_path: str, ctx: Dict[str, Any]) -> bool:
+    return _is_generic_excluded(ns, rel_path) or is_big_resource(ns, rel_path, ctx)
+
+
+def is_big_resource_dir(ns: str, rel_dir: str, ctx: Dict[str, Any]) -> bool:
+    """整个目录是否都属于大资源（可整目录删除）。"""
+    rel = rel_dir.rstrip('/') + '/'
+    # books 的 zl-data/ 根目录下还保留了 books-index.json 与 manifests/，不能整目录删除
+    if ns == 'books' and rel == 'zl-data/':
+        return False
+    return is_big_resource(ns, rel, ctx)
+
+
+def iter_output_files(output_root: str) -> Iterable[str]:
+    for dirpath, dirnames, filenames in os.walk(output_root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            yield _rel(full, output_root)
+
+
+def collect_hot_files(project_root: str, ns: str, output_root: Optional[str] = None) -> List[Dict[str, Any]]:
+    output = output_root or os.path.join(project_root, 'output')
+    if not os.path.isdir(output):
+        raise FileNotFoundError('output 目录不存在: %s' % output)
+    ctx = _build_context(output, project_root, ns)
+    files: List[Dict[str, Any]] = []
+    for rel_path in iter_output_files(output):
+        if is_hot_manifest_excluded(ns, rel_path, ctx):
+            continue
+        abs_path = os.path.join(output, *rel_path.split('/'))
+        files.append({
+            'path': rel_path,
+            'sha256': _sha256_file(abs_path),
+            'size': os.path.getsize(abs_path),
+        })
+    files.sort(key=lambda item: item['path'])
+    return files
+
+
+def build_hot_release(
+    project_root: str,
+    ns: str,
+    output_root: Optional[str] = None,
+    version: Optional[str] = None,
+) -> Dict[str, Any]:
+    output = output_root or os.path.join(project_root, 'output')
+    current = version or read_project_version(project_root, ns)
+    line = base_line(current)
+    files = collect_hot_files(project_root, ns, output)
+    manifest = {
+        'schema': SCHEMA_MANIFEST,
+        'app': ns,
+        'version': current,
+        'files': files,
+        'totalSize': sum(item['size'] for item in files),
+    }
+    manifest_bytes = _json_bytes(manifest)
+    manifest_rel = 'hot/manifest.json'
+    manifest_path = os.path.join(output, 'hot', 'manifest.json')
+    _write_bytes(manifest_path, manifest_bytes)
+    release = {
+        'schema': SCHEMA_RELEASE,
+        'app': ns,
+        'version': current,
+        'baseLine': line,
+        'minBase': line,
+        'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'manifest': {
+            'file': manifest_rel,
+            'sha256': hashlib.sha256(manifest_bytes).hexdigest(),
+            'size': len(manifest_bytes),
+        },
+    }
+    release_path = os.path.join(output, 'hot', 'release.json')
+    _write_bytes(release_path, _json_bytes(release))
+    compat = write_legacy_app_compat(output)
+    return {
+        'app': ns,
+        'version': current,
+        'baseLine': line,
+        'manifestPath': manifest_path,
+        'releasePath': release_path,
+        'fileCount': len(files),
+        'totalSize': manifest['totalSize'],
+        'release': release,
+        'legacyCompat': compat,
+    }
+
+
+def cleanup_legacy_output(project_root: str, output_root: Optional[str] = None) -> List[str]:
+    """删除旧热更方案在 output/ 中遗留的 app/content/shell 目录与文件。"""
+    output = output_root or os.path.join(project_root, 'output')
+    removed: List[str] = []
+    for name in LEGACY_HOT_DIRS:
+        path = os.path.join(output, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+            removed.append(name + '/')
+    for name in LEGACY_HOT_FILES:
+        path = os.path.join(output, name)
+        if os.path.isfile(path):
+            os.remove(path)
+            removed.append(name)
+    return removed
+
+
+def write_legacy_app_compat(output_root: str) -> List[str]:
+    """写入旧 /app/ scope PWA 的兼容跳转页与自毁 SW（Web 部署用，APK 裁剪会删除）。"""
+    app_dir = os.path.join(output_root, 'app')
+    os.makedirs(app_dir, exist_ok=True)
+    written = []
+    index_path = os.path.join(app_dir, 'index.html')
+    _write_bytes(index_path, LEGACY_APP_INDEX_HTML.encode('utf-8'))
+    written.append('app/index.html')
+    sw_path = os.path.join(app_dir, 'sw.js')
+    _write_bytes(sw_path, LEGACY_APP_SW_JS.encode('utf-8'))
+    written.append('app/sw.js')
+    return written
+
+
+def prune_output_for_apk(project_root: str, ns: str, output_root: Optional[str] = None) -> List[str]:
+    """按热更大资源排除规则裁剪 output/（APK cap sync 前使用）。
+
+    保留热更清单文件与 hot/release.json、hot/manifest.json、version.json 等运行所需文件。
+    """
+    output = output_root or os.path.join(project_root, 'output')
+    ctx = _build_context(output, project_root, ns)
+    removed: List[str] = []
+    # 先删空/非空大资源目录（按前缀匹配整个目录删除，避免逐个文件）
+    top_dirs: Set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(output):
+        for name in list(dirnames):
+            full = os.path.join(dirpath, name)
+            rel = _rel(full, output)
+            if is_big_resource_dir(ns, rel, ctx):
+                shutil.rmtree(full)
+                removed.append(rel + '/')
+                dirnames.remove(name)
+    for rel_path in list(iter_output_files(output)):
+        if is_big_resource(ns, rel_path, ctx):
+            abs_path = os.path.join(output, *rel_path.split('/'))
+            if os.path.isfile(abs_path):
+                os.remove(abs_path)
+                removed.append(rel_path)
+    removed.extend(cleanup_legacy_output(project_root, output))
+    return removed
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description='构建热更发布清单')
+    parser.add_argument('--app', default=None, help='应用名（sg/bible/cx/books），默认取工程目录名')
+    parser.add_argument('--prune-apk', action='store_true', help='裁剪 output/ 中不进 APK 的大资源')
+    parser.add_argument('--output', default=None, help='output 目录（默认 <project>/output）')
+    parser.add_argument('--project', default=None, help='工程根目录（默认脚本上级目录）')
+    args = parser.parse_args(argv)
+
+    project = os.path.abspath(args.project or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ns = args.app or os.path.basename(project)
+    if ns not in APP_CONFIG:
+        print('未知应用目录: %s（可用 --app 指定）' % ns, file=sys.stderr)
+        return 2
+    output = os.path.abspath(args.output) if args.output else os.path.join(project, 'output')
+    if args.prune_apk:
+        removed = prune_output_for_apk(project, ns, output)
+        print('APK 裁剪完成: %s（删除 %d 项）' % (ns, len(removed)))
+        return 0
+    cleanup_legacy_output(project, output)
+    result = build_hot_release(project, ns, output)
+    print('热更清单生成完成: %s %s files=%d total=%.2fMB manifest=%s' % (
+        ns, result['version'], result['fileCount'],
+        result['totalSize'] / (1024 * 1024), os.path.basename(result['manifestPath']),
+    ))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,0 +1,1522 @@
+(function (global) {
+  'use strict';
+
+  /**
+   * 统一热更引擎（四端共用）
+   * 协议：
+   *   <站点根>/hot/release.json   { schema:1, app, version, baseLine, minBase, builtAt,
+   *                                 manifest:{ file:'hot/manifest.json', sha256, size } }
+   *   <站点根>/hot/<manifest>     { schema:1, app, version, files:[{path,sha256,size}], totalSize }
+   *
+   * 约定：
+   *   - 客户端只请求 release.json 判断版本；用户确认后才拉 manifest 与差异文件。
+   *   - 原生端（Capacitor）版本号 X.Y.Z：X.Y 为安装包基线，Z 为热更号；
+   *     远端基线大于本机基线 → 提示更新安装包；基线相同且 Z 更大 → 热更。
+   *   - PWA 端统一按热更处理（远端版本大于当前版本即可热更）。
+   */
+
+  var VERSION = '2.0.0';
+  var DEFAULT_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+  var FETCH_TIMEOUT = 8000;
+  var LS_AUTO = 'hot_auto_check_update';
+  var LS_LAST = 'hot_last_check';
+  var LS_DISMISS = 'hot_dismissed_version';
+  var HOT_META_CACHE = 'hot-meta';
+  var HOT_META_KEY = 'https://hot.local/meta';
+  var MAX_BASE_URLS = 8;
+
+  // 旧设置键兼容（仅用于首次迁移读取）
+  var LEGACY_AUTO_KEYS = ['cx_auto_check_update', 'bk_auto_check_update'];
+
+  var CFG = (global.__CX_HOT__ && typeof global.__CX_HOT__ === 'object') ? global.__CX_HOT__ : {};
+  var APP = String(CFG.app || 'app');
+  var BUILD_VERSION = String(CFG.version || '0.0.0');
+  var BASE_LINE = String(CFG.baseLine || baseLineOf(BUILD_VERSION));
+  var RELEASE_PATH = String(CFG.releasePath || 'hot/release.json');
+  var AUTO_CHECK_DEFAULT = CFG.autoCheckDefault !== false;
+  var CHECK_INTERVAL = positiveInt(CFG.checkIntervalMs, DEFAULT_CHECK_INTERVAL);
+  var AUTO_DELAY = positiveInt(CFG.autoDelayMs, 1500);
+  var CONCURRENCY = Math.max(1, Math.min(6, parseInt(CFG.concurrency, 10) || 3));
+  var FETCH_TIMEOUT_MS = positiveInt(CFG.fetchTimeoutMs, FETCH_TIMEOUT);
+
+  var adapter = null;
+  var activeTask = null;
+  var currentOperation = null;
+  var autoTimer = null;
+
+  // ---------------------------------------------------------------------------
+  // 基础工具
+  // ---------------------------------------------------------------------------
+
+  function positiveInt(v, fallback) {
+    var n = parseInt(v, 10);
+    return (isFinite(n) && n > 0) ? n : fallback;
+  }
+
+  function readLS(key) {
+    try {
+      if (!global.localStorage) return null;
+      var v = global.localStorage.getItem(key);
+      return v === null || v === undefined ? null : String(v);
+    } catch (e) { return null; }
+  }
+
+  function writeLS(key, value) {
+    try {
+      if (global.localStorage) global.localStorage.setItem(key, String(value));
+    } catch (e) {}
+  }
+
+  function removeLS(key) {
+    try { if (global.localStorage) global.localStorage.removeItem(key); } catch (e) {}
+  }
+
+  function escHtml(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function formatBytes(n) {
+    n = typeof n === 'number' && isFinite(n) && n > 0 ? n : 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+
+  function joinUrl(base, path) {
+    base = String(base || '');
+    if (!/\/$/.test(base)) base += '/';
+    return base + String(path || '').replace(/^\/+/, '');
+  }
+
+  function ensureTrailingSlash(u) {
+    u = String(u || '').trim();
+    if (!u) return '';
+    return /\/$/.test(u) ? u : u + '/';
+  }
+
+  function isSafeRelPath(p) {
+    if (typeof p !== 'string' || !p || p.length > 512) return false;
+    if (p.indexOf('\\') >= 0 || p.indexOf('\u0000') >= 0 || p.charAt(0) === '/') return false;
+    if (/^[a-zA-Z]:/.test(p)) return false;
+    var segs = p.split('/');
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (!seg || seg === '.' || seg === '..') return false;
+      if (/[\u0000-\u001f]/.test(seg)) return false;
+    }
+    return true;
+  }
+
+  function makeCancelError() {
+    var e = new Error('CANCELLED');
+    e.code = 'CANCELLED';
+    return e;
+  }
+
+  function isCancelError(e) {
+    return !!(e && (e.code === 'CANCELLED' || e.name === 'AbortError'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 版本比较
+  // ---------------------------------------------------------------------------
+
+  function parseSemver(v) {
+    if (typeof v !== 'string') return null;
+    var m = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$/.exec(v.trim());
+    if (!m) return null;
+    return { major: parseInt(m[1], 10), minor: parseInt(m[2], 10), patch: parseInt(m[3] || '0', 10) };
+  }
+
+  function compareSemver(a, b) {
+    var pa = parseSemver(a);
+    var pb = parseSemver(b);
+    if (!pa && !pb) return String(a || '') === String(b || '') ? 0 : (String(a || '') < String(b || '') ? -1 : 1);
+    if (!pa) return -1;
+    if (!pb) return 1;
+    if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+    if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+    if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+    return 0;
+  }
+
+  function baseLineOf(v) {
+    var p = parseSemver(v);
+    return p ? (p.major + '.' + p.minor) : String(v || '');
+  }
+
+  function isNativePlatform() {
+    if (CFG.platform === 'android' || CFG.platform === 'ios') return true;
+    if (CFG.platform === 'web') return false;
+    try {
+      var C = global.Capacitor;
+      return !!(C && typeof C.isNativePlatform === 'function' && C.isNativePlatform());
+    } catch (e) { return false; }
+  }
+
+  function classifyVersion(remoteVersion, state) {
+    state = state || {};
+    var remote = parseSemver(remoteVersion);
+    if (!remote) return 'none';
+    var currentVersion = state.activeVersion || BUILD_VERSION;
+    var current = parseSemver(currentVersion);
+    if (!current) return 'none';
+    if (isNativePlatform()) {
+      var localBase = parseSemver(state.baseLine || BASE_LINE) || parseSemver(baseLineOf(state.baseVersion || BUILD_VERSION));
+      var remoteBase = parseSemver(baseLineOf(remoteVersion));
+      if (localBase && remoteBase) {
+        var baseCmp = compareSemver(remoteBase.major + '.' + remoteBase.minor, localBase.major + '.' + localBase.minor);
+        if (baseCmp > 0) return 'base';
+        if (baseCmp < 0) return 'none';
+        return compareSemver(remoteVersion, currentVersion) > 0 ? 'hot' : 'none';
+      }
+      return compareSemver(remoteVersion, currentVersion) > 0 ? 'hot' : 'none';
+    }
+    return compareSemver(remoteVersion, currentVersion) > 0 ? 'hot' : 'none';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 校验 / 差异
+  // ---------------------------------------------------------------------------
+
+  function validateRelease(rel, expectedApp) {
+    if (!rel || typeof rel !== 'object') throw new Error('release.json 格式无效');
+    if (rel.schema !== 1) throw new Error('release.json schema 不支持: ' + rel.schema);
+    if (!rel.app || typeof rel.app !== 'string') throw new Error('release.json 缺少 app');
+    if (expectedApp && rel.app !== expectedApp) throw new Error('release.json app 不匹配: ' + rel.app);
+    if (!parseSemver(rel.version)) throw new Error('release.json version 无效: ' + rel.version);
+    if (typeof rel.baseLine !== 'string' || !/^\d+\.\d+$/.test(rel.baseLine)) throw new Error('release.json baseLine 无效');
+    if (rel.minBase !== undefined && rel.minBase !== null && typeof rel.minBase !== 'string') {
+      throw new Error('release.json minBase 无效');
+    }
+    var mf = rel.manifest;
+    if (!mf || typeof mf !== 'object') throw new Error('release.json 缺少 manifest');
+    if (typeof mf.file !== 'string' || !isSafeRelPath(mf.file)) throw new Error('release.json manifest.file 无效');
+    if (typeof mf.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(mf.sha256)) throw new Error('release.json manifest.sha256 无效');
+    if (typeof mf.size !== 'number' || !isFinite(mf.size) || mf.size < 0) throw new Error('release.json manifest.size 无效');
+    return rel;
+  }
+
+  function validateManifest(m, expectedVersion, expectedApp) {
+    if (!m || typeof m !== 'object') throw new Error('manifest 格式无效');
+    if (m.schema !== 1) throw new Error('manifest schema 不支持: ' + m.schema);
+    if (!m.app || typeof m.app !== 'string') throw new Error('manifest 缺少 app');
+    if (expectedApp && m.app !== expectedApp) throw new Error('manifest app 不匹配: ' + m.app);
+    if (!m.version || typeof m.version !== 'string') throw new Error('manifest 缺少 version');
+    if (expectedVersion && m.version !== expectedVersion) throw new Error('manifest version 不匹配: ' + m.version);
+    if (!Array.isArray(m.files) || !m.files.length) throw new Error('manifest 文件列表为空');
+    if (m.files.length > 50000) throw new Error('manifest 文件数量过多');
+    var seen = {};
+    var files = [];
+    var total = 0;
+    for (var i = 0; i < m.files.length; i++) {
+      var f = m.files[i];
+      if (!f || typeof f !== 'object') throw new Error('manifest 文件项无效');
+      if (typeof f.path !== 'string' || !isSafeRelPath(f.path)) throw new Error('manifest 路径无效: ' + f.path);
+      if (seen[f.path]) throw new Error('manifest 路径重复: ' + f.path);
+      if (typeof f.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(f.sha256)) throw new Error('manifest sha256 无效: ' + f.path);
+      if (typeof f.size !== 'number' || !isFinite(f.size) || f.size < 0) throw new Error('manifest size 无效: ' + f.path);
+      seen[f.path] = true;
+      var item = { path: f.path, sha256: f.sha256.toLowerCase(), size: Math.floor(f.size) };
+      files.push(item);
+      total += item.size;
+    }
+    if (!seen['index.html']) throw new Error('manifest 缺少 index.html');
+    return {
+      schema: 1,
+      app: m.app,
+      version: m.version,
+      files: files,
+      totalSize: total
+    };
+  }
+
+  function computeDiff(localManifest, remoteManifest, currentVersion) {
+    var map = {};
+    if (localManifest && localManifest.version === (currentVersion || remoteManifest.version) && Array.isArray(localManifest.files)) {
+      for (var i = 0; i < localManifest.files.length; i++) {
+        map[localManifest.files[i].path] = localManifest.files[i];
+      }
+    }
+    var changed = [];
+    var reused = [];
+    var totalBytes = 0;
+    var reusedBytes = 0;
+    for (var j = 0; j < remoteManifest.files.length; j++) {
+      var f = remoteManifest.files[j];
+      var l = map[f.path];
+      if (l && l.sha256 === f.sha256 && l.size === f.size) {
+        reused.push(f);
+        reusedBytes += f.size;
+      } else {
+        changed.push(f);
+        totalBytes += f.size;
+      }
+    }
+    return { changed: changed, reused: reused, totalBytes: totalBytes, reusedBytes: reusedBytes };
+  }
+
+  // ---------------------------------------------------------------------------
+  // SHA-256（纯 JS 兜底 + WebCrypto 优先）
+  // ---------------------------------------------------------------------------
+
+  var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+
+  function toHexBytes(bytes) {
+    var hex = '';
+    for (var i = 0; i < bytes.length; i++) {
+      var h = bytes[i].toString(16);
+      hex += h.length === 1 ? '0' + h : h;
+    }
+    return hex;
+  }
+
+  function sha256Pure(input) {
+    var bytes = input instanceof Uint8Array ? input : new Uint8Array(input || []);
+    var bitLen = bytes.length * 8;
+    var withPad = ((bytes.length + 9 + 63) >> 6) << 6;
+    var buf = new Uint8Array(withPad);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    var lenHi = Math.floor(bitLen / 0x100000000);
+    var lenLo = bitLen >>> 0;
+    buf[withPad - 8] = (lenHi >>> 24) & 0xff;
+    buf[withPad - 7] = (lenHi >>> 16) & 0xff;
+    buf[withPad - 6] = (lenHi >>> 8) & 0xff;
+    buf[withPad - 5] = lenHi & 0xff;
+    buf[withPad - 4] = (lenLo >>> 24) & 0xff;
+    buf[withPad - 3] = (lenLo >>> 16) & 0xff;
+    buf[withPad - 2] = (lenLo >>> 8) & 0xff;
+    buf[withPad - 1] = lenLo & 0xff;
+
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    var w = new Int32Array(64);
+
+    for (var off = 0; off < withPad; off += 64) {
+      for (var i = 0; i < 16; i++) {
+        var j = off + i * 4;
+        w[i] = ((buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]) | 0;
+      }
+      for (var t = 16; t < 64; t++) {
+        var w15 = w[t - 15], w2 = w[t - 2];
+        var s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+        var s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (var r = 0; r < 64; r++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var ch = (e & f) ^ ((~e) & g);
+        var temp1 = (h + S1 + ch + SHA256_K[r] + w[r]) | 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var temp2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0; d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+    }
+
+    var out = new Uint8Array(32);
+    var hs = [h0, h1, h2, h3, h4, h5, h6, h7];
+    for (var k = 0; k < 8; k++) {
+      out[k * 4] = (hs[k] >>> 24) & 0xff;
+      out[k * 4 + 1] = (hs[k] >>> 16) & 0xff;
+      out[k * 4 + 2] = (hs[k] >>> 8) & 0xff;
+      out[k * 4 + 3] = hs[k] & 0xff;
+    }
+    return toHexBytes(out);
+  }
+
+  function sha256HexSync(input) {
+    try {
+      if (typeof global.Buffer !== 'undefined' && global.Buffer.isBuffer && global.Buffer.isBuffer(input)) {
+        // 仅用于单测比对，优先纯 JS 保持一致
+      }
+    } catch (e) {}
+    return sha256Pure(input);
+  }
+
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    var out = unescape(encodeURIComponent(str));
+    var arr = new Uint8Array(out.length);
+    for (var i = 0; i < out.length; i++) arr[i] = out.charCodeAt(i);
+    return arr;
+  }
+
+  function bytesToBase64(bytes) {
+    var bin = '';
+    var chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      var end = Math.min(i + chunk, bytes.length);
+      var part = '';
+      for (var j = i; j < end; j++) part += String.fromCharCode(bytes[j]);
+      bin += part;
+    }
+    if (typeof global.btoa === 'function') return global.btoa(bin);
+    if (typeof global.Buffer !== 'undefined') return global.Buffer.from(bin, 'binary').toString('base64');
+    throw new Error('base64 编码不可用');
+  }
+
+  async function sha256Hex(bytes) {
+    try {
+      if (global.crypto && global.crypto.subtle && typeof global.crypto.subtle.digest === 'function') {
+        var buf = await global.crypto.subtle.digest('SHA-256', bytes);
+        return toHexBytes(new Uint8Array(buf));
+      }
+    } catch (e) {}
+    return sha256Pure(bytes);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 弹层（统一 UI；四端不依赖各自弹框实现）
+  // ---------------------------------------------------------------------------
+
+  function ensureStyles() {
+    if (typeof document === 'undefined') return;
+    if (document.getElementById('cx-hot-style')) return;
+    var style = document.createElement('style');
+    style.id = 'cx-hot-style';
+    style.textContent = [
+      '.hot-mask{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;z-index:99990;padding:16px;box-sizing:border-box;}',
+      '.hot-dialog{width:100%;max-width:360px;background:var(--surface,#fff);color:var(--text,#222);border-radius:16px;box-shadow:0 16px 48px rgba(0,0,0,.28);padding:20px 18px 16px;box-sizing:border-box;font-family:inherit;line-height:1.5;}',
+      '.hot-title{font-size:17px;font-weight:600;margin:0 0 10px;}',
+      '.hot-desc{font-size:14px;color:var(--text-muted,#666);margin:0 0 16px;white-space:pre-line;word-break:break-word;}',
+      '.hot-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}',
+      '.hot-btn{min-width:84px;min-height:40px;border-radius:10px;border:1px solid var(--border,#ddd);background:transparent;color:var(--text,#222);font-size:14px;font-weight:500;cursor:pointer;padding:0 14px;}',
+      '.hot-btn.primary{background:var(--brand,#4f7cff);border-color:var(--brand,#4f7cff);color:#fff;}',
+      '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
+      '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
+      '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}'
+    ].join('');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function findAction(target) {
+    var el = target;
+    while (el && el.getAttribute) {
+      if (el.getAttribute('data-hot')) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+
+  function openOverlay(html, opts) {
+    opts = opts || {};
+    if (typeof document === 'undefined') throw new Error('无 DOM 环境');
+    ensureStyles();
+    var mask = document.createElement('div');
+    mask.className = 'hot-mask';
+    mask.innerHTML = html;
+    document.body.appendChild(mask);
+    var closed = false;
+    var backKind = null;
+    var lock = null;
+    try { if (global.CX && global.CX.lockOverlayScroll) lock = global.CX.lockOverlayScroll(mask); } catch (e) {}
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (e) {}
+      try {
+        if (backKind === 'cx' && global.CX && global.CX.backStack && global.CX.backStack.pop) global.CX.backStack.pop();
+        else if (backKind === 'bk' && global.BK && global.BK.backStack && global.BK.backStack.pop) global.BK.backStack.pop();
+      } catch (e) {}
+      try { if (lock && typeof lock === 'function') lock(); } catch (e) {}
+      if (typeof opts.onClose === 'function') {
+        try { opts.onClose(); } catch (e) {}
+      }
+    }
+
+    var backHandler = function () {
+      if (typeof opts.onBack === 'function') {
+        try { opts.onBack(); } catch (e) {}
+      } else if (!opts.progress) {
+        close();
+      }
+    };
+    try {
+      if (global.CX && global.CX.backStack && global.CX.backStack.push) {
+        backKind = 'cx';
+        global.CX.backStack.push(backHandler);
+      } else if (global.BK && global.BK.backStack && global.BK.backStack.push) {
+        backKind = 'bk';
+        global.BK.backStack.push(backHandler);
+      }
+    } catch (e) {}
+
+    if (!opts.progress) {
+      mask.addEventListener('click', function (e) {
+        if (e.target === mask && !opts.noMaskDismiss) close();
+      });
+    }
+    return { mask: mask, close: close };
+  }
+
+  function showActionDialog(o) {
+    return new Promise(function (resolve) {
+      var decided = false;
+      var cancelText = o.cancelText ? '<button class="hot-btn" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
+      var html = '<div class="hot-dialog" role="dialog" aria-modal="true">' +
+        '<div class="hot-title">' + escHtml(o.title || '') + '</div>' +
+        '<div class="hot-desc">' + escHtml(o.desc || '') + '</div>' +
+        '<div class="hot-actions">' + cancelText +
+        '<button class="hot-btn primary" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
+        '</div></div>';
+      var overlay;
+      function finish(v) {
+        if (decided) return;
+        decided = true;
+        resolve(v);
+        overlay.close();
+      }
+      overlay = openOverlay(html, {
+        onClose: function () {
+          if (!decided) {
+            decided = true;
+            resolve(o.cancelValue || 'later');
+          }
+        }
+      });
+      overlay.mask.addEventListener('click', function (e) {
+        var btn = findAction(e.target);
+        if (!btn) return;
+        var act = btn.getAttribute('data-hot');
+        if (act === 'confirm') finish(o.confirmValue || 'confirm');
+        else finish(o.cancelValue || 'later');
+      });
+    });
+  }
+
+  function showProgressOverlay(title, initialText) {
+    var html = '<div class="hot-dialog" role="dialog" aria-modal="true">' +
+      '<div class="hot-title">' + escHtml(title) + '</div>' +
+      '<div class="hot-progress"><div class="hot-bar" id="hotProgressBar"></div></div>' +
+      '<div class="hot-status" id="hotProgressText">' + escHtml(initialText || '') + '</div>' +
+      '<div class="hot-actions"><button class="hot-btn" data-hot="cancel" type="button">取消</button></div>' +
+      '</div>';
+    var cancelCb = null;
+    var overlay = openOverlay(html, { progress: true });
+    var barEl = overlay.mask.querySelector('#hotProgressBar');
+    var textEl = overlay.mask.querySelector('#hotProgressText');
+    overlay.mask.addEventListener('click', function (e) {
+      var btn = findAction(e.target);
+      if (btn && btn.getAttribute('data-hot') === 'cancel' && typeof cancelCb === 'function') cancelCb();
+    });
+    return {
+      update: function (text, pct) {
+        if (textEl) textEl.textContent = text || '';
+        if (barEl && typeof pct === 'number') {
+          barEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
+      },
+      onCancel: function (cb) { cancelCb = cb; },
+      close: overlay.close
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 请求
+  // ---------------------------------------------------------------------------
+
+  function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+    return new Promise(function (resolve, reject) {
+      if (externalSignal && externalSignal.aborted) { reject(makeCancelError()); return; }
+      var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var finished = false;
+      var timer = null;
+      function cleanup() {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (externalSignal) {
+          try { externalSignal.removeEventListener('abort', onExternalAbort); } catch (e) {}
+        }
+      }
+      function onExternalAbort() {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        try { if (controller) controller.abort(); } catch (e) {}
+        reject(makeCancelError());
+      }
+      function onTimeout() {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        try { if (controller) controller.abort(); } catch (e) {}
+        reject(new Error('请求超时'));
+      }
+      timer = setTimeout(onTimeout, timeoutMs || FETCH_TIMEOUT_MS);
+      if (externalSignal) {
+        try { externalSignal.addEventListener('abort', onExternalAbort); } catch (e) {}
+      }
+      var opts = {};
+      if (options) {
+        for (var k in options) {
+          if (Object.prototype.hasOwnProperty.call(options, k)) opts[k] = options[k];
+        }
+      }
+      if (controller) opts.signal = controller.signal;
+      var p;
+      try {
+        p = global.fetch(url, opts);
+      } catch (e) {
+        finished = true;
+        cleanup();
+        reject(e);
+        return;
+      }
+      Promise.resolve(p).then(function (res) {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve(res);
+      }, function (err) {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(err);
+      });
+    });
+  }
+
+  function collectUrls(value, out) {
+    if (!value) return;
+    if (typeof value === 'string') {
+      if (/^https?:\/\//i.test(value)) out.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; i++) collectUrls(value[i], out);
+      return;
+    }
+    if (typeof value === 'object') {
+      var keys = Object.keys(value);
+      for (var k = 0; k < keys.length; k++) collectUrls(value[keys[k]], out);
+    }
+  }
+
+  function getBaseUrls() {
+    var out = [];
+    if (CFG.baseUrl) collectUrls(CFG.baseUrl, out);
+    if (CFG.baseUrls) collectUrls(CFG.baseUrls, out);
+    if (!isNativePlatform()) {
+      try {
+        if (global.location && global.location.origin && global.location.origin !== 'null') {
+          out.unshift(global.location.origin + '/');
+        }
+      } catch (e) {}
+    } else {
+      try { collectUrls(global.CX_SERVERS, out); } catch (e) {}
+      try { collectUrls(global.BK_SERVERS, out); } catch (e) {}
+      try { collectUrls(global.REMOTE_CONFIG, out); } catch (e) {}
+    }
+    var seen = {};
+    var result = [];
+    for (var i = 0; i < out.length && result.length < MAX_BASE_URLS; i++) {
+      var u = ensureTrailingSlash(out[i]);
+      if (!u || seen[u]) continue;
+      seen[u] = true;
+      result.push(u);
+    }
+    return result;
+  }
+
+  async function fetchText(url, signal, label) {
+    var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, signal);
+    if (!res || !res.ok) throw new Error((label || '请求') + '失败: HTTP ' + (res ? res.status : '?'));
+    return await res.text();
+  }
+
+  async function fetchRelease(baseUrls, signal) {
+    var lastErr = null;
+    for (var i = 0; i < baseUrls.length; i++) {
+      var base = baseUrls[i];
+      try {
+        var url = joinUrl(base, RELEASE_PATH);
+        url += (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+        var text = await fetchText(url, signal, 'release.json');
+        var json = null;
+        try { json = JSON.parse(text); } catch (e) { throw new Error('release.json 解析失败'); }
+        validateRelease(json, APP);
+        return { release: json, base: base };
+      } catch (e) {
+        if (isCancelError(e)) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('没有可用的站点地址');
+  }
+
+  async function fetchManifest(release, base, signal) {
+    var url = joinUrl(base, release.manifest.file);
+    url += (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+    var text = await fetchText(url, signal, 'manifest');
+    var bytes = utf8Bytes(text);
+    if (bytes.length !== release.manifest.size) {
+      throw new Error('manifest 大小不符（' + bytes.length + ' != ' + release.manifest.size + '）');
+    }
+    var hex = await sha256Hex(bytes);
+    if (hex !== release.manifest.sha256.toLowerCase()) throw new Error('manifest 校验失败');
+    var json = null;
+    try { json = JSON.parse(text); } catch (e) { throw new Error('manifest 解析失败'); }
+    return validateManifest(json, release.version, APP);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Web 适配器（CacheStorage + Service Worker 协作）
+  // ---------------------------------------------------------------------------
+
+  function hasCacheStorage() {
+    return typeof global.caches !== 'undefined' && global.caches && typeof global.caches.open === 'function';
+  }
+
+  function hotCacheName(version) {
+    return 'hot-' + APP + '-' + version;
+  }
+
+  function originBase() {
+    if (global.location && global.location.origin && global.location.origin !== 'null') return global.location.origin + '/';
+    return '';
+  }
+
+  function assetCacheKey(path) {
+    var base = originBase();
+    if (base && typeof URL !== 'undefined') {
+      try { return new URL(path, base).href; } catch (e) {}
+    }
+    return path;
+  }
+
+  async function readHotMeta() {
+    if (!hasCacheStorage()) return null;
+    try {
+      var cache = await global.caches.open(HOT_META_CACHE);
+      var res = await cache.match(HOT_META_KEY);
+      if (!res) return null;
+      return await res.json();
+    } catch (e) { return null; }
+  }
+
+  async function writeHotMeta(meta) {
+    if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
+    var cache = await global.caches.open(HOT_META_CACHE);
+    await cache.put(HOT_META_KEY, new Response(JSON.stringify(meta), {
+      headers: { 'Content-Type': 'application/json' }
+    }));
+  }
+
+  async function cacheMatchPath(cache, path) {
+    var candidates = [];
+    var abs = assetCacheKey(path);
+    if (abs) candidates.push(abs);
+    if (path) candidates.push(path);
+    if (path && path.charAt(0) === '/') candidates.push(path);
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        var res = await cache.match(candidates[i]);
+        if (res) return res;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function reloadPage() {
+    setTimeout(function () {
+      try { global.location.reload(); } catch (e) {}
+    }, 60);
+  }
+
+  function notifySW(msg) {
+    try {
+      var sw = global.navigator && global.navigator.serviceWorker;
+      if (!sw) return;
+      if (sw.controller) sw.controller.postMessage(msg);
+      if (typeof sw.getRegistrations === 'function') {
+        sw.getRegistrations().then(function (regs) {
+          for (var i = 0; i < regs.length; i++) {
+            if (regs[i].active) regs[i].active.postMessage(msg);
+            if (regs[i].waiting) regs[i].waiting.postMessage(msg);
+          }
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  function makeBytesResponse(bytes, contentType) {
+    var body = bytes;
+    try {
+      if (typeof Blob !== 'undefined' && !(bytes instanceof Blob)) body = new Blob([bytes]);
+      return new Response(body, { headers: { 'Content-Type': contentType || 'application/octet-stream' } });
+    } catch (e) {
+      return new Response(bytes, { headers: { 'Content-Type': contentType || 'application/octet-stream' } });
+    }
+  }
+
+  function createWebAdapter() {
+    var stageVersions = {};
+
+    return {
+      getState: async function () {
+        var meta = (await readHotMeta()) || {};
+        return {
+          app: APP,
+          platform: 'web',
+          baseVersion: BUILD_VERSION,
+          baseLine: BASE_LINE,
+          activeVersion: meta.activeVersion || BUILD_VERSION,
+          previousVersion: meta.previousVersion || '',
+          pendingVersion: meta.pendingVersion || '',
+          bootPending: !!meta.bootPending
+        };
+      },
+
+      readLocalManifest: async function () {
+        if (!hasCacheStorage()) return null;
+        var meta = (await readHotMeta()) || {};
+        if (meta.activeVersion) {
+          try {
+            var cache = await global.caches.open(hotCacheName(meta.activeVersion));
+            var res = await cacheMatchPath(cache, 'hot/manifest.json');
+            if (res) {
+              var m = validateManifest(await res.json(), BUILD_VERSION, APP);
+              return m;
+            }
+          } catch (e) {
+            // 忽略，尝试内置 manifest
+          }
+        }
+        try {
+          var base = originBase();
+          if (!base) return null;
+          var fetched = await fetchText(joinUrl(base, 'hot/manifest.json') + '?t=' + Date.now(), null, '本地 manifest');
+          var json = JSON.parse(fetched);
+          if (!json || json.version !== BUILD_VERSION) return null;
+          return validateManifest(json, BUILD_VERSION, APP);
+        } catch (e) {
+          return null;
+        }
+      },
+
+      beginStage: async function (version) {
+        if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
+        stageVersions[version] = true;
+        try { await global.caches.delete(hotCacheName(version)); } catch (e) {}
+        await global.caches.open(hotCacheName(version));
+      },
+
+      copyReuse: async function (version, items, activeVersion) {
+        if (!hasCacheStorage() || !items || !items.length) return [];
+        var meta = (await readHotMeta()) || {};
+        var targetName = hotCacheName(version);
+        var sourceCaches = [];
+        var activeHot = meta.activeVersion || activeVersion || '';
+        if (activeHot) sourceCaches.push(hotCacheName(activeHot));
+        var keys = await global.caches.keys();
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          if (k === HOT_META_CACHE || k === targetName || sourceCaches.indexOf(k) >= 0) continue;
+          if (k.indexOf('hot-' + APP + '-') === 0) continue;
+          if (sourceCaches.length >= MAX_BASE_URLS) break;
+          sourceCaches.push(k);
+        }
+        var target = await global.caches.open(targetName);
+        var handled = [];
+        for (var j = 0; j < items.length; j++) {
+          var item = items[j];
+          var found = null;
+          for (var c = 0; c < sourceCaches.length && !found; c++) {
+            try {
+              var cache = await global.caches.open(sourceCaches[c]);
+              var res = await cacheMatchPath(cache, item.path);
+              if (!res) continue;
+              var buf = await res.arrayBuffer();
+              var bytes = new Uint8Array(buf);
+              if (bytes.length !== item.size) continue;
+              var hex = await sha256Hex(bytes);
+              if (hex !== item.sha256) continue;
+              var type = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : '';
+              found = { bytes: bytes, type: type };
+            } catch (e) {}
+          }
+          if (found) {
+            await target.put(assetCacheKey(item.path), makeBytesResponse(found.bytes, found.type));
+            handled.push(item.path);
+          }
+        }
+        return handled;
+      },
+
+      putStageFile: async function (version, item, bytes, contentType) {
+        if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
+        var cache = await global.caches.open(hotCacheName(version));
+        await cache.put(assetCacheKey(item.path), makeBytesResponse(bytes, contentType));
+      },
+
+      commit: async function (version, manifest) {
+        if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
+        var cache = await global.caches.open(hotCacheName(version));
+        await cache.put(assetCacheKey('hot/manifest.json'), new Response(JSON.stringify(manifest), {
+          headers: { 'Content-Type': 'application/json' }
+        }));
+        var meta = (await readHotMeta()) || {};
+        meta.app = APP;
+        meta.baseVersion = BUILD_VERSION;
+        meta.baseLine = BASE_LINE;
+        meta.activeVersion = meta.activeVersion || '';
+        meta.pendingVersion = version;
+        meta.pendingAt = Date.now();
+        meta.bootPending = !!meta.bootPending;
+        await writeHotMeta(meta);
+        notifySW('HOT_META_CHANGED');
+      },
+
+      activate: async function (version) {
+        var meta = (await readHotMeta()) || {};
+        var prevHot = meta.activeVersion || '';
+        meta.app = APP;
+        meta.baseVersion = BUILD_VERSION;
+        meta.baseLine = BASE_LINE;
+        meta.activeVersion = version;
+        meta.previousVersion = (prevHot && prevHot !== version) ? prevHot : '';
+        meta.pendingVersion = '';
+        meta.bootPending = true;
+        meta.bootAttempts = 0;
+        meta.activeUpdatedAt = Date.now();
+        await writeHotMeta(meta);
+        notifySW('HOT_META_CHANGED');
+        reloadPage();
+        return true;
+      },
+
+      markBootOk: async function () {
+        var meta = await readHotMeta();
+        if (!meta) return;
+        if (meta.bootPending || meta.bootAttempts) {
+          meta.bootPending = false;
+          meta.bootAttempts = 0;
+          await writeHotMeta(meta);
+          notifySW('HOT_META_CHANGED');
+        }
+      },
+
+      rollback: async function () {
+        var meta = (await readHotMeta()) || {};
+        meta.activeVersion = meta.previousVersion || '';
+        meta.previousVersion = '';
+        meta.pendingVersion = '';
+        meta.bootPending = false;
+        meta.bootAttempts = 0;
+        await writeHotMeta(meta);
+        notifySW('HOT_META_CHANGED');
+        reloadPage();
+        return true;
+      },
+
+      cleanup: async function () {
+        if (!hasCacheStorage()) return;
+        var meta = (await readHotMeta()) || {};
+        var keep = {};
+        if (meta.activeVersion) keep[hotCacheName(meta.activeVersion)] = true;
+        if (meta.previousVersion) keep[hotCacheName(meta.previousVersion)] = true;
+        if (meta.pendingVersion) keep[hotCacheName(meta.pendingVersion)] = true;
+        var keys = await global.caches.keys();
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          if (k.indexOf('hot-' + APP + '-') === 0 && !keep[k]) {
+            try { await global.caches.delete(k); } catch (e) {}
+          }
+        }
+        stageVersions = {};
+      },
+
+      discardStage: async function (version) {
+        if (!hasCacheStorage()) return;
+        var meta = (await readHotMeta()) || {};
+        if (meta.activeVersion === version || meta.pendingVersion === version) return;
+        try { await global.caches.delete(hotCacheName(version)); } catch (e) {}
+        delete stageVersions[version];
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 原生适配器（Capacitor HotUpdate 插件）
+  // ---------------------------------------------------------------------------
+
+  function getHotPlugin() {
+    try {
+      var C = global.Capacitor;
+      if (!C) return null;
+      if (C.Plugins && C.Plugins.HotUpdate) return C.Plugins.HotUpdate;
+      if (typeof C.registerPlugin === 'function') return C.registerPlugin('HotUpdate');
+    } catch (e) {}
+    return null;
+  }
+
+  function callPlugin(plugin, method, args) {
+    if (!plugin || typeof plugin[method] !== 'function') {
+      return Promise.reject(new Error('HotUpdate 插件不可用: ' + method));
+    }
+    try {
+      return Promise.resolve(plugin[method](args || {}));
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  function createNativeAdapter(plugin) {
+    return {
+      getState: function () {
+        return callPlugin(plugin, 'getInfo').then(function (info) {
+          info = info || {};
+          return {
+            app: APP,
+            platform: 'android',
+            baseVersion: info.baseVersion || BUILD_VERSION,
+            baseLine: info.baseLine || BASE_LINE,
+            activeVersion: info.activeVersion || BUILD_VERSION,
+            previousVersion: info.previousVersion || '',
+            pendingVersion: info.pendingVersion || '',
+            bootPending: !!info.bootPending
+          };
+        });
+      },
+
+      readLocalManifest: function () {
+        return callPlugin(plugin, 'readLocalManifest').then(function (res) {
+          var text = res && (res.manifest !== undefined ? res.manifest : res.data);
+          if (!text) return null;
+          var m = typeof text === 'string' ? JSON.parse(text) : text;
+          return validateManifest(m, m && m.version, APP);
+        }).catch(function () { return null; });
+      },
+
+      beginStage: function (version) {
+        return callPlugin(plugin, 'beginStage', { version: version });
+      },
+
+      copyReuse: function (version, items) {
+        return Promise.resolve((items || []).map(function (f) { return f.path; }));
+      },
+
+      putStageFile: function (version, item, bytes) {
+        return callPlugin(plugin, 'writeStageFile', {
+          version: version,
+          path: item.path,
+          data: bytesToBase64(bytes)
+        });
+      },
+
+      commit: function (version, manifest) {
+        return callPlugin(plugin, 'commit', {
+          version: version,
+          manifest: JSON.stringify(manifest)
+        });
+      },
+
+      activate: function (version) {
+        return callPlugin(plugin, 'activate', { version: version });
+      },
+
+      markBootOk: function () {
+        return callPlugin(plugin, 'markBootOk').catch(function () {});
+      },
+
+      rollback: function () {
+        return callPlugin(plugin, 'rollback');
+      },
+
+      cleanup: function () {
+        return callPlugin(plugin, 'cleanup').catch(function () {});
+      },
+
+      discardStage: function (version) {
+        return callPlugin(plugin, 'discardStage', { version: version }).catch(function () {});
+      }
+    };
+  }
+
+  function createAdapter() {
+    if (isNativePlatform()) {
+      var plugin = getHotPlugin();
+      if (plugin) return createNativeAdapter(plugin);
+      // 原生环境里如果插件未注册，退回 Web 实现（仍可工作，但无原生持久化）
+    }
+    return createWebAdapter();
+  }
+
+  function getAdapter() {
+    if (!adapter) adapter = createAdapter();
+    return adapter;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 自动检查设置（兼容旧键首次迁移）
+  // ---------------------------------------------------------------------------
+
+  function getAutoCheckSetting() {
+    var v = readLS(LS_AUTO);
+    if (v === '0' || v === '1') return v === '1';
+    for (var i = 0; i < LEGACY_AUTO_KEYS.length; i++) {
+      var legacy = readLS(LEGACY_AUTO_KEYS[i]);
+      if (legacy !== null) {
+        var legacyDefaultOn = APP === 'sg';
+        return legacyDefaultOn ? legacy !== '0' : legacy === '1';
+      }
+    }
+    return AUTO_CHECK_DEFAULT;
+  }
+
+  function setAutoCheckSetting(enabled) {
+    writeLS(LS_AUTO, enabled ? '1' : '0');
+    return !!enabled;
+  }
+
+  function clearAutoTimer() {
+    if (autoTimer) {
+      clearTimeout(autoTimer);
+      autoTimer = null;
+    }
+  }
+
+  function scheduleAutoCheck(delay) {
+    clearAutoTimer();
+    autoTimer = setTimeout(function () {
+      autoTimer = null;
+      if (!getAutoCheckSetting()) return;
+      try {
+        checkForUpdates({ manual: false }).catch(function () {});
+      } catch (e) {}
+    }, typeof delay === 'number' ? delay : AUTO_DELAY);
+  }
+
+  function applyAutoCheckSetting() {
+    clearAutoTimer();
+    var enabled = getAutoCheckSetting();
+    if (enabled && typeof document !== 'undefined') scheduleAutoCheck(AUTO_DELAY);
+    return enabled;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 更新流程
+  // ---------------------------------------------------------------------------
+
+  function openBaseUpdate(release) {
+    try {
+      if (typeof CFG.openBaseUpdate === 'function') {
+        if (CFG.openBaseUpdate(release) !== false) return true;
+      }
+      var AU = global.AppUpdate;
+      if (AU) {
+        if (isNativePlatform()) {
+          if (typeof AU.showCloudflareUpdateDialog === 'function') {
+            AU.showCloudflareUpdateDialog({ forceLegacy: true });
+            return true;
+          }
+        } else {
+          if (typeof AU.showPwaUpdateDialog === 'function') {
+            AU.showPwaUpdateDialog({ forceLegacy: true });
+            return true;
+          }
+          if (typeof AU.showCloudflareUpdateDialog === 'function') {
+            AU.showCloudflareUpdateDialog({ forceLegacy: true });
+            return true;
+          }
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function performUpdate(base, release, manifest, diff, state, opts) {
+    var ap = getAdapter();
+    var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var op = { cancelled: false, committing: false, controller: controller };
+    currentOperation = op;
+    var progress = showProgressOverlay('正在更新到 v' + release.version, '准备下载…');
+    progress.onCancel(function () {
+      if (op.committing) return;
+      op.cancelled = true;
+      try { if (op.controller) op.controller.abort(); } catch (e) {}
+      progress.update('正在取消…', 0);
+    });
+
+    try {
+      await ap.beginStage(release.version);
+      if (op.cancelled) throw makeCancelError();
+
+      var handled = [];
+      if (diff.reused.length && typeof ap.copyReuse === 'function') {
+        try {
+          handled = await ap.copyReuse(release.version, diff.reused, state.activeVersion);
+        } catch (e) { handled = []; }
+        if (!Array.isArray(handled)) handled = [];
+      }
+
+      var handledSet = {};
+      for (var i = 0; i < handled.length; i++) handledSet[handled[i]] = true;
+
+      var toDownload = diff.changed.slice();
+      for (var j = 0; j < diff.reused.length; j++) {
+        if (!handledSet[diff.reused[j].path]) toDownload.push(diff.reused[j]);
+      }
+      var totalBytes = 0;
+      for (var t = 0; t < toDownload.length; t++) totalBytes += toDownload[t].size || 0;
+      var downloaded = 0;
+      var index = 0;
+      var failure = null;
+      var totalCount = toDownload.length;
+
+      if (totalCount === 0) {
+        progress.update('正在提交更新…', 100);
+      }
+
+      var worker = async function () {
+        while (true) {
+          if (op.cancelled) throw makeCancelError();
+          if (failure) return;
+          var idx = index++;
+          if (idx >= totalCount) return;
+          var file = toDownload[idx];
+          try {
+            var url = joinUrl(base, file.path);
+            url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
+            var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
+            if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
+            var buf = await res.arrayBuffer();
+            var bytes = new Uint8Array(buf);
+            if (bytes.length !== file.size) throw new Error('文件大小不符: ' + file.path);
+            var hex = await sha256Hex(bytes);
+            if (hex !== file.sha256) throw new Error('文件校验失败: ' + file.path);
+            if (op.cancelled) throw makeCancelError();
+            var ct = 'application/octet-stream';
+            try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ct; } catch (e) {}
+            await ap.putStageFile(release.version, file, bytes, ct);
+            downloaded += bytes.length;
+            var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
+            progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes), pct);
+          } catch (e) {
+            if (!failure) failure = e;
+            return;
+          }
+        }
+      };
+
+      if (totalCount > 0) {
+        var workers = [];
+        var workerCount = Math.min(CONCURRENCY, totalCount);
+        for (var w = 0; w < workerCount; w++) workers.push(worker());
+        await Promise.all(workers);
+        if (op.cancelled) throw makeCancelError();
+        if (failure) throw failure;
+      }
+      if (op.cancelled) throw makeCancelError();
+
+      op.committing = true;
+      progress.update('正在提交更新…', 100);
+      await ap.commit(release.version, manifest);
+      progress.close();
+      return { status: 'done' };
+    } catch (e) {
+      try { progress.close(); } catch (e2) {}
+      try { await ap.discardStage(release.version); } catch (e2) {}
+      if (op.cancelled || isCancelError(e)) return { status: 'cancelled' };
+      return { status: 'error', error: e && e.message ? e.message : String(e) };
+    } finally {
+      currentOperation = null;
+    }
+  }
+
+  async function checkForUpdates(opts) {
+    opts = opts || {};
+    var manual = !!opts.manual;
+    var statusEl = opts.statusEl || null;
+    function setStatus(text) {
+      if (statusEl) {
+        try { statusEl.textContent = text; } catch (e) {}
+      }
+    }
+
+    if (activeTask) return activeTask;
+
+    activeTask = (async function () {
+      try {
+        if (manual) setStatus('检查中…');
+        if (!manual) {
+          if (!getAutoCheckSetting()) return { status: 'disabled' };
+          try {
+            if (typeof global.navigator !== 'undefined' && global.navigator.onLine === false) {
+              return { status: 'offline' };
+            }
+          } catch (e) {}
+          var last = parseInt(readLS(LS_LAST) || '0', 10) || 0;
+          if (Date.now() - last < CHECK_INTERVAL) return { status: 'throttled' };
+        }
+
+        var baseUrls = getBaseUrls();
+        if (!baseUrls.length) throw new Error('没有可用的站点地址');
+        var fetched = await fetchRelease(baseUrls, manual ? opts.signal : null);
+        writeLS(LS_LAST, String(Date.now()));
+        var release = fetched.release;
+        var base = fetched.base;
+        var remoteVersion = release.version;
+
+        var ap = getAdapter();
+        var state = await ap.getState();
+        var kind = classifyVersion(remoteVersion, state);
+
+        if (kind === 'none') {
+          setStatus('已是最新版本');
+          if (manual && !statusEl) {
+            await showActionDialog({
+              title: '检查更新',
+              desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
+              confirmText: '知道了',
+              confirmValue: 'ok',
+              cancelValue: 'ok'
+            });
+          }
+          return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
+        }
+
+        if (!manual && readLS(LS_DISMISS) === remoteVersion) {
+          return { status: 'dismissed', remoteVersion: remoteVersion };
+        }
+
+        if (kind === 'base') {
+          setStatus('需要更新安装包');
+          var baseChoice = await showActionDialog({
+            title: '需要更新安装包',
+            desc: '发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
+              '，新版本要求：' + release.baseLine + '。',
+            cancelText: '稍后',
+            confirmText: '去更新',
+            confirmValue: 'update',
+            cancelValue: 'later'
+          });
+          if (baseChoice !== 'update') {
+            writeLS(LS_DISMISS, remoteVersion);
+            return { status: 'base', action: 'later', remoteVersion: remoteVersion };
+          }
+          var opened = openBaseUpdate(release);
+          if (!opened) {
+            await showActionDialog({
+              title: '更新安装包',
+              desc: '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。',
+              confirmText: '知道了',
+              confirmValue: 'ok',
+              cancelValue: 'ok'
+            });
+          }
+          return { status: 'base', action: 'update', remoteVersion: remoteVersion };
+        }
+
+        // kind === 'hot'
+        setStatus('发现新版本 v' + remoteVersion);
+        var manifest = await fetchManifest(release, base, manual ? opts.signal : null);
+        var localManifest = null;
+        try { localManifest = await ap.readLocalManifest(); } catch (e) { localManifest = null; }
+        if (localManifest && localManifest.version !== state.activeVersion) localManifest = null;
+        var diff = computeDiff(localManifest, manifest, state.activeVersion);
+
+        setStatus('发现新版本 v' + remoteVersion);
+        var decision = await showActionDialog({
+          title: '发现新版本 v' + remoteVersion,
+          desc: '当前版本：v' + (state.activeVersion || BUILD_VERSION) + '\n预计下载：' +
+            formatBytes(diff.totalBytes) + '（' + diff.changed.length + ' 个文件）',
+          cancelText: '稍后',
+          confirmText: '立即更新',
+          confirmValue: 'update',
+          cancelValue: 'later'
+        });
+        if (decision !== 'update') {
+          writeLS(LS_DISMISS, remoteVersion);
+          return { status: 'available', dismissed: true, remoteVersion: remoteVersion };
+        }
+
+        setStatus('正在更新…');
+        var result = await performUpdate(base, release, manifest, diff, state, opts);
+        if (result.status === 'done') {
+          setStatus('更新完成');
+          var restartChoice = await showActionDialog({
+            title: '更新完成',
+            desc: '新版本 v' + remoteVersion + ' 已下载完成，\n重启应用后生效。',
+            cancelText: '稍后重启',
+            confirmText: '立即重启',
+            confirmValue: 'restart',
+            cancelValue: 'later'
+          });
+          if (restartChoice === 'restart') {
+            try {
+              await ap.activate(release.version);
+            } catch (e) {
+              await showActionDialog({
+                title: '重启失败',
+                desc: String(e && e.message ? e.message : e),
+                confirmText: '知道了',
+                confirmValue: 'ok',
+                cancelValue: 'ok'
+              });
+              return { status: 'error', error: String(e && e.message ? e.message : e) };
+            }
+            return { status: 'restarting', version: release.version };
+          }
+          return { status: 'updated', restartDeferred: true, version: release.version };
+        }
+        if (result.status === 'cancelled') {
+          setStatus('已取消');
+          return { status: 'cancelled' };
+        }
+        setStatus('更新失败');
+        await showActionDialog({
+          title: '更新失败',
+          desc: result.error || '未知错误',
+          confirmText: '知道了',
+          confirmValue: 'ok',
+          cancelValue: 'ok'
+        });
+        return { status: 'error', error: result.error };
+      } catch (e) {
+        if (isCancelError(e)) return { status: 'cancelled' };
+        var msg = e && e.message ? e.message : String(e);
+        setStatus('检查更新失败');
+        if (manual) {
+          try {
+            await showActionDialog({
+              title: '检查更新失败',
+              desc: msg,
+              confirmText: '知道了',
+              confirmValue: 'ok',
+              cancelValue: 'ok'
+            });
+          } catch (e2) {}
+        }
+        return { status: 'error', error: msg };
+      } finally {
+        activeTask = null;
+      }
+    })();
+
+    return activeTask;
+  }
+
+  function cancel() {
+    if (!currentOperation || currentOperation.committing) return false;
+    currentOperation.cancelled = true;
+    try { if (currentOperation.controller) currentOperation.controller.abort(); } catch (e) {}
+    return true;
+  }
+
+  function onReady() {
+    setTimeout(function () {
+      try {
+        var ap = getAdapter();
+        if (ap.markBootOk) Promise.resolve(ap.markBootOk()).catch(function () {});
+      } catch (e) {}
+      setTimeout(function () {
+        try {
+          var ap2 = getAdapter();
+          if (ap2.cleanup) Promise.resolve(ap2.cleanup()).catch(function () {});
+        } catch (e) {}
+      }, 2500);
+    }, 600);
+    if (getAutoCheckSetting()) scheduleAutoCheck(AUTO_DELAY);
+  }
+
+  async function init() {
+    try {
+      var ap = getAdapter();
+      var state = null;
+      try { state = await ap.getState(); } catch (e) { state = null; }
+      if (state && state.pendingVersion && state.pendingVersion !== state.activeVersion) {
+        // 上次已下载并提交，等待下次启动生效
+        try {
+          await ap.activate(state.pendingVersion);
+          return;
+        } catch (e) {}
+      }
+    } catch (e) {}
+    if (typeof document !== 'undefined' && document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', onReady, { once: true });
+    } else {
+      onReady();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 导出
+  // ---------------------------------------------------------------------------
+
+  global.CXHotUpdate = {
+    version: VERSION,
+    app: APP,
+    checkForUpdates: checkForUpdates,
+    getState: function () { return getAdapter().getState(); },
+    getAutoCheckSetting: getAutoCheckSetting,
+    setAutoCheckSetting: function (enabled) {
+      var on = setAutoCheckSetting(enabled);
+      applyAutoCheckSetting();
+      return on;
+    },
+    applyAutoCheckSetting: applyAutoCheckSetting,
+    cancel: cancel,
+    // 兼容旧调用；新代码请使用 checkForUpdates
+    refreshContent: function () { return checkForUpdates({ manual: true }); },
+    checkShell: function () { return checkForUpdates({ manual: true }); },
+    _internal: {
+      VERSION: VERSION,
+      APP: APP,
+      BUILD_VERSION: BUILD_VERSION,
+      BASE_LINE: BASE_LINE,
+      RELEASE_PATH: RELEASE_PATH,
+      AUTO_CHECK_DEFAULT: AUTO_CHECK_DEFAULT,
+      CHECK_INTERVAL: CHECK_INTERVAL,
+      parseSemver: parseSemver,
+      compareSemver: compareSemver,
+      baseLineOf: baseLineOf,
+      classifyVersion: classifyVersion,
+      validateRelease: validateRelease,
+      validateManifest: validateManifest,
+      computeDiff: computeDiff,
+      isSafeRelPath: isSafeRelPath,
+      joinUrl: joinUrl,
+      formatBytes: formatBytes,
+      sha256Pure: sha256Pure,
+      sha256Hex: sha256Hex,
+      utf8Bytes: utf8Bytes,
+      bytesToBase64: bytesToBase64,
+      getAutoCheckSetting: getAutoCheckSetting,
+      setAutoCheckSetting: setAutoCheckSetting,
+      getBaseUrls: getBaseUrls,
+      fetchWithTimeout: fetchWithTimeout,
+      hotCacheName: hotCacheName,
+      assetCacheKey: assetCacheKey,
+      readHotMeta: readHotMeta,
+      writeHotMeta: writeHotMeta,
+      createWebAdapter: createWebAdapter,
+      getAdapter: getAdapter,
+      isNativePlatform: isNativePlatform,
+      checkForUpdates: checkForUpdates,
+      cancel: cancel,
+      init: init
+    }
+  };
+
+  if (typeof document !== 'undefined' && CFG.autoInit !== false) {
+    try { init(); } catch (e) {}
+  }
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

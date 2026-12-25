@@ -401,6 +401,33 @@ def inject_app_version(app_version, output_dir: str = 'output'):
     print("✓ BK_APP_VERSION=%s 已注入 index.html" % app_version)
 
 
+def inject_hot_config(output_dir, app, app_version, auto_check_default=False):
+    """将统一热更配置注入到 output/index.html 的 CX_HOT_INJECT 占位符。"""
+    index_path = os.path.join(output_dir, 'index.html')
+    if not app_version or not os.path.isfile(index_path):
+        return
+    with open(index_path, 'r', encoding='utf-8') as f:
+        html = f.read()
+    placeholder = '/* CX_HOT_INJECT */'
+    if placeholder not in html:
+        print('⚠ index.html 中未找到 CX_HOT_INJECT 占位符，跳过注入')
+        return
+    parts = str(app_version).split('.')
+    base_line = '.'.join(parts[:2]) if len(parts) >= 2 else str(app_version)
+    cfg = {
+        'app': app,
+        'version': str(app_version),
+        'baseLine': base_line,
+        'autoCheckDefault': bool(auto_check_default),
+        'releasePath': 'hot/release.json',
+    }
+    script = 'window.__CX_HOT__ = ' + json.dumps(cfg, ensure_ascii=False) + ';'
+    html = html.replace(placeholder, script)
+    with open(index_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    print('✓ 统一热更配置已注入 index.html')
+
+
 def inject_data_version(output_dir: str = 'output'):
     """将 zl-data 的数据版本注入 output/index.html（window.BK_DATA_VERSION）。
 
@@ -800,20 +827,23 @@ def main():
     else:
         print("⏭ 内置书籍资源复制已跳过（内置书已走 CDN，如需本地副本请在 config.yaml 设置 copy_book_resources: true）")
 
-    # ── 热更启动壳：output-boot/（APK webDir）与 PWA 引导根 output/app/ ──
+    # ── 统一热更（v3）：注入 window.__CX_HOT__ + 生成 output/hot/ ──
     try:
         _books_root = os.path.dirname(os.path.abspath(__file__))
+        _out = os.path.abspath(output_dir)
         if _books_root not in sys.path:
             sys.path.insert(0, _books_root)
-        from scripts.build_boot_shell import build_boot_shell
-        _boot = build_boot_shell(
-            _books_root, 'books', os.path.join(_books_root, 'output-boot'),
-            root=os.path.abspath(output_dir),
-            web_out=os.path.join(os.path.abspath(output_dir), 'app'),
-        )
-        print(f"✓ 启动壳已生成: shell={_boot['shellVersion']} data={_boot['dataVersion']}")
+        app_version = app_config.get('version', 'dev')
+        inject_hot_config(_out, 'books', app_version, auto_check_default=False)
+        from scripts.build_hot_release import build_hot_release, cleanup_legacy_output
+        removed = cleanup_legacy_output(_books_root, _out)
+        if removed:
+            print(f"✓ 已清理旧热更产物: {', '.join(removed)}")
+        _hot = build_hot_release(_books_root, 'books', _out)
+        print(f"✓ 热更清单已生成: {_hot['version']} files={_hot['fileCount']} "
+              f"total={_hot['totalSize'] / 1048576:.2f}MB")
     except Exception as e:
-        print(f"✗ 启动壳生成失败: {e}")
+        print(f"✗ 热更产物生成失败: {e}")
         raise
 
     print(f"\n{'=' * 60}")

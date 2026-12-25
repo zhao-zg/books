@@ -177,6 +177,11 @@ jobs:
         rm -f app-update.js.backup
         rm -f output/js/app-update/*.backup
         
+    - name: 统一热更 v3：重新生成热更清单（混淆后）
+      run: |
+        echo "=== 重新生成热更清单（混淆后） ==="
+        python scripts/build_hot_release.py --app books
+
     - name: 添加 Android 平台
       run: |
         echo "=== 添加 Android 平台 ==="
@@ -240,7 +245,7 @@ jobs:
         for f in MainActivity.java ApkInstallerPlugin.java ImageSaverPlugin.java \
                   NativeTTSPlugin.java TTSForegroundService.java \
                   CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java \
-                  ShellPlugin.java ShellRouteProcessor.java; do
+                  HotUpdatePlugin.java; do
           if [ -f "$PLUGIN_DIR/$f" ]; then
             echo "✓ $f 已恢复"
           else
@@ -290,6 +295,11 @@ jobs:
         echo ""
         echo "✓ Android 图标配置完成"
       
+    - name: 统一热更 v3：裁剪大资源（APK 仅保留热更文件）
+      run: |
+        echo "=== 统一热更 v3：裁剪大资源 ==="
+        python scripts/build_hot_release.py --app books --prune-apk
+
     - name: 同步 Capacitor
       run: |
         echo "=== 同步 Capacitor ==="
@@ -326,7 +336,7 @@ jobs:
         for f in MainActivity.java ApkInstallerPlugin.java ImageSaverPlugin.java \
                   NativeTTSPlugin.java TTSForegroundService.java \
                   CrashReporter.java CrashLogPlugin.java LanSyncPlugin.java \
-                  ShellPlugin.java ShellRouteProcessor.java; do
+                  HotUpdatePlugin.java; do
           git checkout HEAD -- android/app/src/main/java/com/books/app/$f
         done
         
@@ -927,4 +937,3 @@ jobs:
           -d '{"ref":"main"}'
         
         echo "✓ 已触发网站重新部署"
-

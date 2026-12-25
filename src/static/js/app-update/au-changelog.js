@@ -267,7 +267,7 @@
     // Cloudflare 更新检查
     AppUpdate.showCloudflareUpdateDialog = function(options) {
         // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
-        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+        if (window.CXHotUpdate && !(options && options.forceLegacy)) {
             if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
                 window.CXHotUpdate.checkForUpdates({ manual: true });
             }
@@ -391,7 +391,7 @@
     // GitHub 更新检查
     AppUpdate.showGitHubUpdateDialog = function(options) {
         // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
-        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+        if (window.CXHotUpdate && !(options && options.forceLegacy)) {
             if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
                 window.CXHotUpdate.checkForUpdates({ manual: true });
             }
@@ -462,7 +462,7 @@
     // PWA 更新检查对话框
     AppUpdate.showPwaUpdateDialog = function(options) {
         // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
-        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+        if (window.CXHotUpdate && !(options && options.forceLegacy)) {
             var hotStatus = (options && options.statusEl) || null;
             if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
                 window.CXHotUpdate.checkForUpdates({ manual: true, statusEl: hotStatus });
