@@ -547,3 +547,43 @@ test('检查更新弹窗：仅传 changelog 时渲染更新内容区块', async 
     delete global.CX;
   }
 });
+
+test('自动检查同步结束后手动检查立即可用且不会卡死（回归）', () => {
+  // 用子进程隔离：修复前这里的无限微任务递归会占满主线程并 OOM，只有超时终止子进程才能安全暴露回归
+  const { execFileSync } = require('node:child_process');
+  const script = [
+    "const MODULE_PATH = process.argv[1];",
+    "global.__CX_HOT__ = { app: 'sg', version: '0.6.7', baseLine: '0.6', platform: 'web', autoCheckDefault: true, baseUrl: 'https://example.test/' };",
+    "const data = { hot_last_check: String(Date.now()) };",
+    "global.localStorage = {",
+    "  getItem(k) { return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; },",
+    "  setItem(k, v) { data[k] = String(v); },",
+    "  removeItem(k) { delete data[k]; }",
+    "};",
+    "global.fetch = async () => ({",
+    "  ok: true, status: 200,",
+    "  text: async () => JSON.stringify({ schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',",
+    "    manifest: { file: 'hot/manifest.json', sha256: '0'.repeat(64), size: 0 } })",
+    "});",
+    "require(MODULE_PATH);",
+    "(async () => {",
+    "  const hot = global.CXHotUpdate;",
+    "  // 6 小时内已检查过：自动检查在第一个 await 之前同步返回 throttled",
+    "  const auto = await hot.checkForUpdates({ manual: false });",
+    "  if (auto.status !== 'throttled') throw new Error('auto: ' + auto.status);",
+    "  // 紧接着手动检查：修复前 activeTask 仍指向已结束的 Promise，会无限递归微任务导致主线程卡死",
+    "  const statusEl = { textContent: '' };",
+    "  const manual = await hot.checkForUpdates({ manual: true, statusEl });",
+    "  if (manual.status !== 'up-to-date') throw new Error('manual: ' + manual.status);",
+    "  if (statusEl.textContent !== '已是最新版本') throw new Error('statusEl: ' + statusEl.textContent);",
+    "  process.stdout.write('OK');",
+    "  process.exit(0);",
+    "})().catch((e) => { console.error(e); process.exit(1); });"
+  ].join('\n');
+  const out = execFileSync(process.execPath, ['-e', script, MODULE_PATH], {
+    timeout: 8000,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  assert.match(out, /OK/);
+});
