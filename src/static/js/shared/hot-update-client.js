@@ -616,8 +616,11 @@
         lines.push('<div>安装包：需要更新（当前 v' + res.currentBaseVersion + '）</div>');
       }
     }
-    if (res.contentUpdate) lines.push('<div>内容数据：' + res.contentVersion + '</div>');
-    if (res.shellUpdate) lines.push('<div>应用壳：' + res.shellVersion + '</div>');
+    // 内容数据与应用壳属于同一套热更，合并为一个“热更版本”条目展示
+    var hotParts = [];
+    if (res.contentUpdate) hotParts.push('内容 ' + res.contentVersion);
+    if (res.shellUpdate) hotParts.push('应用壳 ' + res.shellVersion);
+    if (hotParts.length) lines.push('<div>热更版本：' + hotParts.join(' · ') + '</div>');
     if (res.baseRequired && res.baseRequiredMessage) {
       lines.push('<div>' + String(res.baseRequiredMessage) + '</div>');
     }

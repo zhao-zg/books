@@ -219,6 +219,7 @@ class BootShellTest(unittest.TestCase):
             'function presentUpdates', 'function applyFromPrompt',
             'releaseOnly: true',
             'bk_auto_check_update', 'cx_auto_check_update',
+            '热更版本：', 'hotParts.join',
         ):
             self.assertIn(needle, js)
         # 不再保留旧的静默刷新/静默装壳定时器
