@@ -218,8 +218,9 @@ class BootShellTest(unittest.TestCase):
             files.extend(item['file'] for item in shard_obj.get('items') or [])
         ns = os.path.basename(ROOT)
         if ns == 'sg':
-            self.assertFalse(any(f.startswith('jianpu/') for f in files),
-                             '简谱数据应在线按需下载缓存，不进内容种子')
+            self.assertIn('songs/index.json', files)
+            self.assertTrue(any(f.startswith('jianpu/') for f in files),
+                            '简谱数据属于 sg 应用内容，应随内容种子/热更发布')
         elif ns == 'bible':
             self.assertFalse(any(f.startswith('data/parsing/') for f in files))
             self.assertFalse(any(re.match(r'^data/bible/[^/]+/', f) for f in files),
@@ -232,16 +233,6 @@ class BootShellTest(unittest.TestCase):
             self.assertIn('zl-data/books-index.json', files)
             self.assertFalse(any(f.startswith('zl-data/books/') for f in files),
                              '批量书籍不进入内容种子')
-
-    def test_sg_jianpu_fetches_on_demand_with_cache(self):
-        js_path = os.path.join(ROOT, 'src', 'static', 'js', 'song-app.js')
-        if not os.path.isfile(js_path):
-            return
-        with open(js_path, 'r', encoding='utf-8') as f:
-            js = f.read()
-        self.assertIn("'sg-jianpu-cache'", js)
-        self.assertIn('window.CX_SERVERS', js)
-        self.assertIn('_jpFetch(', js)
 
 
 class ContentRulesTest(unittest.TestCase):
@@ -285,8 +276,10 @@ class ContentRulesTest(unittest.TestCase):
         return {item['file'] for items in cf.collect_items(self.root, ns).values()
                 for item in items}
 
-    def test_sg_songs_only(self):
-        self.assertEqual(self._files('sg'), {'songs/index.json', 'resource-packs.json'})
+    def test_sg_songs_and_jianpu(self):
+        self.assertEqual(self._files('sg'), {
+            'songs/index.json', 'jianpu/index.json', 'jianpu/a/A1.json', 'resource-packs.json',
+        })
 
     def test_cx_only_latest_five_trainings(self):
         files = self._files('cx')
