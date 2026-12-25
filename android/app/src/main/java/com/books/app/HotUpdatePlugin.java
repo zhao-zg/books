@@ -162,6 +162,7 @@ public class HotUpdatePlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("baseVersion", apkVersion);
             ret.put("baseLine", baseLineOf(apkVersion));
+            ret.put("fromBaseSupported", true);
             ret.put("activeVersion", st.activeVersion);
             ret.put("previousVersion", st.previousVersion);
             ret.put("pendingVersion", st.pendingVersion);
@@ -179,7 +180,9 @@ public class HotUpdatePlugin extends Plugin {
             Context ctx = getContext();
             State st = readState(ctx);
             String text = null;
-            if (!st.activeVersion.isEmpty()) {
+            // base=true：忽略当前热更版本，强制读取 APK 内置基准包清单（用于从基准包重新热更）
+            boolean base = call.getBoolean("base", false);
+            if (!base && !st.activeVersion.isEmpty()) {
                 File mf = new File(manifestsRoot(ctx), st.activeVersion + ".json");
                 if (mf.isFile()) {
                     text = readText(mf);
@@ -287,8 +290,10 @@ public class HotUpdatePlugin extends Plugin {
             if (!staging.isDirectory()) throw new IOException("staging 不存在");
 
             State st = readState(ctx);
-            if (version.equals(st.activeVersion)) throw new IOException("该版本已是当前版本");
-            File oldDir = st.activeVersion.isEmpty() ? null : versionDir(ctx, st.activeVersion);
+            // fromBase=true：从 APK 基准包 + 暂存文件重建版本目录，允许重建当前已激活的同版本
+            boolean fromBase = call.getBoolean("fromBase", false);
+            if (!fromBase && version.equals(st.activeVersion)) throw new IOException("该版本已是当前版本");
+            File oldDir = (fromBase || st.activeVersion.isEmpty()) ? null : versionDir(ctx, st.activeVersion);
 
             File temp = new File(versionsRoot(ctx), ".tmp-" + version + "-" + System.currentTimeMillis());
             deleteDir(temp);
@@ -328,11 +333,21 @@ public class HotUpdatePlugin extends Plugin {
                 }
 
                 File finalDir = versionDir(ctx, version);
-                deleteDir(finalDir);
+                // 原子切换：旧目录先 rename 到 .trash-（同分区瞬时完成），再切入新目录，最后再递归删除旧目录，
+                // 避免“先递归删除正在运行的目录”造成 WebView 资源请求短暂 404
+                File trash = null;
+                if (finalDir.exists()) {
+                    trash = new File(versionsRoot(ctx), ".trash-" + version + "-" + System.currentTimeMillis());
+                    if (!finalDir.renameTo(trash)) {
+                        deleteDir(finalDir);
+                        trash = null;
+                    }
+                }
                 if (!temp.renameTo(finalDir)) {
                     copyDir(temp, finalDir);
                     deleteDir(temp);
                 }
+                if (trash != null) deleteDir(trash);
             } catch (Exception e) {
                 deleteDir(temp);
                 if (e instanceof IOException) throw (IOException) e;
@@ -491,6 +506,10 @@ public class HotUpdatePlugin extends Plugin {
                         if (cut > 0) stageVer = stageVer.substring(0, cut);
                         // 正在构建的临时目录不可删除（崩溃残留会在下次清理时删除）
                         if (keep.contains(stageVer) || ACTIVE_STAGES.contains(stageVer)) continue;
+                        deleteDir(child);
+                        removed++;
+                    } else if (name.startsWith(".trash-")) {
+                        // 提交成功后立即删除；崩溃/异常残留在这里兜底清理
                         deleteDir(child);
                         removed++;
                     } else if (!keep.contains(name) && !ACTIVE_STAGES.contains(name)) {
