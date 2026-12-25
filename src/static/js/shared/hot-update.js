@@ -1027,7 +1027,9 @@
       seen[b] = true;
       try {
         var url = joinUrl(b, CHANGELOG_PATH) + '?t=' + Date.now();
-        var res = await fetchWithTimeout(url, { cache: 'no-store' }, CHANGELOG_TIMEOUT, signal);
+        // 必须用 no-cache（而非 no-store）：四端 SW 都约定放行页面显式标记 no-cache 的请求，
+        // 否则 SW 缓存优先策略会把旧 changelog.json（热更桶/应用桶）当成最新内容返回
+        var res = await fetchWithTimeout(url, { cache: 'no-cache' }, CHANGELOG_TIMEOUT, signal);
         if (!res || !res.ok) throw new Error('changelog 请求失败: HTTP ' + (res ? res.status : '?'));
         var json = JSON.parse(await res.text());
         if (!json || typeof json !== 'object' || Object.prototype.toString.call(json) === '[object Array]') {

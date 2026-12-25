@@ -473,9 +473,11 @@ test('更新内容：渲染转义与分组', () => {
 
 test('changelog 拉取：主站失败回退备用站、成功缓存、异常返回 null', async () => {
   const calls = [];
+  const optsList = [];
   const origFetch = global.fetch;
-  global.fetch = async (url) => {
+  global.fetch = async (url, opts) => {
     calls.push(String(url));
+    optsList.push(opts || {});
     if (String(url).indexOf('https://a.example/') === 0) return { ok: false, status: 404, text: async () => '' };
     return { ok: true, status: 200, text: async () => JSON.stringify({ '0.7.0': { new: ['x'] } }) };
   };
@@ -484,6 +486,9 @@ test('changelog 拉取：主站失败回退备用站、成功缓存、异常返�
     const data = await I.fetchChangelog('https://a.example/', ['https://b.example/']);
     assert.ok(data && data['0.7.0']);
     assert.strictEqual(calls.length, 2);
+    // 必须用 no-cache：SW 放行 no-cache 请求，避免命中 SW 缓存里的旧 changelog
+    assert.strictEqual(optsList[0].cache, 'no-cache');
+    assert.strictEqual(optsList[1].cache, 'no-cache');
 
     const cached = await I.fetchChangelog('https://a.example/', ['https://b.example/']);
     assert.ok(cached && cached['0.7.0']);
