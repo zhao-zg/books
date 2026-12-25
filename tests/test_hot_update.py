@@ -207,6 +207,58 @@ class BootShellTest(unittest.TestCase):
         self.assertIn("typeof content.cleanup === 'function'", js)
 
 
+    def test_unified_auto_check_manager(self):
+        with open(os.path.join(ROOT, 'src', 'static', 'js', 'shared', 'hot-update-client.js'), 'r', encoding='utf-8') as f:
+            js = f.read()
+        # 统一入口：按各端开关自动检查，合并为一次检查，有更新只提示不静默应用
+        for needle in (
+            'checkForUpdates: checkForUpdates',
+            'applyAutoCheckSetting: applyAutoCheckSetting',
+            'AUTO_CHECK_KEY', 'cu_hot_auto_last_check',
+            'DISMISS_KEY', 'cu_hot_prompt_dismissed',
+            'function presentUpdates', 'function applyFromPrompt',
+            'releaseOnly: true',
+            'bk_auto_check_update', 'cx_auto_check_update',
+        ):
+            self.assertIn(needle, js)
+        # 不再保留旧的静默刷新/静默装壳定时器
+        self.assertNotIn('setTimeout(function () { refreshContent(); }, 1200)', js)
+        self.assertNotIn('setTimeout(function () { checkShell(); }, 2500)', js)
+        # 旧更新器在热更容器内转入统一检查，且不再自行静默检查
+        for app in ('sg', 'bible', 'cx'):
+            path = os.path.join(os.path.dirname(ROOT), app, 'src', 'static', 'js', 'app-update.js')
+            if not os.path.isfile(path):
+                continue
+            with open(path, 'r', encoding='utf-8') as f:
+                src = f.read()
+            self.assertIn('checkForUpdates({ manual: true', src, app)
+            self.assertIn("if (window.__CX_HOT_CONTAINER__) return;", src, app)
+            self.assertIn('forceLegacy', src, app)
+        # 各端设置里的自动检查开关联动重新调度
+        toggle_files = {
+            'sg': os.path.join('src', 'static', 'js', 'theme-toggle.js'),
+            'bible': os.path.join('src', 'static', 'js', 'bible-renderer.js'),
+            'cx': os.path.join('src', 'static', 'js', 'theme-toggle.js'),
+            'books': os.path.join('src', 'static', 'js', 'renderer', 'renderer-api.js'),
+        }
+        for app, rel in toggle_files.items():
+            path = os.path.join(os.path.dirname(ROOT), app, rel)
+            if not os.path.isfile(path):
+                continue
+            with open(path, 'r', encoding='utf-8') as f:
+                src = f.read()
+            self.assertIn('applyAutoCheckSetting', src, app)
+        books_js = os.path.join(os.path.dirname(ROOT), 'books', 'src', 'static', 'js')
+        if os.path.isdir(books_js):
+            with open(os.path.join(books_js, 'app-update', 'au-init.js'), 'r', encoding='utf-8') as f:
+                self.assertIn("if (window.__CX_HOT_CONTAINER__) return;", f.read())
+            with open(os.path.join(books_js, 'app-update', 'au-changelog.js'), 'r', encoding='utf-8') as f:
+                self.assertIn('checkForUpdates({ manual: true', f.read())
+            with open(os.path.join(books_js, 'data-manager', 'dm-index.js'), 'r', encoding='utf-8') as f:
+                self.assertIn("if (win.__CX_HOT_CONTAINER__) return;", f.read())
+            with open(os.path.join(books_js, 'data-manager', 'dm-update.js'), 'r', encoding='utf-8') as f:
+                self.assertIn("hot-container-managed", f.read())
+
     def test_content_manifest_keeps_initial_bundle_lean(self):
         manifest_path = os.path.join(OUT, 'content', 'manifest.json')
         if not os.path.isfile(manifest_path):

@@ -786,7 +786,7 @@
     });
   }
 
-  ShellUpdate.prototype._fetchReleaseAndManifest = function (shouldAbort, contentSchema) {
+  ShellUpdate.prototype._fetchRelease = function (shouldAbort, contentSchema) {
     var self = this;
     var candidates = this.baseUrls.map(trimSlash);
     var lastErr = null;
@@ -815,37 +815,18 @@
           gateErr.code = 'BASE_UPDATE_REQUIRED';
           throw gateErr;
         }
-        var manifestUrls = [];
-        var seen = {};
-        function add(u) { if (!seen[u]) { seen[u] = true; manifestUrls.push(u); } }
-        add(joinUrl(base, release.manifest.file));
-        self.baseUrls.forEach(function (b) { add(joinUrl(trimSlash(b), release.manifest.file)); });
-        return self._fetchBytes(manifestUrls, null, shouldAbort).then(function (manifestBytes) {
-          if (release.manifest.size && manifestBytes.length !== release.manifest.size) {
-            throw new Error('shell/manifest.json 大小校验失败');
-          }
-          return sha256Hex(manifestBytes).then(function (sha) {
-            if (self.verify && sha && sha !== release.manifest.sha256) {
-              throw new Error('shell/manifest.json SHA-256 校验失败');
-            }
-            var manifest = JSON.parse((typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8').decode(manifestBytes) : '');
-            if (!manifest || manifest.schema !== 1 || manifest.shellVersion !== release.shellVersion) {
-              throw new Error('shell/manifest.json 与 release.json 不一致');
-            }
-            if (contentSchema && contentSchema.length && release.contentSchema && release.contentSchema.length &&
-                !release.contentSchema.some(function (v) { return contentSchema.indexOf(v) !== -1; })) {
-              var schemaErr = new Error('壳 contentSchema 与当前内容协议不兼容');
-              schemaErr.code = 'CONTENT_SCHEMA_UNSUPPORTED';
-              throw schemaErr;
-            }
-            var bases = [];
-            var seenBases = {};
-            [base].concat(self.baseUrls.map(trimSlash)).forEach(function (b) {
-              if (!seenBases[b]) { seenBases[b] = true; bases.push(b); }
-            });
-            return { release: release, manifest: manifest, base: base, bases: bases };
-          });
+        if (contentSchema && contentSchema.length && release.contentSchema && release.contentSchema.length &&
+            !release.contentSchema.some(function (v) { return contentSchema.indexOf(v) !== -1; })) {
+          var schemaErr = new Error('壳 contentSchema 与当前内容协议不兼容');
+          schemaErr.code = 'CONTENT_SCHEMA_UNSUPPORTED';
+          throw schemaErr;
+        }
+        var bases = [];
+        var seenBases = {};
+        [base].concat(self.baseUrls.map(trimSlash)).forEach(function (b) {
+          if (!seenBases[b]) { seenBases[b] = true; bases.push(b); }
         });
+        return { release: release, base: base, bases: bases };
       }).catch(function (err) {
         if (err && err.code === ERR_CANCELLED) throw err;
         if (err && (err.code === 'BASE_UPDATE_REQUIRED' || err.code === 'CONTENT_SCHEMA_UNSUPPORTED')) throw err;
@@ -855,6 +836,34 @@
       });
     }
     return tryCandidate(0);
+  };
+
+  ShellUpdate.prototype._fetchReleaseAndManifest = function (shouldAbort, contentSchema) {
+    var self = this;
+    return this._fetchRelease(shouldAbort, contentSchema).then(function (pack) {
+      var release = pack.release;
+      var base = pack.base;
+      var manifestUrls = [];
+      var seen = {};
+      function add(u) { if (!seen[u]) { seen[u] = true; manifestUrls.push(u); } }
+      add(joinUrl(base, release.manifest.file));
+      self.baseUrls.forEach(function (b) { add(joinUrl(trimSlash(b), release.manifest.file)); });
+      return self._fetchBytes(manifestUrls, null, shouldAbort).then(function (manifestBytes) {
+        if (release.manifest.size && manifestBytes.length !== release.manifest.size) {
+          throw new Error('shell/manifest.json 大小校验失败');
+        }
+        return sha256Hex(manifestBytes).then(function (sha) {
+          if (self.verify && sha && sha !== release.manifest.sha256) {
+            throw new Error('shell/manifest.json SHA-256 校验失败');
+          }
+          var manifest = JSON.parse((typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8').decode(manifestBytes) : '');
+          if (!manifest || manifest.schema !== 1 || manifest.shellVersion !== release.shellVersion) {
+            throw new Error('shell/manifest.json 与 release.json 不一致');
+          }
+          return { release: release, manifest: manifest, base: base, bases: pack.bases };
+        });
+      });
+    });
   };
 
   ShellUpdate.prototype.check = function (opts) {
@@ -872,7 +881,10 @@
       }
     }
     if (this._checkPromise && !opts.force) return this._checkPromise;
-    var work = this._fetchReleaseAndManifest(shouldAbort, opts.contentSchema).then(function (pack) {
+    var packPromise = opts.releaseOnly
+      ? this._fetchRelease(shouldAbort, opts.contentSchema)
+      : this._fetchReleaseAndManifest(shouldAbort, opts.contentSchema);
+    var work = packPromise.then(function (pack) {
       var cur = currentShellVersion();
       var needUpdate = !!pack.release.shellVersion && pack.release.shellVersion !== cur;
       var plan = {
@@ -883,16 +895,18 @@
         baseOk: true,
         reason: needUpdate ? 'different' : 'up-to-date',
         release: pack.release,
-        manifest: pack.manifest,
+        manifest: pack.manifest || null,
         base: pack.base,
         bases: pack.bases,
-        files: pack.manifest.files || [],
+        files: (pack.manifest && pack.manifest.files) || [],
         pack: pack.release.pack || null,
+        releaseOnly: !!opts.releaseOnly,
       };
       try { localStorage.setItem(LS_LAST_CHECK, String(Date.now())); } catch (e) {}
       dispatch('su:checked', {
         namespace: self.namespace, shellVersion: plan.shellVersion,
         currentVersion: cur, needUpdate: needUpdate,
+        releaseOnly: plan.releaseOnly,
       });
       return plan;
     }).catch(function (err) {
@@ -1210,6 +1224,7 @@
   ShellUpdate.NativeShellAdapter = NativeShellAdapter;
   ShellUpdate.WebShellAdapter = WebShellAdapter;
   ShellUpdate.compareVersion = compareVersion;
+  ShellUpdate.currentBaseVersion = currentBaseVersion;
   ShellUpdate.version = SU_VERSION;
 
   if (typeof window !== 'undefined') window.ShellUpdate = ShellUpdate;

@@ -260,6 +260,10 @@
             } else if (action === 'check-update') {
               // ★ 手动检查更新——临时允许网络请求
               var _doCheck = function() {
+                if (win.__CX_HOT_CONTAINER__ && win.CXHotUpdate && typeof win.CXHotUpdate.checkForUpdates === 'function') {
+                  win.CXHotUpdate.checkForUpdates({ manual: true });
+                  return;
+                }
                 // ★ 数据索引也是缓存优先，手动检查时一并刷新（否则重启仍读旧索引）
                 if (win.DataManager && win.DataManager.checkIndexUpdate) {
                   win.DataManager.checkIndexUpdate({ includeLegacy: true }).then(function (r) {
@@ -329,6 +333,9 @@
         var ac2 = document.getElementById('meAutoCheckToggle');
         if (ac2) ac2.addEventListener('change', function() {
           try { if (this.checked) localStorage.setItem('bk_auto_check_update', '1'); else localStorage.removeItem('bk_auto_check_update'); } catch (e) {}
+          try {
+            if (win.CXHotUpdate && typeof win.CXHotUpdate.applyAutoCheckSetting === 'function') win.CXHotUpdate.applyAutoCheckSetting();
+          } catch (e) {}
         });
       }
       var dt2 = document.getElementById('meDevToggle');

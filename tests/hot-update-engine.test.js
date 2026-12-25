@@ -522,3 +522,117 @@ test('check 的分片清单路径按内容目录（content/）解析', async () 
   assert.ok(urls.some((u) => u.indexOf('https://example.test/content/manifests/songs.json') === 0));
   assert.ok(!urls.some((u) => u.indexOf('https://example.test/manifests/songs.json') === 0));
 });
+
+test('内容 check releaseOnly 只请求 release.json，不拉 manifest/分片', async () => {
+  const storage = makeStorage();
+  const release = {
+    schema: 1,
+    dataVersion: 'v2',
+    manifest: { file: 'content/manifest.json', sha256: 'm', size: 1 },
+  };
+  const urls = [];
+  global.fetch = async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u.indexOf('release.json') !== -1) {
+      return new Response(JSON.stringify(release), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+  };
+  const cu = new ContentUpdate({ namespace: 'sg', storage, baseUrls: ['https://example.test'] });
+  const plan = await cu.check({ releaseOnly: true });
+  assert.equal(plan.releaseOnly, true);
+  assert.equal(plan.needUpdate, true);
+  assert.equal(plan.dataVersion, 'v2');
+  assert.equal(urls.length, 1);
+  assert.ok(urls[0].indexOf('https://example.test/content/release.json') === 0);
+  assert.equal(storage.meta.state.checkedVersion, 'v2');
+});
+
+test('自动检查受 throttle 限制，未过期时不重复发请求', async () => {
+  const storage = makeStorage();
+  const release = {
+    schema: 1,
+    dataVersion: 'v2',
+    manifest: { file: 'content/manifest.json', sha256: 'm', size: 1 },
+  };
+  let count = 0;
+  global.fetch = async () => {
+    count += 1;
+    return new Response(JSON.stringify(release), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  };
+  const cu = new ContentUpdate({ namespace: 'sg', storage, baseUrls: ['https://example.test'] });
+  const first = await cu.check({ auto: true, releaseOnly: true });
+  assert.equal(first.needUpdate, true);
+  const second = await cu.check({ auto: true, releaseOnly: true });
+  assert.equal(second.skipped, true);
+  assert.equal(second.reason, 'throttled');
+  assert.equal(count, 1);
+});
+
+test('壳 check releaseOnly 只请求壳 release.json，不拉壳 manifest', async () => {
+  const ls = installFakeLocalStorage();
+  ls['cu_shell_current'] = JSON.stringify({ shellVersion: 'v1', baseVersion: '1.0.0' });
+  const prevWindow = global.window;
+  delete global.window;
+  try {
+    const release = {
+      schema: 1,
+      shellVersion: 'v2',
+      manifest: { file: 'shell/manifest.json', sha256: 'm' },
+      platforms: [],
+    };
+    const urls = [];
+    global.fetch = async (url) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.indexOf('shell/release.json') !== -1) {
+        return new Response(JSON.stringify(release), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    };
+    const su = new ShellUpdate({ namespace: 'sg', adapter: { install: async () => ({}) }, baseUrls: ['https://example.test'] });
+    const plan = await su.check({ releaseOnly: true });
+    assert.equal(plan.releaseOnly, true);
+    assert.equal(plan.needUpdate, true);
+    assert.equal(plan.shellVersion, 'v2');
+    assert.equal(plan.manifest, null);
+    assert.equal(urls.length, 1);
+    assert.ok(urls[0].indexOf('https://example.test/shell/release.json') === 0);
+  } finally {
+    if (prevWindow === undefined) delete global.window; else global.window = prevWindow;
+  }
+});
+
+test('壳 minBaseVersion 高于当前基础包时返回基线包更新标记', async () => {
+  const ls = installFakeLocalStorage();
+  ls['cu_shell_current'] = JSON.stringify({ shellVersion: 'v1', baseVersion: '1.0.0' });
+  const prevWindow = global.window;
+  delete global.window;
+  try {
+    const release = {
+      schema: 1,
+      shellVersion: 'v2',
+      minBaseVersion: '2.0.0',
+      manifest: { file: 'shell/manifest.json', sha256: 'm' },
+      platforms: [],
+    };
+    global.fetch = async () => new Response(JSON.stringify(release), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+    const su = new ShellUpdate({ namespace: 'sg', adapter: { install: async () => ({}) }, baseUrls: ['https://example.test'] });
+    const plan = await su.check({ releaseOnly: true });
+    assert.equal(plan.skipped, true);
+    assert.equal(plan.baseOk, false);
+    assert.equal(plan.needUpdate, false);
+    assert.equal(plan.reason, 'BASE_UPDATE_REQUIRED');
+  } finally {
+    if (prevWindow === undefined) delete global.window; else global.window = prevWindow;
+  }
+});

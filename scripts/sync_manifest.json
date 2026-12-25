@@ -9,8 +9,8 @@
     "src/boot/sw.js": "56d0fb6667840b8540cb7cfb5e564c2db3b94603c9c3c455108d7c50df95f1d6",
     "src/boot/offline.html": "1c8c17dbab5aaea1d227f5b7931d0bf07d9d35c47cd9fbdac571a75070b2bda7",
     "src/boot/shell-updater.js": "9226db12d9301b553c7b0dd967dbc3a27fe35fc21dd74b2bd8ae78ab90017dcc",
-    "src/static/js/shared/content-update.js": "d0f195f412d38271fb5bbc62354bd13927505d42e015c9d473571b5b79cb92f4",
-    "src/static/js/shared/shell-update.js": "fd92a227f5b10f6e8cbc8833e4ec43cc6299b633e5576a02de6d334fbfd8551d",
-    "src/static/js/shared/hot-update-client.js": "aa27ffa00093837761b7d3e884617688ba26b8c36a65416fb54e5016fc0b2f25"
+    "src/static/js/shared/content-update.js": "d306c80156bdd1dbe1e70c21f050c57884ea7162af8ece3817023bac33fd3f4d",
+    "src/static/js/shared/shell-update.js": "25d79c1b5d7c526f711e7557b8e9f71e83b1e6f0745e1c96a308be916554f305",
+    "src/static/js/shared/hot-update-client.js": "ca33b34cbe567773f90b5fef77f50d117ba40ef94533291bb3c46a433b5b0018"
   }
 }

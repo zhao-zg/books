@@ -1027,6 +1027,10 @@ function _dmNotifyLegacyOnce(plan) {
  */
 function autoCheckDataUpdates(opts) {
   opts = opts || {};
+  // 热更容器：自动检查与更新由 CXHotUpdate.checkForUpdates 统一管理（须用户确认，不静默应用）
+  if (win.__CX_HOT_CONTAINER__) {
+    return Promise.resolve({ skipped: true, reason: 'hot-container-managed' });
+  }
   if (!(win.BK && win.BK.shouldAllowNetworkRequest && win.BK.shouldAllowNetworkRequest())) {
     return Promise.resolve({ skipped: true, reason: 'network-disabled' });
   }

@@ -77,6 +77,8 @@
    */
   function _silentCheckUpdate() {
     if (win.__BK_LOCAL_DEV__) return;
+    // 热更容器：自动检查由 CXHotUpdate.checkForUpdates 统一管理，不再重复请求/静默应用
+    if (win.__CX_HOT_CONTAINER__) return;
     // ★ 未开启自动检查更新时，跳过网络请求
     if (!(win.BK && win.BK.shouldAllowNetworkRequest && win.BK.shouldAllowNetworkRequest())) return;
     if (typeof autoCheckDataUpdates !== 'function') return;

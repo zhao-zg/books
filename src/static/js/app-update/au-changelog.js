@@ -265,7 +265,14 @@
     }
     
     // Cloudflare 更新检查
-    AppUpdate.showCloudflareUpdateDialog = function() {
+    AppUpdate.showCloudflareUpdateDialog = function(options) {
+        // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
+        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+            if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
+                window.CXHotUpdate.checkForUpdates({ manual: true });
+            }
+            return;
+        }
         var CLOUDFLARE_SERVERS = (window.BK_SERVERS && window.BK_SERVERS.cloudflare) || [];
         
         var closeDialog = createUpdateDialog('cloudflareUpdateDialog', '发现新版本', 'cfCheckStatus', 'cfUpdateBtn');
@@ -382,7 +389,14 @@
     };
     
     // GitHub 更新检查
-    AppUpdate.showGitHubUpdateDialog = function() {
+    AppUpdate.showGitHubUpdateDialog = function(options) {
+        // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
+        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+            if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
+                window.CXHotUpdate.checkForUpdates({ manual: true });
+            }
+            return;
+        }
         var GITHUB_API_URL = (window.BK_SERVERS && window.BK_SERVERS.github_api) ||
             'https://api.github.com/repos/zhao-zg/books/releases/latest';
         
@@ -447,6 +461,14 @@
     
     // PWA 更新检查对话框
     AppUpdate.showPwaUpdateDialog = function(options) {
+        // 热更容器：统一走 CXHotUpdate 检查（用户确认后再更新）；forceLegacy 用于用户确认后的整包更新
+        if (window.__CX_HOT_CONTAINER__ && window.CXHotUpdate && !(options && options.forceLegacy)) {
+            var hotStatus = (options && options.statusEl) || null;
+            if (typeof window.CXHotUpdate.checkForUpdates === 'function') {
+                window.CXHotUpdate.checkForUpdates({ manual: true, statusEl: hotStatus });
+            }
+            return;
+        }
         var root = (options && options.root) || './';
         var extStatusEl = (options && options.statusEl) || null;
 
@@ -552,4 +574,3 @@ window.__bkUpdateInProgress = false;
                 }
             });
     };
-

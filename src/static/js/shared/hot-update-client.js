@@ -267,42 +267,455 @@
     window.fetch = wrapped;
   }
 
-  function refreshContent() {
-    if (hotDisabled() || disabled) return Promise.resolve(null);
-    if (!content) return Promise.resolve(null);
-    return content.ready().then(function () { return refreshAssets(); }).then(function () {
-      return content.check({ auto: true });
-    }).then(function (plan) {
-      if (!plan || !plan.needUpdate) return null;
-      if (!plan.toDownload || !plan.toDownload.length) return null;
-      return content.apply(plan, { background: true, concurrency: 3 }).catch(function (err) {
-        if (window.console) console.warn('[HotUpdate] 内容更新失败', (err && err.message) || err);
-        bumpStat('contentFailures');
-        return null;
-      }).then(function (res) {
-        // 清理未被引用的旧内容版本桶，避免缓存无限增长（至少保留当前版本与种子）
-        try { if (content && typeof content.cleanup === 'function') content.cleanup(); } catch (e) {}
-        refreshStorageBytes();
-        return res;
-      });
-    }).catch(function () { return null; });
+  // ── 统一检查更新（整包 / 应用壳 / 内容） ────────────────────────────
+  // 自动检查只做“检查 + 提示”，不静默下载应用壳/内容；用户确认后才安装或
+  // 激活。检查阶段只请求三个 release 级清单（content/shell/version.json），
+  // 且由统一节流键控制频率，减少请求量。
+  var CHECK_INTERVAL_MS = cfg.checkIntervalMs || 6 * 3600 * 1000;
+  var AUTO_CHECK_KEY = 'cu_hot_auto_last_check';
+  var DISMISS_KEY = 'cu_hot_prompt_dismissed';
+  var autoTimer = null;
+  var checkPromise = null;
+  var lastCheckResult = null;
+
+  function readLSValue(key) {
+    try {
+      var raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  function writeLSValue(key, value) {
+    try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
   }
 
-  function checkShell() {
-    if (hotDisabled() || disabled) return Promise.resolve(null);
-    if (!shell) return Promise.resolve(null);
-    return shell.check({ auto: true }).then(function (plan) {
-      if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
-      return shell.install(plan, {}).then(function () {
-        // 原生持久化 serverBasePath，冷启动由 ShellPlugin.prepareBoot 做启动守卫；
-        // Web 适配器忽略 persist，由引导页/引导 SW 按桶激活。
-        return shell.activate({ shellVersion: plan.shellVersion, persist: true });
+  function autoCheckEnabled() {
+    try {
+      var ls = window.localStorage;
+      if (cfg.namespace === 'sg') return ls.getItem('cx_auto_check_update') !== '0';
+      if (cfg.namespace === 'bible' || cfg.namespace === 'cx') {
+        return ls.getItem('cx_auto_check_update') === '1';
+      }
+      if (cfg.namespace === 'books') return ls.getItem('bk_auto_check_update') === '1';
+    } catch (e) {}
+    return true;
+  }
+
+  function compareVersions(a, b) {
+    try {
+      if (window.ShellUpdate && typeof window.ShellUpdate.compareVersion === 'function') {
+        return window.ShellUpdate.compareVersion(a, b);
+      }
+    } catch (e) {}
+    var pa = String(a || '').replace(/^v/i, '').split('.');
+    var pb = String(b || '').replace(/^v/i, '').split('.');
+    var len = Math.max(pa.length, pb.length);
+    for (var i = 0; i < len; i++) {
+      var na = parseInt(pa[i] || '0', 10) || 0;
+      var nb = parseInt(pb[i] || '0', 10) || 0;
+      if (na > nb) return 1;
+      if (na < nb) return -1;
+    }
+    return 0;
+  }
+
+  function currentBaseVersion() {
+    try {
+      if (window.CXBootstrap && window.CXBootstrap.baseVersion) return String(window.CXBootstrap.baseVersion);
+    } catch (e) {}
+    try {
+      if (window.ShellUpdate && typeof window.ShellUpdate.currentBaseVersion === 'function') {
+        return window.ShellUpdate.currentBaseVersion();
+      }
+    } catch (e) {}
+    try {
+      var cur = JSON.parse(window.localStorage.getItem('cu_shell_current') || 'null');
+      if (cur && cur.baseVersion) return String(cur.baseVersion);
+    } catch (e) {}
+    return '1.0.0';
+  }
+
+  function fetchBaseVersion() {
+    var urls = baseUrls().map(function (b) {
+      return String(b).replace(/\/+$/, '') + '/version.json?t=' + Date.now();
+    });
+    if (!urls.length) return Promise.reject(new Error('无可用服务器'));
+    function fetchOne(url) {
+      var opts = { cache: 'no-cache' };
+      var ctrl = null;
+      var timer = null;
+      try {
+        if (typeof AbortController === 'function') {
+          ctrl = new AbortController();
+          opts.signal = ctrl.signal;
+          timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000);
+        }
+      } catch (e) {}
+      return fetch(url, opts).then(function (r) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status));
+        return r.json();
+      }).then(function (data) {
+        if (!data || typeof data !== 'object') throw new Error('version.json 格式无效');
+        return { remote: data, url: url };
       }).catch(function (err) {
-        if (window.console) console.warn('[HotUpdate] 应用壳更新失败', (err && err.message) || err);
-        bumpStat('shellFailures');
-        return null;
+        if (timer) { clearTimeout(timer); timer = null; }
+        throw err;
       });
-    }).catch(function () { return null; });
+    }
+    var tasks = urls.map(fetchOne);
+    if (typeof Promise.any === 'function') return Promise.any(tasks);
+    return new Promise(function (resolve, reject) {
+      var left = tasks.length;
+      var lastErr = null;
+      if (!left) { reject(new Error('无可用服务器')); return; }
+      tasks.forEach(function (p) {
+        p.then(resolve).catch(function (err) {
+          lastErr = err;
+          left--;
+          if (left === 0) reject(lastErr || new Error('无法获取版本信息'));
+        });
+      });
+    });
+  }
+
+  function applyBaseConfig(data) {
+    if (!data || typeof data !== 'object') return;
+    try { if (window.CX && typeof window.CX.applySponsorState === 'function') window.CX.applySponsorState(data); } catch (e) {}
+    try { if (window.BK && typeof window.BK.applySponsorState === 'function') window.BK.applySponsorState(data); } catch (e) {}
+    try {
+      if (window.CXUsage && typeof window.CXUsage.applyUsageStatsConfig === 'function') {
+        window.CXUsage.applyUsageStatsConfig(window.CX_SERVERS || null, data);
+      }
+    } catch (e) {}
+  }
+
+  function probeUpdates() {
+    if (checkPromise) return checkPromise;
+    var contentPlan = null;
+    var shellPlan = null;
+    var baseRemote = null;
+    var anyOk = false;
+    var tasks = [];
+    if (content) {
+      tasks.push(content.check({ auto: false, releaseOnly: true }).then(function (plan) {
+        contentPlan = plan;
+        anyOk = true;
+      }).catch(function (err) {
+        if (window.console) console.warn('[HotUpdate] 内容检查失败', (err && err.message) || err);
+      }));
+    }
+    if (shell) {
+      tasks.push(shell.check({ auto: false, releaseOnly: true, force: true }).then(function (plan) {
+        shellPlan = plan;
+        anyOk = true;
+      }).catch(function (err) {
+        if (window.console) console.warn('[HotUpdate] 应用壳检查失败', (err && err.message) || err);
+      }));
+    }
+    tasks.push(fetchBaseVersion().then(function (res) {
+      baseRemote = res;
+      anyOk = true;
+    }).catch(function (err) {
+      if (window.console) console.warn('[HotUpdate] 安装包版本检查失败', (err && err.message) || err);
+    }));
+    checkPromise = Promise.all(tasks).then(function () {
+      checkPromise = null;
+      var baseCur = currentBaseVersion();
+      var baseRemoteVersion = '';
+      var baseUpdate = false;
+      var baseRequired = false;
+      var baseRequiredMessage = '';
+      if (baseRemote && baseRemote.remote) {
+        applyBaseConfig(baseRemote.remote);
+        baseRemoteVersion = String(baseRemote.remote.apk_version || baseRemote.remote.version || '');
+        if (baseRemoteVersion) {
+          var cmp = compareVersions(baseRemoteVersion, baseCur);
+          if (cmp > 0) baseUpdate = true;
+        }
+      }
+      if (shellPlan && shellPlan.baseOk === false) {
+        baseUpdate = true;
+        baseRequired = true;
+        baseRequiredMessage = shellPlan.message || '';
+        if (!baseRemoteVersion && shellPlan.release && shellPlan.release.minBaseVersion) {
+          baseRemoteVersion = String(shellPlan.release.minBaseVersion);
+        }
+      }
+      var contentUpdate = !!(contentPlan && contentPlan.needUpdate && contentPlan.dataVersion);
+      var shellUpdate = !!(shellPlan && shellPlan.needUpdate && shellPlan.shellVersion);
+      var result = {
+        namespace: cfg.namespace,
+        baseUpdate: baseUpdate,
+        baseRequired: baseRequired,
+        baseRequiredMessage: baseRequiredMessage,
+        baseVersion: baseRemoteVersion,
+        currentBaseVersion: baseCur,
+        contentUpdate: contentUpdate,
+        contentVersion: contentUpdate ? String(contentPlan.dataVersion) : '',
+        shellUpdate: shellUpdate,
+        shellVersion: shellUpdate ? String(shellPlan.shellVersion) : '',
+        hasUpdate: baseUpdate || contentUpdate || shellUpdate,
+        contentPlan: contentPlan,
+        shellPlan: shellPlan,
+        probeOk: anyOk,
+      };
+      lastCheckResult = result;
+      if (anyOk) writeLSValue(AUTO_CHECK_KEY, Date.now());
+      return result;
+    }, function (err) {
+      checkPromise = null;
+      throw err;
+    });
+    return checkPromise;
+  }
+
+  function dialogProvider() {
+    try {
+      if (cfg.namespace === 'books' && window.BK && typeof window.BK.openDialog === 'function') return 'bk';
+      if (window.CX && typeof window.CX.openDialog === 'function') return 'cx';
+      if (window.BK && typeof window.BK.openDialog === 'function') return 'bk';
+    } catch (e) {}
+    return '';
+  }
+
+  function comboKey(res) {
+    return [res.contentVersion || '', res.shellVersion || '', res.baseVersion || '', res.baseRequired ? '1' : '0'].join('|');
+  }
+
+  function showPromptDialog(title, descHtml, buttonsHtml, onClose) {
+    var provider = dialogProvider();
+    if (!provider) return null;
+    var isBk = provider === 'bk';
+    var maskId = 'cxHotUpdatePrompt_' + (cfg.namespace || 'app');
+    var html = isBk
+      ? '<div class="bk-dialog"><div class="bk-dialog-title">' + title + '</div>' +
+        '<div class="bk-dialog-body"><div class="bk-dialog-desc" id="cxHotUpdateDesc">' + descHtml + '</div></div>' +
+        '<div class="bk-dialog-actions">' + buttonsHtml + '</div></div>'
+      : '<div class="cx-dialog"><div class="cx-dialog-title">' + title + '</div>' +
+        '<div class="cx-dialog-desc" id="cxHotUpdateDesc">' + descHtml + '</div>' +
+        '<div class="cx-dialog-actions">' + buttonsHtml + '</div></div>';
+    try {
+      if (isBk) {
+        return window.BK.openDialog({ id: maskId, html: html, onClose: onClose });
+      }
+      return window.CX.openDialog({
+        id: maskId,
+        html: html,
+        className: 'cx-dialog-mask',
+        onClose: onClose,
+        noMaskDismiss: false,
+      });
+    } catch (e) { return null; }
+  }
+
+  function openBaseUpdateDialog() {
+    try {
+      var isNative = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' &&
+        window.Capacitor.isNativePlatform());
+      if (window.AppUpdate) {
+        if (isNative) {
+          if (typeof window.AppUpdate.showCloudflareUpdateDialog === 'function') {
+            window.AppUpdate.showCloudflareUpdateDialog({ forceLegacy: true });
+            return;
+          }
+          if (typeof window.AppUpdate.showGitHubUpdateDialog === 'function') {
+            window.AppUpdate.showGitHubUpdateDialog({ forceLegacy: true });
+            return;
+          }
+        } else if (typeof window.AppUpdate.showPwaUpdateDialog === 'function') {
+          window.AppUpdate.showPwaUpdateDialog({ root: (window.CX_ROOT || './'), forceLegacy: true });
+          return;
+        }
+      }
+    } catch (e) {}
+    try { if (window.alert) window.alert('请前往应用商店或发布页更新安装包'); } catch (e) {}
+  }
+
+  function applyFromPrompt(res, dlg) {
+    var descEl = document.getElementById('cxHotUpdateDesc');
+    var laterBtn = document.getElementById('cxHotUpdateLater');
+    var nowBtn = document.getElementById('cxHotUpdateNow');
+    var done = false;
+    if (res.baseUpdate) {
+      if (dlg && dlg.close) dlg.close();
+      openBaseUpdateDialog();
+      return;
+    }
+    if (laterBtn) laterBtn.style.display = 'none';
+    if (nowBtn) nowBtn.disabled = true;
+    function setDesc(text) {
+      if (descEl) descEl.innerHTML = text;
+    }
+    var chain = Promise.resolve();
+    if (res.contentUpdate && content) {
+      chain = chain.then(function () {
+        setDesc('正在检查内容更新...');
+        return content.check({ auto: false });
+      }).then(function (plan) {
+        if (!plan || !plan.needUpdate) return null;
+        setDesc('正在下载内容...');
+        return content.apply(plan, { background: false, concurrency: 3 }).then(function (result) {
+          if (result && result.failed) throw new Error('内容更新失败（' + result.failed + ' 个文件）');
+          return result;
+        });
+      }).then(function () {
+        try { if (content && typeof content.cleanup === 'function') content.cleanup(); } catch (e) {}
+        refreshAssets();
+        refreshStorageBytes();
+      });
+    }
+    if (res.shellUpdate && shell) {
+      chain = chain.then(function () {
+        setDesc('正在下载应用壳...');
+        return shell.check({ auto: false, force: true });
+      }).then(function (plan) {
+        if (!plan || !plan.needUpdate || !plan.shellVersion) return null;
+        return shell.install(plan, {}).then(function () {
+          return shell.activate({ shellVersion: plan.shellVersion, persist: true });
+        });
+      });
+    }
+    chain.then(function () {
+      done = true;
+      setDesc('更新完成，正在重新加载...');
+      if (dlg && dlg.close) dlg.close();
+      setTimeout(function () { try { window.location.reload(); } catch (e) {} }, 600);
+    }).catch(function (err) {
+      var msg = (err && err.message) || String(err);
+      if (window.console) console.warn('[HotUpdate] 更新失败', msg);
+      setDesc('更新失败：' + msg);
+      if (laterBtn) { laterBtn.style.display = ''; laterBtn.textContent = '关闭'; }
+      if (nowBtn) { nowBtn.disabled = false; nowBtn.textContent = '重试'; }
+      if (nowBtn) nowBtn.onclick = function () {
+        if (nowBtn.disabled) return;
+        applyFromPrompt(res, dlg);
+      };
+    });
+    if (!done) { /* 保持弹框打开直到完成或失败 */ }
+  }
+
+  function presentUpdates(res) {
+    if (!res) return;
+    var has = !!res.hasUpdate;
+    if (!has) {
+      var okHtmlBk = '<button class="bk-dialog-confirm bk-dialog-primary" id="cxHotUpdateOk">知道了</button>';
+      var okHtmlCx = '<button class="cx-dialog-confirm" id="cxHotUpdateOk">知道了</button>';
+      var isBk = dialogProvider() === 'bk';
+      var dlgOk = showPromptDialog('检查更新', '当前已是最新版本', isBk ? okHtmlBk : okHtmlCx, null);
+      if (dlgOk) {
+        var okBtn = document.getElementById('cxHotUpdateOk');
+        if (okBtn) okBtn.onclick = function () { if (dlgOk.close) dlgOk.close(); };
+      }
+      return;
+    }
+    var lines = [];
+    if (res.baseUpdate) {
+      if (res.baseVersion) {
+        lines.push('<div>安装包：v' + res.baseVersion + '（当前 v' + res.currentBaseVersion + '）</div>');
+      } else {
+        lines.push('<div>安装包：需要更新（当前 v' + res.currentBaseVersion + '）</div>');
+      }
+    }
+    if (res.contentUpdate) lines.push('<div>内容数据：' + res.contentVersion + '</div>');
+    if (res.shellUpdate) lines.push('<div>应用壳：' + res.shellVersion + '</div>');
+    if (res.baseRequired && res.baseRequiredMessage) {
+      lines.push('<div>' + String(res.baseRequiredMessage) + '</div>');
+    }
+    var isBk2 = dialogProvider() === 'bk';
+    var laterHtml = isBk2
+      ? '<button class="bk-dialog-cancel" id="cxHotUpdateLater">稍后</button>'
+      : '<button class="cx-dialog-cancel" id="cxHotUpdateLater">稍后</button>';
+    var nowHtml = isBk2
+      ? '<button class="bk-dialog-confirm bk-dialog-primary" id="cxHotUpdateNow">立即更新</button>'
+      : '<button class="cx-dialog-confirm" id="cxHotUpdateNow">立即更新</button>';
+    var confirmed = false;
+    var dlg = showPromptDialog('发现更新', lines.join(''), laterHtml + nowHtml, function () {
+      if (!confirmed) writeLSValue(DISMISS_KEY, comboKey(res));
+    });
+    if (!dlg) return;
+    var laterBtn = document.getElementById('cxHotUpdateLater');
+    var nowBtn = document.getElementById('cxHotUpdateNow');
+    if (laterBtn) laterBtn.onclick = function () {
+      writeLSValue(DISMISS_KEY, comboKey(res));
+      if (dlg.close) dlg.close();
+    };
+    if (nowBtn) nowBtn.onclick = function () {
+      confirmed = true;
+      applyFromPrompt(res, dlg);
+    };
+  }
+
+  function checkForUpdates(opts) {
+    opts = opts || {};
+    var manual = !!opts.manual;
+    var statusEl = opts.statusEl || null;
+    if (hotDisabled() || disabled) {
+      if (statusEl) { statusEl.textContent = '热更已禁用'; statusEl.className = 'cache-status'; }
+      return Promise.resolve({ skipped: true, reason: 'disabled', hasUpdate: false });
+    }
+    if (!manual) {
+      if (!autoCheckEnabled()) return Promise.resolve({ skipped: true, reason: 'auto-disabled', hasUpdate: false });
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return Promise.resolve({ skipped: true, reason: 'offline', hasUpdate: false });
+        }
+      } catch (e) {}
+      var last = Number(readLSValue(AUTO_CHECK_KEY)) || 0;
+      if (last && Date.now() - last < CHECK_INTERVAL_MS) {
+        return Promise.resolve({ skipped: true, reason: 'throttled', hasUpdate: false });
+      }
+    }
+    if (statusEl) { statusEl.textContent = '正在检查更新...'; statusEl.className = 'cache-status'; }
+    return probeUpdates().then(function (res) {
+      res.manual = manual;
+      if (statusEl) {
+        if (res.hasUpdate) {
+          statusEl.textContent = '发现可用更新';
+          statusEl.className = 'cache-status success';
+        } else {
+          statusEl.textContent = '✓ 已是最新版本';
+          statusEl.className = 'cache-status success';
+        }
+      }
+      if (manual) {
+        presentUpdates(res);
+      } else if (res.hasUpdate) {
+        var dismissed = readLSValue(DISMISS_KEY);
+        if (dismissed !== comboKey(res)) presentUpdates(res);
+      }
+      return res;
+    }).catch(function (err) {
+      if (statusEl) {
+        statusEl.textContent = '检查更新失败: ' + ((err && err.message) || '网络不可用');
+        statusEl.className = 'cache-status error';
+      }
+      return { skipped: false, error: (err && err.message) || String(err), hasUpdate: false };
+    });
+  }
+
+  function scheduleAutoCheck() {
+    if (autoTimer) {
+      try { clearTimeout(autoTimer); } catch (e) {}
+      autoTimer = null;
+    }
+    if (hotDisabled() || disabled) return;
+    if (!autoCheckEnabled()) return;
+    autoTimer = setTimeout(function () {
+      autoTimer = null;
+      checkForUpdates({ auto: true });
+    }, 1500);
+  }
+
+  function applyAutoCheckSetting() {
+    scheduleAutoCheck();
+  }
+
+  // 兼容旧调用：只检查并提示，不再静默安装/激活。
+  function refreshContent() {
+    return checkForUpdates({ manual: true });
+  }
+  function checkShell() {
+    return Promise.resolve(lastCheckResult && lastCheckResult.shellPlan || null);
   }
 
   function isBootContainer() {
@@ -427,8 +840,7 @@
     }
     // 延后检查，避免抢占首屏数据请求
     if (!disabled) {
-      setTimeout(function () { refreshContent(); }, 1200);
-      setTimeout(function () { checkShell(); }, 2500);
+      scheduleAutoCheck();
       setTimeout(function () { refreshStorageBytes(); }, 3000);
     }
     window.CXHotUpdate = {
@@ -439,6 +851,10 @@
       isBootContainer: isBootContainer,
       refreshContent: refreshContent,
       checkShell: checkShell,
+      checkForUpdates: checkForUpdates,
+      applyAutoCheckSetting: applyAutoCheckSetting,
+      autoCheckEnabled: autoCheckEnabled,
+      getLastCheckResult: function () { return lastCheckResult; },
       getStats: function () {
         var s = readStats();
         s.pendingShell = (function () {

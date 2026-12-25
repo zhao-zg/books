@@ -71,6 +71,8 @@
 
     // ── 静默后台检查更新 ────────────────────────────────────────────
     AppUpdate.silentCheckUpdate = async function() {
+        // 热更容器：自动检查由 CXHotUpdate.checkForUpdates 统一管理，不再重复请求
+        if (window.__CX_HOT_CONTAINER__) return;
         if (window.__BK_LOCAL_DEV__) return;
         if (this._configReady) { await this._configReady; this._configReady = null; }
         try { if (sessionStorage.getItem('bk_update_toast_shown')) return; } catch(e) {}

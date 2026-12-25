@@ -459,7 +459,7 @@
     return bases;
   };
 
-  ContentUpdate.prototype._fetchReleaseAndManifest = function (shouldAbort, contentSchema) {
+  ContentUpdate.prototype._fetchRelease = function (shouldAbort, contentSchema) {
     var self = this;
     var candidates = [];
     this.baseUrls.forEach(function (b) { candidates.push(trimSlash(b)); });
@@ -490,39 +490,12 @@
           schemaErr.code = 'CONTENT_SCHEMA_UNSUPPORTED';
           throw schemaErr;
         }
-        var manifestUrls = [];
-        var seen = {};
-        function addManifestUrl(u) { if (!seen[u]) { seen[u] = true; manifestUrls.push(u); } }
-        addManifestUrl(joinUrl(base, release.manifest.file));
-        self.baseUrls.forEach(function (b) {
-          addManifestUrl(joinUrl(trimSlash(b), release.manifest.file));
+        var bases = [];
+        var seenBases = {};
+        [base].concat(self.baseUrls.map(trimSlash)).forEach(function (b) {
+          if (!seenBases[b]) { seenBases[b] = true; bases.push(b); }
         });
-        return self._fetchBytes(manifestUrls, null, shouldAbort).then(function (manifestBytes) {
-          if (release.manifest.size && manifestBytes.length !== release.manifest.size) {
-            throw new Error('manifest.json 大小校验失败');
-          }
-          return sha256Hex(manifestBytes).then(function (actualSha) {
-            if (self.verify && actualSha !== release.manifest.sha256) {
-              throw new Error('manifest.json SHA-256 校验失败');
-            }
-            var manifest = JSON.parse(bytesToText(manifestBytes));
-            if (!manifest || manifest.schema !== 2 || !manifest.dataVersion ||
-                manifest.dataVersion !== release.dataVersion) {
-              throw new Error('manifest.json 与 release.json 不一致');
-            }
-            var bases = [];
-            var seenBases = {};
-            [base].concat(self.baseUrls.map(trimSlash)).forEach(function (b) {
-              if (!seenBases[b]) { seenBases[b] = true; bases.push(b); }
-            });
-            return {
-              release: release,
-              manifest: manifest,
-              base: base,
-              bases: bases,
-            };
-          });
-        });
+        return { release: release, base: base, bases: bases };
       }).catch(function (err) {
         if (isCancelled(err)) throw err;
         if (err && err.code === 'CONTENT_SCHEMA_UNSUPPORTED') throw err;
@@ -532,6 +505,42 @@
       });
     }
     return tryCandidate(0);
+  };
+
+  ContentUpdate.prototype._fetchReleaseAndManifest = function (shouldAbort, contentSchema) {
+    var self = this;
+    return this._fetchRelease(shouldAbort, contentSchema).then(function (pack) {
+      var release = pack.release;
+      var base = pack.base;
+      var manifestUrls = [];
+      var seen = {};
+      function addManifestUrl(u) { if (!seen[u]) { seen[u] = true; manifestUrls.push(u); } }
+      addManifestUrl(joinUrl(base, release.manifest.file));
+      self.baseUrls.forEach(function (b) {
+        addManifestUrl(joinUrl(trimSlash(b), release.manifest.file));
+      });
+      return self._fetchBytes(manifestUrls, null, shouldAbort).then(function (manifestBytes) {
+        if (release.manifest.size && manifestBytes.length !== release.manifest.size) {
+          throw new Error('manifest.json 大小校验失败');
+        }
+        return sha256Hex(manifestBytes).then(function (actualSha) {
+          if (self.verify && actualSha !== release.manifest.sha256) {
+            throw new Error('manifest.json SHA-256 校验失败');
+          }
+          var manifest = JSON.parse(bytesToText(manifestBytes));
+          if (!manifest || manifest.schema !== 2 || !manifest.dataVersion ||
+              manifest.dataVersion !== release.dataVersion) {
+            throw new Error('manifest.json 与 release.json 不一致');
+          }
+          return {
+            release: release,
+            manifest: manifest,
+            base: base,
+            bases: pack.bases,
+          };
+        });
+      });
+    });
   };
 
   ContentUpdate.prototype._fetchVerified = function (pack, relPath, expected, opts) {
@@ -571,6 +580,54 @@
     });
   };
 
+  // 轻量探测：只取 release.json，不拉 manifest / 分片清单，用于自动检查减少请求。
+  ContentUpdate.prototype._runReleaseOnlyCheck = function (opts, shouldAbort, isAuto) {
+    var self = this;
+    return this._fetchRelease(shouldAbort, opts.contentSchema).then(function (pack) {
+      var release = pack.release;
+      return self._readState().then(function (state) {
+        var current = (state && state.appliedVersion) || self.currentDataVersion || '';
+        var needUpdate = !!release.dataVersion && release.dataVersion !== current;
+        var plan = {
+          namespace: self.namespace,
+          dataVersion: release.dataVersion,
+          release: release,
+          manifest: null,
+          base: pack.base,
+          bases: pack.bases,
+          items: [],
+          toDownload: [],
+          upToDate: needUpdate ? 0 : 1,
+          needUpdate: needUpdate,
+          releaseOnly: true,
+          totalBytes: (release.manifest && release.manifest.size) || 0,
+          groups: {},
+          previousVersion: current,
+        };
+        var patch = {
+          checkedVersion: release.dataVersion,
+          checkedAt: Date.now(),
+          appliedVersion: current,
+        };
+        if (isAuto) patch.lastAutoCheck = Date.now();
+        return self._writeState(patch).then(function () {
+          dispatch('cu:checked', {
+            namespace: self.namespace,
+            dataVersion: plan.dataVersion,
+            needUpdate: plan.needUpdate,
+            toDownload: plan.needUpdate ? 1 : 0,
+            groups: plan.groups,
+            releaseOnly: true,
+          });
+          return plan;
+        });
+      });
+    }).catch(function (err) {
+      if (!isCancelled(err)) console.warn('[ContentUpdate] 检查更新失败', err);
+      throw err;
+    });
+  };
+
   ContentUpdate.prototype.check = function (opts) {
     opts = opts || {};
     var self = this;
@@ -596,6 +653,16 @@
   ContentUpdate.prototype._runCheck = function (opts, shouldAbort, isAuto) {
     var self = this;
     if (this._checkPromise) return this._checkPromise;
+    if (opts.releaseOnly) {
+      this._checkPromise = this._runReleaseOnlyCheck(opts, shouldAbort, isAuto).then(function (plan) {
+        self._checkPromise = null;
+        return plan;
+      }, function (err) {
+        self._checkPromise = null;
+        throw err;
+      });
+      return this._checkPromise;
+    }
     // 分片清单路径按设计相对内容目录（release.json 所在目录）解析，
     // 例如 content/release.json + manifests/songs.json → content/manifests/songs.json。
     var shardDir = String(this.releasePath || '').replace(/^\/+/, '').replace(/\/[^/]*$/, '');
