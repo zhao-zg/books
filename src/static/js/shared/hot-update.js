@@ -50,6 +50,7 @@
 
   var adapter = null;
   var activeTask = null;
+  var activeTaskIsManual = false;
   var currentOperation = null;
   var autoTimer = null;
   var bootWatch = null;
@@ -1680,8 +1681,23 @@
       }
     }
 
-    if (activeTask) return activeTask;
+    if (activeTask) {
+      if (manual && !activeTaskIsManual) {
+        // 自动检查在飞时用户又点了检查更新：等自动任务结束后再按手动方式检查，
+        // 避免自动检查得到“已是最新/节流/离线”等静默结果时手动点击毫无反馈；
+        // 若自动检查已经弹过确认框或进入更新流程，则不再重复弹窗。
+        var prevResult = null;
+        try { prevResult = await activeTask; } catch (e) { prevResult = null; }
+        if (prevResult && (prevResult.status === 'available' || prevResult.status === 'base' ||
+            prevResult.status === 'updated' || prevResult.status === 'restarting' || prevResult.status === 'cancelled')) {
+          return prevResult;
+        }
+        return checkForUpdates(opts);
+      }
+      return activeTask;
+    }
 
+    activeTaskIsManual = manual;
     activeTask = (async function () {
       try {
         if (manual) setStatus('检查中…');
@@ -1871,6 +1887,7 @@
         return { status: 'error', error: msg };
       } finally {
         activeTask = null;
+        activeTaskIsManual = false;
       }
     })();
 
