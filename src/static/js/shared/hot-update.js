@@ -440,6 +440,8 @@
       '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
       '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
       '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}',
+      '.cx-dialog > .hot-progress,.bk-dialog > .hot-progress{margin:4px 16px 10px;}',
+      '.cx-dialog > .hot-status,.bk-dialog > .hot-status{margin:0 16px;padding-bottom:6px;}',
       '.hot-cl{margin:0;padding:10px 16px 8px;border-top:1px solid var(--border,#e5e5e5);}',
       '.hot-cl-head{font-size:12px;color:var(--text-muted,#999);margin-bottom:6px;}',
       '.hot-cl-loading{font-size:12px;color:var(--text-muted,#999);padding:4px 0;}',
@@ -673,7 +675,7 @@
         if (!btn) return;
         var act = btn.getAttribute('data-hot');
         if (act === 'confirm') finish(o.confirmValue || 'confirm');
-        else if (act === 'later') finish(o.cancelValue || 'later');
+        else if (act === 'later') finish(o.cancelClickValue || o.cancelValue || 'later');
         else if (act === 'close') finish(o.cancelValue || 'later');
         else if (act === 'history') openHistoryPanel();
       });
@@ -1723,6 +1725,33 @@
         if (closed) return;
         closed = true;
         try { overlay.close(); } catch (e) {}
+      },
+      waitClosed: function () {
+        var mask = overlay.mask;
+        return new Promise(function (resolve) {
+          var done = false;
+          var popSeen = false;
+          var closedAt = Date.now();
+          function finish() {
+            if (done) return;
+            done = true;
+            try { global.removeEventListener('popstate', onPop); } catch (e) {}
+            resolve();
+          }
+          function onPop() { popSeen = true; check(); }
+          try { global.addEventListener('popstate', onPop); } catch (e) {}
+          function check() {
+            if (done) return;
+            var gone = !mask || !mask.isConnected;
+            var elapsed = Date.now() - closedAt;
+            // 宿主关闭弹窗会触发 history.back（popstate 异步落地）：必须等它落地后再开下一个弹窗，
+            // 否则紧接着的 pushState 会被排队的 back() 冲掉，导致返回键/关闭时页面跳转或刷新
+            if (gone && (popSeen || elapsed >= 150)) { finish(); return; }
+            if (elapsed >= 600) { finish(); return; }
+            setTimeout(check, 20);
+          }
+          check();
+        });
       }
     };
   }
@@ -1829,10 +1858,14 @@
       var indicator = null;
       function closeIndicator() {
         if (!indicator) return;
-        var ind = indicator;
-        indicator = null;
-        try { ind.close(); } catch (e) {}
-      }
+      var ind = indicator;
+      indicator = null;
+      try { ind.close(); } catch (e) {}
+      try {
+        if (typeof ind.waitClosed === 'function') return ind.waitClosed();
+      } catch (e) {}
+      return Promise.resolve();
+    }
       try {
         if (manual) {
           indicator = opts.__indicator || showCheckingDialog('检查更新');
@@ -1887,7 +1920,7 @@
         }
 
         // ── 手动检查：所有结果都用统一弹窗展示（即使传了 statusEl 也弹窗，statusEl 仅作补充状态） ──
-        closeIndicator();
+        await closeIndicator();
         if (kind === 'none') {
           setStatus('已是最新版本');
           var extraCancelText = '';
@@ -1907,7 +1940,8 @@
             title: '检查更新',
             desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
             cancelText: extraCancelText || undefined,
-            cancelValue: extraCancelValue,
+            cancelClickValue: extraCancelValue,
+            cancelValue: 'ok',
             confirmText: '知道了',
             confirmValue: 'ok',
             changelog: {
@@ -2047,7 +2081,7 @@
         var msg = e && e.message ? e.message : String(e);
         setStatus('检查更新失败');
         if (manual) {
-          closeIndicator();
+          await closeIndicator();
           try {
             await showActionDialog({
               title: '检查更新失败',
@@ -2263,6 +2297,7 @@
       getAdapter: getAdapter,
       isNativePlatform: isNativePlatform,
       showActionDialog: showActionDialog,
+      showProgressOverlay: showProgressOverlay,
       openDialogHtml: openDialogHtml,
       performUpdate: performUpdate,
       fetchChangelog: fetchChangelog,
