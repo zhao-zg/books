@@ -87,6 +87,11 @@ GENERIC_EXCLUDE_EXACT = {
     '_redirects',
     '.nojekyll',
     '.trainings_fingerprint',
+    # Capacitor `cap sync` 在原生 webDir（assets/public）写入的桥接文件，
+    # 不属于热更内容，否则 APK 校验清单时会误报“清单缺少文件”
+    'cordova.js',
+    'cordova_plugins.js',
+    'capacitor.config.json',
 }
 GENERIC_EXCLUDE_PREFIXES = ('hot/', 'functions/', 'app/')
 LEGACY_HOT_DIRS = ('app', 'content', 'shell')

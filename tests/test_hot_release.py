@@ -334,6 +334,20 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '版本过旧'):
             bhr.verify_hot_manifest(root, 'books', out)
 
+    def test_capacitor_generated_files_ignored(self):
+        # cap sync 会向原生 webDir 写入空的 Cordova 桥接文件，清单生成与校验都应忽略
+        root, out = self._build('books', {
+            'index.html': 'a',
+            'js/app.js': 'b',
+        }, version='0.7.0')
+        self._manifest(root, 'books', out)
+        for rel in ('cordova.js', 'cordova_plugins.js', 'capacitor.config.json'):
+            _write(os.path.join(out, *rel.split('/')), '')
+        result = bhr.verify_hot_manifest(root, 'books', out)
+        self.assertEqual(result['fileCount'], 2)
+        _, manifest, _ = self._manifest(root, 'books', out)
+        self.assertEqual([item['path'] for item in manifest['files']], ['index.html', 'js/app.js'])
+
 
 if __name__ == '__main__':
     unittest.main()
