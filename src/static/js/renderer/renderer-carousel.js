@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── 三页轮播（carousel swipe） ────────────────────────────────────────
   //
@@ -78,6 +78,15 @@
     return uniqueChapters[targetIdx].number;
   }
 
+  // 依赖 renderer-data 的会话/持久化滚动记忆；单独加载本文件时安全降级
+  function _restoreCarouselPageScroll(pageEl, pageKey) {
+    if (!pageEl || !pageKey) return 0;
+    if (typeof _applyRememberedScroll === 'function') {
+      return _applyRememberedScroll(pageEl, pageKey);
+    }
+    return 0;
+  }
+
   // 垂直居中判定（鸿蒙 ArkWeb flex 溢出居中 bug 规避，方案 A：JS 度量切类）
   // 历史背景见 css-reader-views.css 中 .bk-carousel-page 注释：华为系内核对
   // "flex 溢出居中"两次踩坑（safe center 失效、margin:auto 溢出不归零），
@@ -107,7 +116,7 @@
   }
 
   // 填充 carousel page 的内容
-  function _fillCarouselPage(pageEl, chapter) {
+  function _fillCarouselPage(pageEl, chapter, bookId) {
     var contentEl = pageEl.querySelector('.content');
     if (!contentEl) return;
     // ★ 该页若已有懒渲染实例（超长章节）先销毁，避免旧滚动监听残留
@@ -145,10 +154,17 @@
 
       // 垂直居中判定（鸿蒙 ArkWeb 溢出居中 bug 规避，见 _applyVerticalCenter 注释）
       _applyVerticalCenter(pageEl);
+
+      // 相邻页也恢复到该章记住的滚动位置，滑到时直接停在原位
+      var _bookId = bookId || _carouselBookId;
+      if (_bookId && chapter.number != null) {
+        _restoreCarouselPageScroll(pageEl, _bookId + '/' + chapter.number);
+      }
     } else {
       contentEl.innerHTML = '';
       contentEl.classList.remove('bk-pdf-mode', 'bk-pdf-single');
       _applyVerticalCenter(pageEl);
+      pageEl.scrollTop = 0;
     }
   }
 
@@ -262,8 +278,8 @@
     var prevChapter = prevNum != null ? _getChapter(uniqueChapters, prevNum) : null;
     var nextChapter = nextNum != null ? _getChapter(uniqueChapters, nextNum) : null;
     if (_carouselPages) {
-      _fillCarouselPage(_carouselPages.prev, prevChapter);
-      _fillCarouselPage(_carouselPages.next, nextChapter);
+      _fillCarouselPage(_carouselPages.prev, prevChapter, bookId);
+      _fillCarouselPage(_carouselPages.next, nextChapter, bookId);
     }
   }
 
@@ -285,6 +301,19 @@
     //   （当前页已在 renderer-api 中接管，不在此重复，避免销毁重建闪烁）
     _maybeInitCarouselLazy(pages[0], _getChapter(uniqueChapters, _getAdjacentChapterNum(uniqueChapters, chapterNum, -1)));
     _maybeInitCarouselLazy(pages[2], _getChapter(uniqueChapters, _getAdjacentChapterNum(uniqueChapters, chapterNum, 1)));
+
+    // 初始三页各自恢复到记住的位置（会话临时位置优先）：当前页同样恢复，
+    // 侧页提前定位好，滑动切换时不会看到从顶部跳动的画面。
+    var _pageNums = [
+      _getAdjacentChapterNum(uniqueChapters, chapterNum, -1),
+      chapterNum,
+      _getAdjacentChapterNum(uniqueChapters, chapterNum, 1)
+    ];
+    for (var _pi = 0; _pi < 3; _pi++) {
+      if (_pageNums[_pi] != null) {
+        _restoreCarouselPageScroll(pages[_pi], bookId + '/' + _pageNums[_pi]);
+      }
+    }
 
     // ── 垂直居中判定：初始对三页各估一次，并用 ResizeObserver 监听内容高度变化 ──
     // 覆盖场景：超长章节懒渲染分批输出、图片加载、字体/字号变化导致的高度跳变。
@@ -447,10 +476,17 @@
           finished = true;
           track.removeEventListener('transitionend', finish);
           track.style.transition = 'none';
+          // ★ 切章前先保存旧章节当前位置（会话临时记忆 + 持久化），并清掉防抖定时器，
+          //   避免旧页延迟保存串写到新章节 key；随后 reorder 才会把旧页变成 prev。
+          if (typeof _flushScrollSave === 'function') _flushScrollSave();
           _reorderCarousel(direction);
 
           // 更新共享状态（事件处理器从 _carouselXxx 读取，无需重新绑定）
           _carouselChapterNum = targetNum;
+
+          // 新 curr 已在填充/初始挂载时恢复到记住的位置；此处再统一钳制一次，
+          // 防止相邻页填充或 PDF 初始化改变可滚动高度后留下越界 scrollTop。
+          _restoreCarouselPageScroll(_carouselPages.curr, _carouselBookId + '/' + targetNum);
 
           // 新 curr 已在之前的 _fillCarouselPage / 初始渲染中包含正确的相邻章节内容，
           // 无需重新 innerHTML 替换（这会导致内容闪烁和 justify-content 重新布局的跳动）。
@@ -510,16 +546,6 @@
 
           // 同步浮动顶栏标题（若正显示），避免滑动切章后顶栏残留旧章名
           if (win.BKNavStack && win.BKNavStack.refresh) win.BKNavStack.refresh();
-
-          // 保存"被滑走"的旧章节滚动位置（reorder 后旧当前页已变为 prev）
-          if (_carouselPages && _carouselPages.prev) {
-            try { localStorage.setItem('bk_scroll:' + _scrollPageKey, String(_carouselPages.prev.scrollTop || 0)); } catch(e) {}
-          }
-
-          // 切到新章节：滚动容器复位到顶部（页内滚动，不再依赖 window）
-          var _sc = _getScrollContainer();
-          if (_sc === win) win.scrollTo(0, 0);
-          else _sc.scrollTop = 0;
 
           // 切章后同步顶部进度条：跳到「当前章节在书中位置」的段位（ratio=0）
           try { _updateTopReadingProgress(); } catch(e) {}
@@ -635,4 +661,3 @@
 
   // 防止 carousel 内部导航触发 router 重复渲染
   var _carouselNavigating = false;
-

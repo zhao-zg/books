@@ -72,6 +72,7 @@ function createSw(opts) {
   opts = opts || {};
   const caches = makeCaches();
   const fetchCalls = [];
+  const fetchCounts = {};
   const listeners = {};
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
@@ -79,7 +80,13 @@ function createSw(opts) {
     fetch: async (arg) => {
       const url = typeof arg === 'string' ? arg : (arg && arg.url);
       fetchCalls.push(url);
+      const count = (fetchCounts[url] || 0) + 1;
+      fetchCounts[url] = count;
       if (opts.failUrl && String(url).indexOf(opts.failUrl) !== -1) {
+        return { status: 500, headers: { get: () => 'text/plain' } };
+      }
+      if (opts.failOnceUrl && String(url).indexOf(opts.failOnceUrl) !== -1
+          && count <= (opts.failOnceCount || 1)) {
         return { status: 500, headers: { get: () => 'text/plain' } };
       }
       return makeResponse({ ok: 1, url: url });
@@ -89,6 +96,7 @@ function createSw(opts) {
       this.body = body;
       this.init = init;
       this.status = 200;
+      this.text = () => Promise.resolve(String(body));
       this.headers = { get: (n) => (String(n).toLowerCase() === 'content-type'
         ? ((init && init.headers && init.headers['Content-Type']) || null) : null) };
       this.clone = () => this;
@@ -131,7 +139,7 @@ function createSw(opts) {
     for (const fn of listeners.activate || []) fn({ waitUntil: (p) => pending.push(p) });
     await Promise.all(pending);
   }
-  return { sandbox, caches, fetchCalls, fireInstall, fireActivate, listeners };
+  return { sandbox, caches, fetchCalls, fetchCounts, opts, fireInstall, fireActivate, listeners };
 }
 
 const ALL_URLS = ['./index.html', './js/a.js', './vendor/fonts/x.woff2'];
@@ -158,7 +166,7 @@ describe('SW install：不再全量预缓存', () => {
 });
 
 describe('SW install：老用户一次性迁移', () => {
-  test('无完成标记 + 有活跃 worker → 全量写入 bk-data-{APP_VERSION} 并打标记', async () => {
+  test('无完成标记 + 有活跃 worker → 全量写入隔离的 bk-bundle-{APP_VERSION} 并打标记', async () => {
     const env = createSw({ hasActiveWorker: true });
     // 旧模型遗留：bk-main 里是整份旧应用，另有一个无标记的旧包
     const main = await env.caches.open('bk-main');
@@ -170,21 +178,24 @@ describe('SW install：老用户一次性迁移', () => {
 
     assert.equal(env.fetchCalls.length, ALL_URLS.length, '迁移应下载整份清单（含 vendor）');
     const keys = await env.caches.keys();
-    // 旧包必须删除；bk-main 留到 activate 再删（见下一个用例）
-    assert.deepEqual(keys.filter((k) => k.indexOf('bk-data-') === 0).sort(), ['bk-data-1.2.3'],
-      '迁移后只保留新包');
+    // 旧模型页面同时也会写 bk-data-{新版}（无标记），迁移必须写独立前缀避免互相删除
+    assert.deepEqual(keys.sort(), ['bk-bundle-1.2.3'], '迁移后只保留新包（旧 bk-data 包已清理）');
 
-    const bundle = await env.caches.open('bk-data-1.2.3');
-    const entries = (await bundle.keys()).map((u) => new URL(u).pathname).sort();
+    const bundle = await env.caches.open('bk-bundle-1.2.3');
+    const entries = (await bundle.keys())
+      .map((u) => new URL(u).pathname)
+      .filter((p) => p !== '/__bk_build__')
+      .sort();
     assert.deepEqual(entries.sort(), ['/index.html', '/js/a.js', '/vendor/fonts/x.woff2', '/__bk_bundle__'].sort(),
       '整份清单 + 完成标记都要在包里');
     assert.ok(await bundle.match('./__bk_bundle__'), '必须有完成标记');
+    assert.ok(await bundle.match('./__bk_build__'), '必须记录构建进度戳（供同构建续传）');
     assert.equal(env.sandbox._skipWaiting, true, '迁移成功要立刻接管');
   });
 
-  test('迁移有资源失败 → install 失败（等待下次重试）、不写标记、保留旧缓存', async () => {
+  test('迁移有资源失败 → 重试 3 轮后 install 失败、不写标记、保留迁移进度与旧缓存', async () => {
     const env = createSw({ hasActiveWorker: true, failUrl: '/js/a.js' });
-    // 旧包没有完成标记（老模型），迁移目标包会因资源失败而作废
+    // 旧包没有完成标记（老模型）
     const oldBundle = await env.caches.open('bk-data-0.9.0');
     await oldBundle.put('./js/a.js', makeResponse({ old: 0 }));
 
@@ -193,9 +204,50 @@ describe('SW install：老用户一次性迁移', () => {
 
     assert.equal(env.sandbox._skipWaiting, undefined, '不完整时不得接管');
     const keys = await env.caches.keys();
-    assert.deepEqual(keys.sort(), ['bk-data-0.9.0'], '旧包必须保留，残缺的新包不得留下');
+    assert.deepEqual(keys.sort(), ['bk-bundle-1.2.3', 'bk-data-0.9.0'],
+      '旧包必须保留；迁移中的 bk-bundle 保留部分进度供下次续传（无完成标记不会被命中）');
+    assert.equal(env.fetchCalls.filter((u) => String(u).indexOf('/js/a.js') !== -1).length, 3,
+      '失败资源应在同一次 install 内重试 3 轮');
     const old = await env.caches.open('bk-data-0.9.0');
     assert.equal(await old.match('./__bk_bundle__'), undefined, '旧包不会凭空获得完成标记');
+    const partial = await env.caches.open('bk-bundle-1.2.3');
+    assert.equal(await partial.match('./__bk_bundle__'), undefined, '失败时不得写完成标记');
+    assert.ok(await partial.match('./__bk_build__'), '必须保留进度戳');
+    assert.ok(await partial.match('./index.html'), '已成功下载的条目应保留');
+    assert.equal(await partial.match('./js/a.js'), undefined);
+  });
+
+  test('偶发失败 → 同一次 install 内重试成功（不整包重下）', async () => {
+    const env = createSw({ hasActiveWorker: true, failOnceUrl: '/js/a.js', failOnceCount: 1 });
+
+    await env.fireInstall();
+
+    assert.equal(env.sandbox._skipWaiting, true, '重试成功后应接管');
+    const bundle = await env.caches.open('bk-bundle-1.2.3');
+    assert.ok(await bundle.match('./__bk_bundle__'), '必须有完成标记');
+    assert.equal(env.fetchCalls.filter((u) => String(u).indexOf('/js/a.js') !== -1).length, 2,
+      '失败资源只需重试一次');
+    assert.equal(env.fetchCalls.filter((u) => String(u).indexOf('/index.html') !== -1).length, 1,
+      '已成功资源不应重下');
+  });
+
+  test('同一构建再次 install → 跳过已下载条目续传，只补失败资源', async () => {
+    const env = createSw({ hasActiveWorker: true, failUrl: '/js/a.js' });
+    await assert.rejects(() => env.fireInstall(), /migration incomplete/);
+
+    env.fetchCalls.length = 0;
+    env.opts.failUrl = ''; // 网络恢复
+    await env.fireInstall();
+
+    assert.equal(env.sandbox._skipWaiting, true, '续传补齐后应接管');
+    assert.deepEqual(env.fetchCalls.map((u) => new URL(u).pathname), ['/js/a.js'],
+      '只应补下上次失败的资源');
+    const keys = await env.caches.keys();
+    assert.deepEqual(keys, ['bk-bundle-1.2.3'], '成功后清理所有其它安装包');
+    const bundle = await env.caches.open('bk-bundle-1.2.3');
+    assert.ok(await bundle.match('./__bk_bundle__'));
+    assert.ok(await bundle.match('./index.html'), '上次成功的条目必须仍在');
+    assert.ok(await bundle.match('./vendor/fonts/x.woff2'));
   });
 
   test('迁移成功后立即删掉旧 bk-main（旧应用整份留在里面，纯占空间）', async () => {
@@ -207,7 +259,7 @@ describe('SW install：老用户一次性迁移', () => {
 
     const keys = await env.caches.keys();
     assert.equal(keys.indexOf('bk-main'), -1, '迁移完成即应删除旧运行时缓存');
-    assert.deepEqual(keys, ['bk-data-1.2.3']);
+    assert.deepEqual(keys, ['bk-bundle-1.2.3']);
   });
 
   test('常规更新（已有安装包）不删 bk-main（避免误伤离线图片/PDF 缓存）', async () => {

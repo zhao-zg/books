@@ -438,6 +438,18 @@ describe('安装包记录对齐（SW 迁移场景）', () => {
     assert.equal(await win.reconcileBundleRecord(), false);
     assert.equal(win.localStorage.getItem('bk_pwa_version'), '0.9.0');
   });
+
+  test('SW 迁移包（bk-bundle-*）带完成标记 → 同样对齐到当前构建', async () => {
+    const { win } = createIndexEnv();
+    win.BK_APP_VERSION = '1.2.3';
+    const c = await win.caches.open('bk-bundle-1.2.3');
+    await c.put('./__bk_bundle__', makeResponse('1.2.3'));
+    win.localStorage.setItem('bk_pwa_version', '0.9.0');
+
+    assert.equal(await win.reconcileBundleRecord(), true, '应识别 SW 迁移后的隔离包');
+    assert.equal(win.localStorage.getItem('bk_pwa_version'), '1.2.3');
+    assert.equal(win.localStorage.getItem('bk_pwa_bucket'), 'bk-bundle-1.2.3');
+  });
 });
 
 describe('DataManager.purgeDataCache：刷新数据层缓存', () => {

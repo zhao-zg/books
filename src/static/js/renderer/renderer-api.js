@@ -750,16 +750,12 @@
         } catch(e) {}
         startScrollTracking(pageKey);
 
-        // 检查是否有书签恢复的滚动位置
-        var bmScrollKey = 'bk_scroll:' + pageKey;
-        var bmScrollY = 0;
-        try { bmScrollY = parseInt(localStorage.getItem(bmScrollKey) || '0', 10); } catch(e) {}
+        // 检查是否有书签/会话临时记忆的滚动位置
+        var bmScrollY = _getRememberedScroll(pageKey);
         if (bmScrollY > 0) {
           requestAnimationFrame(function() {
             requestAnimationFrame(function() {
-              var c = _getScrollContainer();
-              if (c === win) win.scrollTo(0, bmScrollY);
-              else c.scrollTop = bmScrollY;
+              _applyScrollTo(_getScrollContainer(), bmScrollY);
               // 恢复滚动位置后用重试检查，确保 DOM 渲染完成后再判定
               _retryCheckScrollCompletion(0);
               // 恢复滚动后同步顶部进度条

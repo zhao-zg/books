@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── zl-html 数据状态 ────────────────────────────────────────────────────
   var _zlIndex = null;          // DataManager 加载的 books-index.json
@@ -292,12 +292,68 @@
 
   // ── 滚动位置记忆 ─────────────────────────────────────────────────────
 
+  // Session 级临时滚动位置：同一次打开内保留各章节/页面位置，关闭后清除；
+  // 持久化位置仍写入 localStorage，保持书签/同步/返回恢复兼容。
+  function _getRememberedScroll(pageKey) {
+    if (!pageKey) return 0;
+    try {
+      var raw = sessionStorage.getItem('bk_tmp_scroll:' + pageKey);
+      if (raw != null) {
+        var tmp = parseInt(raw, 10);
+        if (!isNaN(tmp)) return tmp > 0 ? tmp : 0;
+      }
+    } catch(e) {}
+    try {
+      return parseInt(localStorage.getItem('bk_scroll:' + pageKey) || '0', 10) || 0;
+    } catch(e) { return 0; }
+  }
+
+  function _saveRememberedScroll(pageKey, y) {
+    if (!pageKey) return;
+    var val = String(y > 0 ? y : 0);
+    try { localStorage.setItem('bk_scroll:' + pageKey, val); } catch(e) {}
+    try { sessionStorage.setItem('bk_tmp_scroll:' + pageKey, val); } catch(e) {}
+  }
+
+  // 钳制到目标滚动容器的最大可滚动高度：章节变短或懒渲染估高后不滚出空白
+  function _clampScrollTop(el, y) {
+    var target = Math.max(0, y || 0);
+    try {
+      if (el === win) {
+        var docH = Math.max(
+          document.documentElement ? document.documentElement.scrollHeight : 0,
+          document.body ? document.body.scrollHeight : 0
+        );
+        var viewH = win.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+        return Math.min(target, Math.max(0, docH - viewH));
+      }
+      return Math.min(target, Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)));
+    } catch(e) { return target; }
+  }
+
+  function _applyScrollTo(el, y) {
+    if (!el) return 0;
+    var target = _clampScrollTop(el, y);
+    try {
+      if (el === win) win.scrollTo(0, target);
+      else el.scrollTop = target;
+    } catch(e) {}
+    return target;
+  }
+
+  // 把页面（.bk-carousel-page 或 window）恢复到该 key 记住的位置；
+  // 会话临时位置优先于持久化位置。
+  function _applyRememberedScroll(pageEl, pageKey) {
+    if (!pageEl) return 0;
+    return _applyScrollTo(pageEl, _getRememberedScroll(pageKey));
+  }
+
   function saveScrollPosition() {
     if (!_scrollPageKey) return;
     try {
       var c = _getScrollContainer();
       var y = c === win ? (win.scrollY || 0) : (c.scrollTop || 0);
-      localStorage.setItem('bk_scroll:' + _scrollPageKey, String(y));
+      _saveRememberedScroll(_scrollPageKey, y);
     } catch(e) {}
   }
 
@@ -345,6 +401,8 @@
 
   function stopScrollTracking() {
     saveScrollPosition();
+    clearTimeout(_scrollSaveTimer);
+    _scrollSaveTimer = null;
     if (_scrollSaveHandler) {
       var target = _scrollTarget || win;
       target.removeEventListener('scroll', _scrollSaveHandler);
@@ -354,3 +412,9 @@
     _scrollPageKey = null;
   }
 
+  // 立即保存当前页位置并取消待执行的防抖保存（切章/离开前调用）
+  function _flushScrollSave() {
+    clearTimeout(_scrollSaveTimer);
+    _scrollSaveTimer = null;
+    saveScrollPosition();
+  }

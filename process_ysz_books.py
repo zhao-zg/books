@@ -1617,6 +1617,110 @@ def _strip_chapter_prefix(title: str) -> str:
     return t.strip()
 
 
+_MD_SECTION_LABELS = {'纲目', '听抄', '信息', '标语'}
+_MD_PLAIN_HEADING_LABELS = {'纲目', '信息'}
+_MD_SECTION_SPACE_RE = re.compile(r'[\s\u3000]+')
+_MD_CHAPTER_TITLE_RE = re.compile(
+    r'^(?:第[零〇一二三四五六七八九十百千万两廿卅\d]+[章篇课回]'
+    r'|[零〇一二三四五六七八九十百千万两廿卅壹贰叁肆伍陆柒捌玖拾]+[、.．：:]'
+    r'|\d+[\u3000\s]+|\d+\s*[、.．：:])'
+)
+_MD_CHAPTER_H2_RE = re.compile(
+    r'^(?:第[零〇一二三四五六七八九十百千万两廿卅\d]+[章篇课回]'
+    r'|[零〇一二三四五六七八九十百千万两廿卅壹贰叁肆伍陆柒捌玖拾]+[、.．：:]'
+    r'|\d+[\u3000\s]+|\d+\s*[、.．：:])'
+)
+_MD_TRUE_CHAPTER_H2_RE = re.compile(
+    r'^(?:《[^》]+》\s*)?第[零〇一二三四五六七八九十百千万两廿卅\d]+[章篇课回]'
+)
+
+
+def _md_section_label(name: str) -> str:
+    """把 ``# 标　语`` 等顶级段落名归一化为已知段落名；未知返回空串。"""
+    key = _MD_SECTION_SPACE_RE.sub('', name or '')
+    return key if key in _MD_SECTION_LABELS else ''
+
+
+def _md_title_is_structure(text: str) -> bool:
+    """判断 h1 是否只是段落名/容器名，而不是文章或章节标题。"""
+    t = (text or '').strip()
+    if not t:
+        return False
+    if _md_section_label(t):
+        return True
+    if t.startswith(('读经', '经文', '职事信息摘录')) or t.endswith(('：', ':')):
+        return True
+    return bool(re.match(r'^第[零〇一二三四五六七八九十百千万两廿卅\d]+部分', t))
+
+
+def _md_is_title_like(text: str) -> bool:
+    """判断一段显式标题文本是否像篇题，而不是长正文/引用。"""
+    t = (text or '').strip()
+    if not t or len(t) > 100 or '。' in t:
+        return False
+    return not t.startswith(('读经', '经文', '答：', '问：'))
+
+
+def _md_plain_title_line(lines: List[str]) -> str:
+    """从标题前置区选出一行最像篇题的纯文本。"""
+    for line in lines:
+        if _md_is_title_like(line):
+            return line.strip()
+    return ''
+
+
+def _md_heading(level: int, text: str) -> str:
+    """生成 Markdown 标题行，统一处理无意义空白和『─引用经文』后缀。"""
+    # 保留源站用于分隔标题序号的 U+3000 全角空格，只压缩行内 ASCII 空白。
+    text = re.sub(r'[ \t]+', ' ', text.strip())
+    text = re.sub(r'─引用经文$', '', text).strip()
+    if not text:
+        return ''
+    level = max(2, min(6, level))
+    return f"{'#' * level} {text}"
+
+
+def _md_plain_heading_level(text: str) -> int:
+    """识别源站纲目/信息正文里没有 # 前缀、但实际是标题的层级行。
+
+    源站使用全角空格区分“标题序号”和普通段落起始：
+      ``壹　...``（章纲）→ h3，``一　...``（大点）→ h4，
+      ``1　...`` → h5，``a　...`` / ``(一)`` / ``㈠`` → h6。
+    这里只匹配以标题序号 + 全角空格（或空白）开头的行，避免把正文段落
+    误认成标题。
+    """
+    t = text.lstrip()
+    if re.match(r'^[（(]?[一二三四五六七八九十百]+[)）]', t):
+        return 6
+    if re.match(r'^[㈠-㈩⑴-⒑]', t):
+        return 6
+    if re.match(r'^[a-zA-Z][\u3000\s]', t):
+        return 6
+    if re.match(r'^\d+[\u3000\s]', t):
+        return 5
+    if re.match(r'^[一二三四五六七八九十百]+[\u3000\s]', t):
+        return 4
+    if re.match(r'^[壹贰叁肆伍陆柒捌玖拾]+[\u3000\s]', t):
+        return 3
+    return 0
+
+
+def _md_outline_line(line: str, allow_plain_heading: bool = True) -> str:
+    """输出段落中的一行：按需提升纯文本标题，正文原样保留。"""
+    stripped = line.strip()
+    if not stripped:
+        return ''
+    m = re.match(r'^(#{2,6})\s+(.*)$', stripped)
+    if m:
+        # 顶级段落是 ``## 纲目``，源文件里的 ``##`` 应再降一级。
+        return _md_heading(len(m.group(1)) + 1, m.group(2))
+    if allow_plain_heading:
+        level = _md_plain_heading_level(stripped)
+        if level:
+            return _md_heading(level, stripped)
+    return re.sub(r'─引用经文$', '', stripped).strip()
+
+
 def split_markdown_into_chapters(md_text: str) -> List[dict]:
     """将包含多个 ## 小节的 Markdown 文档拆分为多个章节。
 
@@ -1633,12 +1737,34 @@ def split_markdown_into_chapters(md_text: str) -> List[dict]:
 
     # 收集所有 ## 行的位置
     h2_indices = []
+    h2_texts = []
     for i, line in enumerate(lines):
         if line.strip().startswith('## '):
             h2_indices.append(i)
+            h2_texts.append(line.strip()[3:].strip())
 
     # 无 ## → 回退为单章
     if not h2_indices:
+        return [{
+            'title': '',
+            'content': sanitize_text(md_text.strip()),
+        }]
+
+    # 只有“书名/篇名式 h1 + 真正的章标题式 h2”才拆分。
+    # 例：73 殉道史（# 七十三殉道史 + ## 一、彼得…）应拆成 73 章；
+    #     2857/2922（第一行是纯文本篇题，# 纲目 下的 ## 壹/贰 是纲目）
+    #     不能按 ## 拆章；1771（# 第十篇… 已是章标题）也不能拆。
+    first_h1 = ''
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('# '):
+            first_h1 = stripped[2:].strip()
+            break
+    chapter_h2_count = sum(1 for t in h2_texts if _MD_CHAPTER_H2_RE.match(t))
+    should_split = bool(first_h1) and not _md_section_label(first_h1) \
+        and not _MD_CHAPTER_TITLE_RE.match(first_h1) \
+        and chapter_h2_count * 2 >= len(h2_texts)
+    if not should_split:
         return [{
             'title': '',
             'content': sanitize_text(md_text.strip()),
@@ -1689,20 +1815,31 @@ def split_markdown_into_chapters(md_text: str) -> List[dict]:
 def extract_markdown_chapter(md_text: str) -> Optional[dict]:
     """
     从 ysz Markdown 文档提取内容。
-    按 # 纲目、# 听抄、# 标语 分割。
-    标题选择启发式：h1 命中章序号模式（第X篇/章/课/回、"一、"式序号、"1."式）时
-    直接以 h1 为章标题；否则按旧逻辑 ## 优先、无 ## 回退 h1（书名类 h1 场景）。
+    按 # 纲目、# 听抄、# 信息、# 标语 分割；段落内各级标题转为
+    可直接被 Markdown 渲染器识别的 heading。
+    标题选择启发式：章序号式 h1、真正的 h2 章标题、非结构 h1、
+    标题前区（首个 # 之前）的章节式行/普通篇题依次优先；
+    长正文和容器式 h1（如“读经”“第X部分”）不会当篇题。
     """
     if not md_text or not md_text.strip():
         return None
 
     lines = md_text.strip().split('\n')
 
-    # 提取标题：优先从 ## 行获取，回退到 # 行；另记录首个非空纯文本行
-    # （861 类源文件标题行无 # 前缀，如 '五、说「阿们」' 直接顶行）
+    # 标题前置区：首个 Markdown 标题之前。标题通常位于此处，不能把正文首行
+    # 误当成篇题（例如 995 的正文第一行“第一章题到…”）。
+    heading_re = re.compile(r'^#{1,6}\s+')
+    preamble_lines = []
+    for line in lines:
+        stripped = line.strip()
+        if heading_re.match(stripped):
+            break
+        if stripped:
+            preamble_lines.append(stripped)
+
+    # 提取标题：优先从 ## 行获取，回退到 # 行；另记录前置区的纯文本行。
     h1_title = ''
     h2_titles = []
-    plain_first_line = ''
     for line in lines:
         stripped = line.strip()
         if stripped.startswith('# ') and not h1_title:
@@ -1712,92 +1849,90 @@ def extract_markdown_chapter(md_text: str) -> Optional[dict]:
             # 过滤掉纯功能性标题（如【本章思路】）
             if not h2_text.startswith('【'):
                 h2_titles.append(h2_text)
-        elif not plain_first_line and stripped:
-            plain_first_line = stripped
+    plain_first_line = preamble_lines[0] if preamble_lines else ''
+    plain_chapter_title = next(
+        (
+            line for line in preamble_lines
+            if _MD_CHAPTER_TITLE_RE.match(line) and _md_is_title_like(line)
+        ),
+        '',
+    )
+    plain_title_line = _md_plain_title_line(preamble_lines)
 
-    # 标题选择启发式：
-    #   - 四类源文件结构并存：
-    #     a) h1 = 章序号标题（第X篇/章/课/回、"一、操练灵"式序号、\d+、/\d+.）→ h1 即章标题；
-    #     b) h1 = 书名（如《马太福音》第一章类、或“台北市召会…纲要”类书名）、## 才是章标题；
-    #     c) 仅有 h1（无 ##）。
-    #     d) 无 h1：文档首行是纯文本章序号标题（如 861 '五、说「阿们」' 顶行无 #），
-    #        ## 是小节标题 → 以首个非空纯文本行为章标题。
-    #   - h1 匹配章序号模式则它就是章标题（a 类）；无 h1 且首个非空行匹配则用首个非空行
-    #     （d 类，not h1_title 守卫保证 h1 优先级不受影响）；否则保持旧逻辑（## 优先，回退 h1）。
-    #   - 全库 239 个内容文件实证：7/2/11 类用 b/c 逻辑，其余用 a 逻辑；
-    #     详见 .temp/probe_title_diff.py（差异清单）与 .temp/probe_titles2.py（分类统计）。
-    NUM_PAT = re.compile(r'^(第[一二三四五六七八九十百千廿卅\d]+[章篇课回]|[一二三四五六七八九十百]+、|\d+\s*[、.])')
-    if h1_title and NUM_PAT.match(h1_title):
+    # 标题选择：
+    #   a) h1 自身是章序号标题（1771 的 # 第十篇…、1900 的 # 第三章…）；
+    #   b) ## 是真正的第X章/篇/课标题时优先（如 # 新约圣经导读 +
+    #      ## 《马太福音》第一章，以及 # (附篇三) + ## 第廿八课）；
+    #   c) 否则 h1 不是段落/容器名时以 h1 为篇题（157/158/43 等）；
+    #   d) 再回退到前置区纯文本标题，最后才是 ## 或首行。
+    h2_chapter_title = next(
+        (
+            t for t in h2_titles
+            if _MD_TRUE_CHAPTER_H2_RE.match(t) and _md_is_title_like(t)
+        ),
+        '',
+    )
+    h1_is_structure = _md_title_is_structure(h1_title)
+    if h1_title and _MD_CHAPTER_TITLE_RE.match(h1_title):
         title = h1_title
-    elif not h1_title and plain_first_line and NUM_PAT.match(plain_first_line):
-        # d 类：无 h1 且首个非空行是章序号标题（861 场景）。
-        # 该行也可能是正文段首（如 '一、祷告是灵的事' 开篇句），但正文段首一般
-        # 不会恰好位于文档开头且同时命中章序号模式；若有误判以探针清单为准。
-        title = plain_first_line
-    elif h2_titles:
-        title = h2_titles[0]
+    elif h2_chapter_title:
+        title = h2_chapter_title
+    elif h1_title and not h1_is_structure:
+        title = h1_title
+    elif plain_chapter_title:
+        title = plain_chapter_title
+    elif plain_title_line:
+        title = plain_title_line
+    elif h1_title:
+        # 有 h1 但只是“读经”、段落容器等结构名时，不用后续纲目 h2 当篇题。
+        title = ''
     else:
-        title = h1_title
+        # 找不到篇题时保持为空，由上层用 Zo.txt 目录标题回退；
+        # 不能把无标题文档的长 h2 纲目或正文首行当标题。
+        title = next((t for t in h2_titles if _md_is_title_like(t)), '')
 
-    # 分割 sections
-    sections = {}
-    current_section = '_header'
-    current_lines = []
+    # 分割 sections（保留源顺序；只输出可识别的段落）
+    sections = []
+    current = {'name': '_header', 'label': '', 'lines': []}
 
     for line in lines:
         stripped = line.strip()
         if stripped.startswith('# '):
-            # 保存上一个 section
-            if current_lines:
-                sections[current_section] = '\n'.join(current_lines)
-            section_name = stripped[2:].strip()
-            # 去除 ─引用经文 后缀
-            section_name = re.sub(r'─引用经文$', '', section_name)
-            current_section = section_name
-            current_lines = []
-        elif stripped.startswith('### '):
-            text = stripped[4:].strip()
-            text = re.sub(r'─引用经文$', '', text)
-            current_lines.append(f"  {text}")
-        elif stripped.startswith('## '):
-            # 纲目中的层级标题
-            text = stripped[3:].strip()
-            text = re.sub(r'─引用经文$', '', text)
-            current_lines.append(f"\n{text}")
-        elif re.match(r'^\d+\s', stripped):
-            # 数字列表项 (如 "1 神在祂的救恩里...")
-            text = re.sub(r'─引用经文$', '', stripped)
-            current_lines.append(f"    {text}")
+            sections.append(current)
+            section_name = re.sub(r'─引用经文$', '', stripped[2:].strip())
+            current = {
+                'name': section_name,
+                'label': _md_section_label(section_name),
+                'lines': [],
+            }
         else:
-            text = re.sub(r'─引用经文$', '', stripped)
-            current_lines.append(text)
-
-    # 保存最后一个 section
-    if current_lines:
-        sections[current_section] = '\n'.join(current_lines)
+            current['lines'].append(line)
+    sections.append(current)
 
     # 组装内容
     content_parts = []
 
-    # 纲目
-    if '纲目' in sections:
-        outline = sections['纲目'].strip()
-        if outline:
-            content_parts.append(outline)
-
-    # 听抄
-    if '听抄' in sections:
-        transcript = sections['听抄'].strip()
-        # 去除开头的说明文字
-        transcript = re.sub(r'^未经讲者审阅[^\n]*\n?', '', transcript)
-        if transcript:
-            content_parts.append(transcript)
-
-    # 标语
-    if '标语' in sections:
-        slogan = sections['标语'].strip()
-        if slogan:
-            content_parts.append(slogan)
+    for section in sections:
+        label = section['label']
+        if not label:
+            continue
+        allow_plain_heading = label in _MD_PLAIN_HEADING_LABELS
+        body_lines = []
+        for line in section['lines']:
+            rendered = _md_outline_line(
+                line,
+                allow_plain_heading=allow_plain_heading,
+            )
+            if rendered:
+                body_lines.append(rendered)
+        body = '\n'.join(body_lines).strip()
+        if not body:
+            continue
+        if label == '听抄':
+            # 去除开头的说明文字
+            body = re.sub(r'^未经讲者审阅[^\n]*\n?', '', body)
+        if body:
+            content_parts.append(f"## {label}\n{body}")
 
     # 如果没有识别到任何 section，使用全部文本
     if not content_parts:
@@ -1805,7 +1940,10 @@ def extract_markdown_chapter(md_text: str) -> Optional[dict]:
         # "读经" 是经文引用，属于正文内容而非标题：
         # 去掉 # 标记，按正文段落输出；其他 # 标题保持原样不动。
         body_lines = []
-        for line in lines[1:]:
+        # 只有一行时它本身就是正文（例如 1561 的独段短文），不能按标题跳过。
+        has_title_and_body = sum(1 for line in lines if line.strip()) > 1
+        fallback_lines = lines[1:] if has_title_and_body else lines
+        for line in fallback_lines:
             stripped = line.strip()
             if stripped.startswith('# ') and not stripped.startswith('## '):
                 heading_text = stripped[2:].strip()
