@@ -419,7 +419,9 @@ self.addEventListener('fetch', event => {
     // ★ 但「导航」请求必须排除：Chrome 的下拉刷新 / location.reload()
     //   其 Request.cache 同样是 'no-cache'，若一并放行，离线刷新会直接
     //   ERR_INTERNET_DISCONNECTED（SW 缓存明明有页面也用不上）。
-    if (request.cache === 'no-cache' && request.mode !== 'navigate') return;
+    // ★ no-store 请求（热更文件下载 / 版本探测 / 统计上报等）同样显式要走网络，
+    //   不能拿 SW 缓存里的旧 js/css 充数（会导致热更“文件大小不符”失败）。
+    if ((request.cache === 'no-cache' || request.cache === 'no-store') && request.mode !== 'navigate') return;
 
     // ── 数据请求处理 ─────────────────────────────────────────────────
     // 书籍数据由 data-manager.js 通过 localforage 管理，更新引擎自己负责

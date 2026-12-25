@@ -1614,7 +1614,9 @@
             try {
               var url = joinUrl(base, file.path);
               url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
-              var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
+              // 必须用 no-cache（而非 no-store）：四端 SW 均约定放行页面显式标记 no-cache 的请求；
+              // 若被 SW 缓存优先拦截，会拿到旧版本的 js/css 导致“文件大小不符/文件校验失败”
+              var res = await fetchWithTimeout(url, { cache: 'no-cache' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
               if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
               var buf = await res.arrayBuffer();
               var bytes = new Uint8Array(buf);
