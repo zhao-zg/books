@@ -50,7 +50,7 @@ remote_servers:
 # functions/_middleware.js；运行时也可由服务器下发的 config.json / version.json 覆盖。
 
 # 总开关（true=启用顾念微工，false=完全不加载：按钮隐藏 + 二维码不复制 + 中间件移除）
-sponsor_enabled: false
+sponsor_enabled: true
 
 # 累计使用多少分钟后才显示入口（0=不限制；按前台累计使用时长计，非安装时长）
 sponsor_show_minutes: 30
