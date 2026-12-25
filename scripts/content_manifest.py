@@ -33,10 +33,10 @@ PACK_MIN_COUNT = 4
 PACK_MIN_BYTES = 64 * 1024
 
 # 各端内容路径规则（与 shell_manifest.py 的 SHELL_INCLUDE 互斥）
-# 额外资源大包（如 cx resource-packs/*.zip 合辑包、sg R2 资源包、bible 译本资源包）
-# 不进入内容热更，仍由各端独立的大包下载流程管理。
+# 额外资源大包（如 cx resource-packs/*.zip 合辑包、sg R2 资源包、bible 多译本/逐词解析、
+# sg 简谱数据）不进入内容热更/种子，仍由各端独立的大包下载与在线缓存流程管理。
 _CONTENT_DIRS = {
-    'sg': ('songs', 'jianpu'),
+    'sg': ('songs',),
     'bible': ('data',),
     'cx': ('data',),
     'books': ('data', 'books'),
@@ -71,6 +71,41 @@ def _packed_training_paths(root: str) -> set[str]:
     return packed
 
 
+def _cx_latest_limit(root: str) -> int:
+    """cx: 读取项目 config.yaml 的 max_latest_trainings（缺省 7，与 main.py 一致）。"""
+    base = os.path.abspath(root)
+    for cfg_dir in (os.path.dirname(base), os.path.dirname(os.path.dirname(base))):
+        cfg = os.path.join(cfg_dir, 'config.yaml')
+        try:
+            with open(cfg, 'r', encoding='utf-8') as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r'(?m)^\s*max_latest_trainings:\s*(\d+)', text)
+        if m:
+            return int(m.group(1))
+        break
+    return 7
+
+
+def _cx_excluded_training_paths(root: str) -> set[str]:
+    """cx: 不进入内容热更的日期训练目录（与 APK 内嵌范围保持一致）。
+
+    仅保留最新 max_latest_trainings 个训练批次；历史批次由 resource-packs 合辑包
+    或站点在线获取，避免内容种子/热更膨胀（整改前 APK 同样只内置最近批次）。
+    """
+    excluded = set(_packed_training_paths(root))
+    try:
+        names = [n for n in os.listdir(root)
+                 if _TRAINING_DIR_RE.match(n) and os.path.isdir(os.path.join(root, n))]
+    except OSError:
+        names = []
+    names.sort(reverse=True)
+    limit = max(0, _cx_latest_limit(root))
+    excluded.update(names[limit:])
+    return excluded
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -97,18 +132,38 @@ def _is_content_path(ns: str, rel_path: str, cx_packed: set[str] | None = None) 
     """判断站点根相对路径是否属于内容（与 shell_manifest.py 保持一致）。"""
     parts = rel_path.split('/')
     top = parts[0]
+    if ns == 'bible':
+        if top != 'data':
+            return False
+        if len(parts) >= 2 and parts[1] == 'parsing':
+            return False  # 逐词解析按需在线下载缓存（与 prune_apk_data 同规则）
+        if len(parts) >= 4 and parts[1] == 'bible':
+            return False  # 多译本子目录按需在线下载缓存；仅主译本 66 卷进入热更
+        return True
+    if ns == 'sg':
+        return top in _CONTENT_DIRS['sg'] or (len(parts) == 1 and top in _CONTENT_FILES['sg'])
+    if ns == 'cx':
+        if top == 'data':
+            return True
+        if len(parts) == 1 and top in _CONTENT_FILES['cx']:
+            return True
+        if _TRAINING_DIR_RE.match(top):
+            return top not in (cx_packed or set())
+        return False
+    if ns == 'books':
+        if top in ('data', 'books'):
+            return True
+        if top == 'zl-data':
+            # 批量书籍（zl-data 系列目录）由书籍数据管理器独立下载，不进入内容热更
+            # 与种子；仅保留索引和系列分片清单（供下载器读取）。
+            if len(parts) == 1:
+                return False
+            return parts[1] == 'books-index.json' or parts[1] == 'manifests'
+        return False
     if top in _CONTENT_DIRS.get(ns, ()):
         return True
     if len(parts) == 1 and top in _CONTENT_FILES.get(ns, ()):
         return True
-    if ns == 'cx' and _TRAINING_DIR_RE.match(top):
-        return top not in (cx_packed or set())
-    if ns == 'books' and top == 'zl-data':
-        # 批量书籍（zl-data 系列目录）由书籍数据管理器独立下载，不进入内容热更
-        # 与种子；仅保留索引和系列分片清单（供下载器读取）。
-        if len(parts) == 1:
-            return False
-        return parts[1] == 'books-index.json' or parts[1] == 'manifests'
     return False
 
 
@@ -159,7 +214,7 @@ def _excluded_from_content(ns: str, rel_path: str) -> bool:
 def collect_items(root: str, ns: str) -> dict[str, list[dict]]:
     """扫描站点根，返回 group -> items（按 file 排序）。"""
     groups: dict[str, list[dict]] = {}
-    cx_packed = _packed_training_paths(root) if ns == 'cx' else None
+    cx_packed = _cx_excluded_training_paths(root) if ns == 'cx' else None
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         for name in sorted(filenames):

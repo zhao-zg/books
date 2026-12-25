@@ -18,8 +18,10 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import unittest
 import zipfile
 
@@ -44,6 +46,14 @@ def _sha256(path: str) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _load_content_manifest():
+    scripts_dir = os.path.join(ROOT, 'scripts')
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import content_manifest
+    return content_manifest
 
 
 class SyncTest(unittest.TestCase):
@@ -195,6 +205,114 @@ class BootShellTest(unittest.TestCase):
         self.assertIn("document.addEventListener('su:rolled-back'", js)
         self.assertIn('disabled: disabled', js)
         self.assertIn("typeof content.cleanup === 'function'", js)
+
+
+    def test_content_manifest_keeps_initial_bundle_lean(self):
+        manifest_path = os.path.join(OUT, 'content', 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            return
+        manifest = _read_json(manifest_path)
+        files = []
+        for shard in manifest.get('shards') or []:
+            shard_obj = _read_json(os.path.join(OUT, 'content', shard['file']))
+            files.extend(item['file'] for item in shard_obj.get('items') or [])
+        ns = os.path.basename(ROOT)
+        if ns == 'sg':
+            self.assertFalse(any(f.startswith('jianpu/') for f in files),
+                             '简谱数据应在线按需下载缓存，不进内容种子')
+        elif ns == 'bible':
+            self.assertFalse(any(f.startswith('data/parsing/') for f in files))
+            self.assertFalse(any(re.match(r'^data/bible/[^/]+/', f) for f in files),
+                             '多译本子目录应在线按需下载缓存')
+            self.assertIn('data/bible/01.json', files)
+        elif ns == 'cx':
+            dated = sorted({f.split('/')[0] for f in files if re.match(r'^\d{4}-\d{2}/', f)})
+            self.assertLessEqual(len(dated), 5, f'训练批次应仅保留最新 5 个: {dated}')
+        elif ns == 'books':
+            self.assertIn('zl-data/books-index.json', files)
+            self.assertFalse(any(f.startswith('zl-data/books/') for f in files),
+                             '批量书籍不进入内容种子')
+
+    def test_sg_jianpu_fetches_on_demand_with_cache(self):
+        js_path = os.path.join(ROOT, 'src', 'static', 'js', 'song-app.js')
+        if not os.path.isfile(js_path):
+            return
+        with open(js_path, 'r', encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn("'sg-jianpu-cache'", js)
+        self.assertIn('window.CX_SERVERS', js)
+        self.assertIn('_jpFetch(', js)
+
+
+class ContentRulesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, 'output')
+        os.makedirs(self.root)
+        with open(os.path.join(self.tmp.name, 'config.yaml'), 'w', encoding='utf-8') as f:
+            f.write('batch_processing:\n  max_latest_trainings: 5\n')
+        self._write('songs/index.json', '{}')
+        self._write('jianpu/index.json', '{}')
+        self._write('jianpu/a/A1.json', '{}')
+        self._write('data/bible/01.json', '{}')
+        self._write('data/bible/zh-cuv/01.json', '{}')
+        self._write('data/parsing/01.json', '{}')
+        self._write('data/bible-versions.json', '{}')
+        self._write('data/strongs-dict.json', '{}')
+        self._write('data/cx.json', '{}')
+        self._write('trainings.json', '{}')
+        self._write('resource-packs.json', json.dumps({'packs': [{'trainings': [{'path': '2025-07'}]}]}))
+        for name in ('2026-06', '2026-05', '2026-04', '2026-03', '2026-02', '2026-01', '2025-07'):
+            self._write(name + '/t.json', '{}')
+        self._write('books/x.json', '{}')
+        self._write('zl-data/books-index.json', '{}')
+        self._write('zl-data/manifests/a.json', '{}')
+        self._write('zl-data/books/01.json', '{}')
+        self._write('zl-data/packs/p.zip', '')
+        self._write('zl-data/release.json', '{}')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, rel, content):
+        path = os.path.join(self.root, *rel.split('/'))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(content)
+
+    def _files(self, ns):
+        cf = _load_content_manifest()
+        return {item['file'] for items in cf.collect_items(self.root, ns).values()
+                for item in items}
+
+    def test_sg_songs_only(self):
+        self.assertEqual(self._files('sg'), {'songs/index.json', 'resource-packs.json'})
+
+    def test_cx_only_latest_five_trainings(self):
+        files = self._files('cx')
+        self.assertIn('2026-02/t.json', files)
+        self.assertIn('2026-06/t.json', files)
+        self.assertNotIn('2026-01/t.json', files)
+        self.assertNotIn('2025-07/t.json', files)
+        self.assertIn('data/cx.json', files)
+        self.assertIn('trainings.json', files)
+
+    def test_bible_primary_translation_only(self):
+        files = self._files('bible')
+        self.assertIn('data/bible/01.json', files)
+        self.assertIn('data/strongs-dict.json', files)
+        self.assertNotIn('data/bible/zh-cuv/01.json', files)
+        self.assertNotIn('data/parsing/01.json', files)
+
+    def test_books_bulk_books_excluded(self):
+        files = self._files('books')
+        self.assertIn('zl-data/books-index.json', files)
+        self.assertIn('zl-data/manifests/a.json', files)
+        self.assertIn('data/bible/01.json', files)
+        self.assertIn('books/x.json', files)
+        self.assertNotIn('zl-data/books/01.json', files)
+        self.assertNotIn('zl-data/packs/p.zip', files)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
