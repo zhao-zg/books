@@ -1795,6 +1795,16 @@
     } catch (e) {}
   }
 
+  function hideUpdateToast() {
+    if (typeof document === 'undefined') return;
+    try {
+      ['bkUpdateToast', 'cxUpdateToast', 'hotUpdateToast'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      });
+    } catch (e) {}
+  }
+
   async function fetchVersionMeta(base, signal) {
     try {
       var url = joinUrl(base, 'version.json') + '?t=' + Date.now();
@@ -1907,6 +1917,8 @@
         if (!manual) {
           // 自动检查：无更新静默；有新版本只弹非阻断顶部 toast（恢复旧版自动检查提示），
           // 点“查看详情”再进入手动检查的统一弹窗。
+          // 请求期间用户可能已在设置里关闭「自动检查更新」：关闭后不再提示
+          if (!getAutoCheckSetting()) return { status: 'disabled' };
           if (kind === 'none') {
             setStatus('已是最新版本');
             return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
@@ -2255,6 +2267,7 @@
     getAutoCheckSetting: getAutoCheckSetting,
     setAutoCheckSetting: function (enabled) {
       var on = setAutoCheckSetting(enabled);
+      if (!on) hideUpdateToast();
       applyAutoCheckSetting();
       return on;
     },
