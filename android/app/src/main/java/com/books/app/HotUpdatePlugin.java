@@ -125,7 +125,7 @@ public class HotUpdatePlugin extends Plugin {
     }
 
     private static void rollbackBeforeBoot(Context context, State st, SharedPreferences web,
-                                           String apkVersion, String apkBase) {
+                                           String apkVersion, String apkBase) throws IOException {
         String prev = st.previousVersion;
         String targetPath = "";
         if (!prev.isEmpty()) {
