@@ -569,6 +569,8 @@
 
   function openDialogHtml(html, opts, prefix) {
     opts = opts || {};
+    // 宿主 CX/BK.openDialog 路径不会经过 openOverlay，必须在这里注入 hot-* / hot-cl-* 样式
+    ensureStyles();
     if (prefix === 'cx' || prefix === 'bk') {
       var host = getDialogHost();
       if (host && host.prefix === prefix) {
