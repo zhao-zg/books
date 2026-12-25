@@ -55,9 +55,10 @@ python scripts/bump_version.py apk
 # 运行发布脚本
 .\release.bat
 
-# 确认后会自动：
+# 根据当前版本号与最近 APK tag 自动判定热更/包更，确认后会自动：
 # - 校验并提交当前版本号（app_config.json）
-# - 创建并推送 git tag
+# - 热更：推送分支，不创建 tag，deploy.yml 自动发布
+# - 包更：创建并推送 git tag，CI 构建 APK
 ```
 
 ### 2️⃣ GitHub Actions 自动构建
@@ -141,17 +142,16 @@ npm run android:dev
 
 ```bash
 # 1. 递增版本号（二选一）
-python scripts/bump_version.py hot   # 热更：第三段 +1，push 后由 deploy.yml 自动发布
+python scripts/bump_version.py hot   # 热更：第三段 +1
 python scripts/bump_version.py apk   # 包更：第二段 +1，第三段归 0
 
-# 2. 提交版本变更（包更的 release.bat 会检查未提交改动）
-git add -A && git commit -m "chore: bump version"
-git push
-
-# 3. 包更：运行发布脚本（识别当前版本，不修改版本文件）
+# 2. 运行发布脚本（自动判定热更/包更，提交版本文件与 changelog 并推送分支）
 .\release.bat
 
-# 4. 等待 GitHub Actions 完成
+# 热更：只推送分支，不创建 tag，deploy.yml 自动构建并发布站点
+# 包更：创建并推送 tag，CI 构建 APK
+
+# 3. 等待 GitHub Actions 完成
 ```
 
 ### 查看进度

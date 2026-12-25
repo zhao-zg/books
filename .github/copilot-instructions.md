@@ -17,7 +17,7 @@ AIGC:
 
 - **技术栈**：Python 3 生成器 + Jinja2 模板 + Capacitor 6（Android 壳）
 - **构建命令**：`python main.py`（重新生成 `output/` 全部静态文件）
-- **发布**：运行 `.\release.bat` → 推送 git tag → GitHub Actions 自动构建签名 APK
+- **发布**：先 `python scripts/bump_version.py hot|apk` 递增版本，再运行 `.\release.bat`（按版本号自动判定热更或包更：热更仅推送分支，包更创建并推送 tag → GitHub Actions 自动构建签名 APK）
   见 [.github/RELEASE_PROCESS.md](.github/RELEASE_PROCESS.md)
 
 ## 项目架构
@@ -53,13 +53,13 @@ config.yaml           # 配置
 | `npm run build` | 等同于 `python main.py` |
 | `npm run android:build` | 完整 APK 构建：main.py → cap sync → gradlew assembleRelease |
 | `npm run android:dev` | 开发模式：构建 + 打开 Android Studio |
-| `.\release.bat` | 交互式发布：更新版本号 → git tag → 推送 |
+| `.\release.bat` | 交互式发布：按版本号自动判定热更（推送分支）或包更（创建并推送 tag）；版本号由 `scripts/bump_version.py` 递增 |
 | `pip install -r requirements.txt` | 安装 Python 依赖 |
 
 ## 反模式（禁止操作）
 
 - **禁止本地运行 `encrypt_app_update.py`**：仅在 GitHub Actions CI 中执行，本地应保持明文便于开发
-- **禁止手动创建 git tag**：必须通过 `.\release.bat` 走完整发布流程（更新 app_config.json + changelog + tag）
+- **禁止手动创建 git tag**：必须通过 `.\release.bat` 走完整发布流程（校验版本、按类型提交推送；热更不打 tag，包更创建 tag）
 - **禁止手动编辑 `output/` 目录**：所有产物由 `python main.py` 生成，修改应改 `src/` 源文件
 - **禁止使用 PowerShell 修改代码文件**（详见下方「代码修改规范」）
 

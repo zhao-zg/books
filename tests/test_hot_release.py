@@ -14,6 +14,7 @@ if os.path.join(ROOT, 'scripts') not in sys.path:
     sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 
 import build_hot_release as bhr  # noqa: E402
+import release_kind as rk  # noqa: E402
 
 
 def _write(path, content=b'x'):
@@ -64,6 +65,36 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(r['changed'], ['app_config.json'])
             with open(os.path.join(tmp, 'package.json'), encoding='utf-8') as f:
                 self.assertEqual(json.load(f)['version'], '1.0.0')
+
+
+class ReleaseKindTests(unittest.TestCase):
+    def test_no_tag_fallback(self):
+        self.assertEqual(rk.classify_versions('1.0.0', None), ('apk', None))
+        self.assertEqual(rk.classify_versions('1.0.1', None), ('hot', None))
+
+    def test_same_base(self):
+        self.assertEqual(rk.classify_versions('1.0.2', '1.0.1'), ('hot', '1.0.1'))
+        self.assertEqual(rk.classify_versions('1.0.1', '1.0.1'), ('apk', '1.0.1'))
+        with self.assertRaises(ValueError):
+            rk.classify_versions('1.0.0', '1.0.1')
+
+    def test_new_base(self):
+        self.assertEqual(rk.classify_versions('1.1.0', '1.0.5'), ('apk', '1.0.5'))
+        with self.assertRaises(ValueError):
+            rk.classify_versions('1.1.1', '1.0.5')
+        with self.assertRaises(ValueError):
+            rk.classify_versions('0.9.0', '1.0.5')
+
+    def test_parse_tag_ignores_invalid(self):
+        self.assertEqual(rk.parse_tag('v1.2.3'), (1, 2, 3))
+        self.assertIsNone(rk.parse_tag('v0.1018'))
+        self.assertIsNone(rk.parse_tag('v2.0.0-beta'))
+
+    def test_latest_tag_chosen_by_version(self):
+        from unittest import mock
+        out = b'v1.0.9\nv1.0.10\nv0.1018\nv2.0.0-beta\n'
+        with mock.patch('release_kind.subprocess.check_output', return_value=out):
+            self.assertEqual(rk.latest_apk_tag(ROOT), ((1, 0, 10), 'v1.0.10'))
 
 
 class ManifestTests(unittest.TestCase):

@@ -1,60 +1,28 @@
 # Release Automation
 
-## Version Tagging Script
+## 发布流程（热更 / 包更自动判定）
 
-### Windows (release.bat)
+版本号格式 `X.Y.Z`：`Y` 为安装包基线（baseLine），`Z` 为热更号。
+版本号由 `scripts/bump_version.py` 递增，`release.bat` 只读取当前版本并创建/推送 Git 产物，不再手工修改版本号。
 
-```batch
-@echo off
-setlocal enabledelayedexpansion
+```bash
+# 热更：第三段 +1
+python scripts/bump_version.py hot
+# 包更：第二段 +1，第三段归 0
+python scripts/bump_version.py apk
 
-:: Read current version from app_config.json
-for /f "tokens=2 delims=:," %%a in ('findstr "version" app_config.json') do (
-    set "VERSION=%%~a"
-    set "VERSION=!VERSION: =!"
-    set "VERSION=!VERSION:"=!"
-)
-
-echo Current version: %VERSION%
-
-:: Increment patch version
-for /f "tokens=1-3 delims=." %%a in ("%VERSION%") do (
-    set /a PATCH=%%c+1
-    set "NEW_VERSION=%%a.%%b.!PATCH!"
-)
-
-echo New version: %NEW_VERSION%
-
-:: Update app_config.json
-python -c "import json; f=open('app_config.json','r+',encoding='utf-8'); d=json.load(f); d['version']='%NEW_VERSION%'; f.seek(0); json.dump(d,f,ensure_ascii=False,indent=2); f.truncate()"
-
-:: Git operations
-git add -A
-git commit -m "Release v%NEW_VERSION%"
-git tag v%NEW_VERSION%
-git push origin main
-git push origin v%NEW_VERSION%
-
-echo Released v%NEW_VERSION%
+# 按当前版本与最近 APK tag 自动判定后发布
+.\release.bat
 ```
 
-### Auto-versioning in GitHub Actions
+判定规则（`scripts/release_kind.py`，以本地最新合法 `vX.Y.Z` tag 为最近 APK 基线）：
 
-```yaml
-- name: Bump version
-  run: |
-    NEW_VERSION=$(python3 -c "
-    import json
-    with open('app_config.json', 'r+', encoding='utf-8') as f:
-        config = json.load(f)
-        parts = config['version'].split('.')
-        parts[-1] = str(int(parts[-1]) + 1)
-        config['version'] = '.'.join(parts)
-        f.seek(0); json.dump(config, f, ensure_ascii=False, indent=2); f.truncate()
-        print(config['version'])
-    ")
-    echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_ENV
-```
+- 当前基础包 `X.Y` 与 tag 相同、`Z` 更大：**热更**。提交版本文件与 changelog 后推送分支，不打 tag。
+- 当前基础包 `X.Y` 大于 tag 基础包、`Z == 0`，或当前版本与 tag 相同（重发当前 APK）：**包更**。提交并推送分支，同时创建并推送 `vX.Y.Z` tag。
+- 当前基础包大于 tag 但 `Z != 0`、版本回退或没有可用 tag：报错退出，先用 `scripts/bump_version.py apk` 调整版本。
+- 无 tag 时按首次发布处理（包更）。
+
+热更由 `deploy.yml` 在分支推送后自动构建并发布 `output/hot/`；包更的 tag 触发 Android workflow 构建签名 APK。
 
 ## Version Code Calculation
 
@@ -69,11 +37,13 @@ VERSION_CODE=$((${PARTS[0]} * 10000 + ${PARTS[1]:-0} * 100 + ${PARTS[2]:-0}))
 ## Workflow Trigger Chain
 
 ```
-git tag v1.0.1 → push tag
+热更：bump_version.py hot → release.bat（提交并推送分支，无 tag）
   ↓
-android-release.yml (builds APK, creates Release)
+deploy.yml → Cloudflare Pages + GitHub Pages（含 output/hot/）
+
+包更：bump_version.py apk → release.bat（提交并推送分支 + tag vX.Y.Z）
   ↓
-deploy.yml (triggered by workflow_dispatch or main push)
+android-release-offline.yml（构建签名 APK，创建 Release）
   ↓
-Cloudflare Pages + GitHub Pages deployment
+deploy.yml（workflow_dispatch 或分支推送）
 ```
