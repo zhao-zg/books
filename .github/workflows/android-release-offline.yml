@@ -299,6 +299,7 @@ jobs:
       run: |
         echo "=== 统一热更 v3：裁剪大资源 ==="
         python scripts/build_hot_release.py --app books --prune-apk
+        python scripts/build_hot_release.py --app books --verify
 
     - name: 同步 Capacitor
       run: |

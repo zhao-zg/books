@@ -881,6 +881,7 @@
         meta.pendingAt = Date.now();
         meta.bootPending = !!meta.bootPending;
         await writeHotMeta(meta);
+        delete stageVersions[version];
         notifySW('HOT_META_CHANGED');
       },
 
@@ -933,6 +934,12 @@
         if (meta.activeVersion) keep[hotCacheName(meta.activeVersion)] = true;
         if (meta.previousVersion) keep[hotCacheName(meta.previousVersion)] = true;
         if (meta.pendingVersion) keep[hotCacheName(meta.pendingVersion)] = true;
+        // 正在下载/提交的暂存版本也不能当陈旧缓存清理
+        for (var sv in stageVersions) {
+          if (Object.prototype.hasOwnProperty.call(stageVersions, sv)) {
+            keep[hotCacheName(sv)] = true;
+          }
+        }
         var keys = await global.caches.keys();
         for (var i = 0; i < keys.length; i++) {
           var k = keys[i];
@@ -940,7 +947,6 @@
             try { await global.caches.delete(k); } catch (e) {}
           }
         }
-        stageVersions = {};
       },
 
       discardStage: async function (version) {
@@ -1429,6 +1435,8 @@
       } catch (e) {}
       setTimeout(function () {
         try {
+          // 更新流程进行中时不清理，避免删掉正在下载/提交的版本
+          if (activeTask || currentOperation) return;
           var ap2 = getAdapter();
           if (ap2.cleanup) Promise.resolve(ap2.cleanup()).catch(function () {});
         } catch (e) {}

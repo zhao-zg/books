@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -48,6 +49,8 @@ public class HotUpdatePlugin extends Plugin {
     private static final int MAX_BOOT_ATTEMPTS = 2;
     private static final String HOT_DIR = "hot";
     private static final String STATE_FILE = "state.json";
+    // 当前正在暂存/提交的版本，清理时必须保留
+    private static final Set<String> ACTIVE_STAGES = Collections.synchronizedSet(new HashSet<String>());
 
     // ---------------------------------------------------------------------------
     // 冷启动守卫（必须在 super.onCreate() 之前调用）
@@ -206,6 +209,7 @@ public class HotUpdatePlugin extends Plugin {
             File dir = new File(stagingRoot(getContext()), version);
             deleteDir(dir);
             if (!dir.mkdirs() && !dir.isDirectory()) throw new IOException("创建 staging 失败");
+            ACTIVE_STAGES.add(version);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             return ret;
@@ -248,6 +252,7 @@ public class HotUpdatePlugin extends Plugin {
             String version = normalizeVersion(call.getString("version"));
             if (version == null) throw new IOException("version 无效");
             deleteDir(new File(stagingRoot(getContext()), version));
+            ACTIVE_STAGES.remove(version);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             return ret;
@@ -341,6 +346,9 @@ public class HotUpdatePlugin extends Plugin {
             st.baseVersion = apkVersion(ctx);
             st.baseLine = baseLineOf(st.baseVersion);
             writeState(ctx, st);
+
+            ACTIVE_STAGES.remove(version);
+            deleteDir(staging);
 
             JSObject ret = new JSObject();
             ret.put("version", version);
@@ -461,6 +469,9 @@ public class HotUpdatePlugin extends Plugin {
             if (!st.activeVersion.isEmpty()) keep.add(st.activeVersion);
             if (!st.previousVersion.isEmpty()) keep.add(st.previousVersion);
             if (!st.pendingVersion.isEmpty()) keep.add(st.pendingVersion);
+            synchronized (ACTIVE_STAGES) {
+                keep.addAll(ACTIVE_STAGES);
+            }
             int removed = 0;
 
             File versions = versionsRoot(ctx);
@@ -470,9 +481,14 @@ public class HotUpdatePlugin extends Plugin {
                     if (!child.isDirectory()) continue;
                     String name = child.getName();
                     if (name.startsWith(".tmp-")) {
+                        String stageVer = name.substring(5);
+                        int cut = stageVer.lastIndexOf('-');
+                        if (cut > 0) stageVer = stageVer.substring(0, cut);
+                        // 正在构建的临时目录不可删除（崩溃残留会在下次清理时删除）
+                        if (keep.contains(stageVer) || ACTIVE_STAGES.contains(stageVer)) continue;
                         deleteDir(child);
                         removed++;
-                    } else if (!keep.contains(name)) {
+                    } else if (!keep.contains(name) && !ACTIVE_STAGES.contains(name)) {
                         deleteDir(child);
                         removed++;
                     }
@@ -486,7 +502,7 @@ public class HotUpdatePlugin extends Plugin {
                     String name = mf.getName();
                     if (!name.endsWith(".json")) continue;
                     String ver = name.substring(0, name.length() - 5);
-                    if (!keep.contains(ver)) {
+                    if (!keep.contains(ver) && !ACTIVE_STAGES.contains(ver)) {
                         mf.delete();
                     }
                 }
@@ -496,6 +512,7 @@ public class HotUpdatePlugin extends Plugin {
             File[] stages = staging.listFiles();
             if (stages != null) {
                 for (File s : stages) {
+                    if (ACTIVE_STAGES.contains(s.getName())) continue;
                     deleteDir(s);
                 }
             }

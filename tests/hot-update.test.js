@@ -254,3 +254,50 @@ test('Web 适配器 meta 读写与版本切换', async () => {
   assert.strictEqual(local.version, '0.6.8');
   assert.strictEqual(local.files.length, 1);
 });
+
+test('启动清理保留正在暂存的版本缓存', async () => {
+  function makeCache() {
+    const map = new Map();
+    return {
+      async match(req) {
+        const res = map.get(typeof req === 'string' ? req : req.url);
+        return res ? res.clone() : undefined;
+      },
+      async put(req, res) { map.set(typeof req === 'string' ? req : req.url, res); },
+      async keys() { return Array.from(map.keys()).map((u) => ({ url: u })); }
+    };
+  }
+  const store = new Map();
+  global.caches = {
+    async open(name) {
+      if (!store.has(name)) store.set(name, makeCache());
+      return store.get(name);
+    },
+    async keys() { return Array.from(store.keys()); },
+    async delete(name) { return store.delete(name); }
+  };
+  global.location = { origin: 'https://example.com' };
+  const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+  const I = hot._internal;
+  await I.writeHotMeta({
+    app: 'sg',
+    baseVersion: '0.6.7',
+    baseLine: '0.6',
+    activeVersion: '0.6.7',
+    previousVersion: '',
+    pendingVersion: ''
+  });
+  await global.caches.open('hot-sg-0.6.7');
+  await global.caches.open('hot-sg-0.6.6');
+  await global.caches.open('hot-sg-0.6.5');
+  await I.getAdapter().beginStage('0.6.8');
+  await global.caches.open('hot-sg-0.6.8');
+
+  await I.getAdapter().cleanup();
+
+  const keys = await global.caches.keys();
+  assert.ok(keys.includes('hot-sg-0.6.8'), '正在暂存的版本缓存必须保留');
+  assert.ok(keys.includes('hot-sg-0.6.7'));
+  assert.ok(!keys.includes('hot-sg-0.6.6'));
+  assert.ok(!keys.includes('hot-sg-0.6.5'));
+});

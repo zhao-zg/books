@@ -487,10 +487,57 @@ def prune_output_for_apk(project_root: str, ns: str, output_root: Optional[str] 
     return removed
 
 
+def verify_hot_manifest(project_root: str, ns: str, output_root: Optional[str] = None) -> Dict[str, Any]:
+    """校验 output/hot/manifest.json 是否与当前 output/ 文件完全一致。"""
+    output = output_root or os.path.join(project_root, 'output')
+    manifest_path = os.path.join(output, 'hot', 'manifest.json')
+    if not os.path.isfile(manifest_path):
+        raise FileNotFoundError('热更清单不存在: %s' % manifest_path)
+    manifest = _read_json(manifest_path)
+    if manifest.get('schema') != SCHEMA_MANIFEST:
+        raise ValueError('热更清单 schema 不支持: %r' % manifest.get('schema'))
+    if manifest.get('app') != ns:
+        raise ValueError('热更清单 app 不匹配: %r != %s' % (manifest.get('app'), ns))
+    version = read_project_version(project_root, ns)
+    if manifest.get('version') != version:
+        raise ValueError('热更清单版本过旧: %s != %s' % (manifest.get('version'), version))
+    expected = {item['path']: item for item in collect_hot_files(project_root, ns, output)}
+    listed = manifest.get('files')
+    if not isinstance(listed, list):
+        raise ValueError('热更清单 files 无效')
+    actual = {}
+    for item in listed:
+        if not isinstance(item, dict) or not isinstance(item.get('path'), str):
+            raise ValueError('热更清单文件项无效')
+        actual[item['path']] = item
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    changed = sorted(
+        p for p in set(expected) & set(actual)
+        if expected[p]['sha256'] != actual[p].get('sha256') or expected[p]['size'] != actual[p].get('size')
+    )
+    if missing or extra or changed:
+        details = []
+        if missing:
+            details.append('清单缺少 %d 个文件: %s' % (len(missing), ', '.join(missing[:5])))
+        if extra:
+            details.append('清单多出 %d 个文件: %s' % (len(extra), ', '.join(extra[:5])))
+        if changed:
+            details.append('%d 个文件内容不一致: %s' % (len(changed), ', '.join(changed[:5])))
+        raise ValueError('热更清单与 output 不一致: ' + '；'.join(details))
+    return {
+        'app': ns,
+        'version': version,
+        'fileCount': len(expected),
+        'totalSize': sum(item['size'] for item in expected.values()),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description='构建热更发布清单')
     parser.add_argument('--app', default=None, help='应用名（sg/bible/cx/books），默认取工程目录名')
     parser.add_argument('--prune-apk', action='store_true', help='裁剪 output/ 中不进 APK 的大资源')
+    parser.add_argument('--verify', action='store_true', help='校验 output/hot/manifest.json 与当前 output 文件一致')
     parser.add_argument('--output', default=None, help='output 目录（默认 <project>/output）')
     parser.add_argument('--project', default=None, help='工程根目录（默认脚本上级目录）')
     args = parser.parse_args(argv)
@@ -504,6 +551,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.prune_apk:
         removed = prune_output_for_apk(project, ns, output)
         print('APK 裁剪完成: %s（删除 %d 项）' % (ns, len(removed)))
+        return 0
+    if args.verify:
+        try:
+            result = verify_hot_manifest(project, ns, output)
+        except Exception as e:
+            print('热更清单校验失败: %s' % e, file=sys.stderr)
+            return 1
+        print('热更清单校验通过: %s %s files=%d total=%.2fMB' % (
+            ns, result['version'], result['fileCount'], result['totalSize'] / (1024 * 1024),
+        ))
         return 0
     cleanup_legacy_output(project, output)
     result = build_hot_release(project, ns, output)

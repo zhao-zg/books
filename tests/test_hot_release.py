@@ -253,6 +253,37 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(r1['manifest'], r2['manifest'])
         self.assertEqual([f['path'] for f in m1['files']], ['a.json', 'm/b.json', 'z.json'])
 
+    def test_verify_hot_manifest(self):
+        root, out = self._build('sg', {
+            'index.html': 'a',
+            'js/app.js': 'b',
+        }, version='0.6.7')
+        self._manifest(root, 'sg', out)
+        result = bhr.verify_hot_manifest(root, 'sg', out)
+        self.assertEqual(result['fileCount'], 2)
+        self.assertEqual(result['version'], '0.6.7')
+
+        # 文件内容变化后校验失败
+        _write(os.path.join(out, 'js', 'app.js'), 'changed')
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            bhr.verify_hot_manifest(root, 'sg', out)
+
+        # 重建后通过；删除清单内文件后失败
+        self._manifest(root, 'sg', out)
+        os.remove(os.path.join(out, 'js', 'app.js'))
+        with self.assertRaisesRegex(ValueError, '清单多出'):
+            bhr.verify_hot_manifest(root, 'sg', out)
+
+    def test_verify_detects_new_file_and_version_mismatch(self):
+        root, out = self._build('books', {'index.html': 'a'}, version='0.6.4')
+        self._manifest(root, 'books', out)
+        _write(os.path.join(out, 'js', 'new.js'), 'new')
+        with self.assertRaisesRegex(ValueError, '清单缺少'):
+            bhr.verify_hot_manifest(root, 'books', out)
+        _write_json(os.path.join(root, 'app_config.json'), {'version': '0.6.5'})
+        with self.assertRaisesRegex(ValueError, '版本过旧'):
+            bhr.verify_hot_manifest(root, 'books', out)
+
 
 if __name__ == '__main__':
     unittest.main()
