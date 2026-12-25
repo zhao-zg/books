@@ -46,7 +46,7 @@ AIGC:
 
 ## RELEASE FLOW
 ```
-.\release.bat → 更新 app_config.json + git tag → push
+python scripts/bump_version.py apk → .\release.bat（校验/提交 app_config.json + git tag → push）
 → android-release-offline.yml:
     python main.py → 混淆 JS 子文件 (javascript-obfuscator) → cap sync → gradlew assembleRelease → sign → Release
 ```
@@ -60,5 +60,5 @@ AIGC:
 
 ## ANTI-PATTERNS
 - **禁止本地运行 JS 混淆/加密**：混淆只在 `android-release-offline.yml` CI 中执行
-- **禁止手动创建 tag**（绕过 `release.bat`）：会跳过版本号更新步骤
+- **禁止手动创建 tag**（绕过 `release.bat`）：会跳过版本校验/提交与 changelog 检查
 - **禁止修改 workflow 中的签名密钥变量名**：与 repo Secrets 强绑定

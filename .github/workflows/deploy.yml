@@ -162,35 +162,51 @@ jobs:
           echo "📋 检查生成的文件..."
           ls -la output/js/
           
-          echo "🔐 混淆 remote-config.js..."
-          if [ -f output/js/remote-config.js ]; then
-            npx javascript-obfuscator output/js/remote-config.js \
-              --output output/js/remote-config.js \
-              --compact true \
-              --control-flow-flattening true \
-              --dead-code-injection true \
-              --string-array true \
-              --string-array-encoding base64 \
-              --self-defending false
-            echo "✓ remote-config.js 已混淆"
-          else
-            echo "⚠️ remote-config.js 不存在，跳过混淆"
-          fi
-          
-          echo "🔐 混淆 webdav-presets.js..."
-          if [ -f output/js/webdav-presets.js ]; then
-            npx javascript-obfuscator output/js/webdav-presets.js \
-              --output output/js/webdav-presets.js \
-              --compact true \
-              --control-flow-flattening true \
-              --dead-code-injection true \
-              --string-array true \
-              --string-array-encoding base64 \
-              --self-defending false
-            echo "✓ webdav-presets.js 已混淆"
-          else
-            echo "⚠️ webdav-presets.js 不存在，跳过混淆"
-          fi
+          echo "🔐 混淆 JS 文件（与 Android workflow 保持同一集合）..."
+          for f in remote-config.js webdav-presets.js theme-toggle.js; do
+            if [ -f "output/js/$f" ]; then
+              npx javascript-obfuscator "output/js/$f" \
+                --output "output/js/$f" \
+                --compact true \
+                --control-flow-flattening true \
+                --dead-code-injection true \
+                --string-array true \
+                --string-array-encoding base64 \
+                --self-defending false
+              echo "✓ $f 已混淆"
+            else
+              echo "⚠️ $f 不存在，跳过"
+            fi
+          done
+          for f in output/js/app-update/*.js; do
+            if [ -f "$f" ]; then
+              fname=$(basename "$f")
+              echo "🔐 混淆 app-update/$fname..."
+              npx javascript-obfuscator "$f" \
+                --output "$f" \
+                --compact true \
+                --control-flow-flattening true \
+                --dead-code-injection true \
+                --string-array true \
+                --string-array-encoding base64 \
+                --self-defending false
+              echo "✓ app-update/$fname 已混淆"
+            fi
+          done
+
+          echo "🔍 验证混淆结果..."
+          for f in remote-config.js webdav-presets.js theme-toggle.js; do
+            if [ -f "output/js/$f" ] && ! grep -q "_0x" "output/js/$f"; then
+              echo "❌ $f 混淆失败"
+              exit 1
+            fi
+          done
+          for f in output/js/app-update/*.js; do
+            if [ -f "$f" ] && ! grep -q "_0x" "$f"; then
+              echo "❌ app-update/$(basename "$f") 混淆失败"
+              exit 1
+            fi
+          done
           
           echo "🔁 混淆后重建热更清单，避免清单哈希与混淆后的文件不一致..."
           python scripts/build_hot_release.py --app books

@@ -115,14 +115,14 @@ LEGACY_APP_INDEX_HTML = """<!doctype html>
 </html>
 """
 
-# 旧 /app/sw.js 迁移：自毁式 SW，清理旧缓存、注销自身并让旧页面回到根入口。
+# 旧 /app/sw.js 迁移：只清理旧 v2 热更缓存（cu-*），保留 v3 hot-* 与业务缓存，注销自身并让旧页面回到根入口。
 LEGACY_APP_SW_JS = """/* 旧 /app/ scope 引导壳迁移脚本：清理旧缓存并注销自身 */
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (event) {
   event.waitUntil((async function () {
     try {
       var keys = await caches.keys();
-      await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+      await Promise.all(keys.filter(function (k) { return k.indexOf('cu-') === 0; }).map(function (k) { return caches.delete(k); }));
     } catch (e) {}
     try { await self.registration.unregister(); } catch (e) {}
     try {
@@ -314,12 +314,12 @@ def is_big_resource(ns: str, rel_path: str, ctx: Dict[str, Any]) -> bool:
             return top in ctx.get('cx_excluded_trainings', set())
         return False
     if ns == 'books':
+        if top in ('speedtest.bin', 'packs'):
+            return True
         if top == 'zl-data':
             if len(parts) == 1:
                 return True
-            if parts[1] == 'books-index.json':
-                return False
-            if len(parts) >= 2 and parts[1] == 'manifests':
+            if len(parts) == 2 and parts[1] == 'books-index.json':
                 return False
             return True
         return False
@@ -328,6 +328,8 @@ def is_big_resource(ns: str, rel_path: str, ctx: Dict[str, Any]) -> bool:
 
 def _is_generic_excluded(ns: str, rel_path: str) -> bool:
     if rel_path in GENERIC_EXCLUDE_EXACT:
+        return True
+    if rel_path.lower().endswith('.apk'):
         return True
     for prefix in GENERIC_EXCLUDE_PREFIXES:
         if rel_path == prefix.rstrip('/') or rel_path.startswith(prefix):
@@ -345,7 +347,7 @@ def is_hot_manifest_excluded(ns: str, rel_path: str, ctx: Dict[str, Any]) -> boo
 def is_big_resource_dir(ns: str, rel_dir: str, ctx: Dict[str, Any]) -> bool:
     """整个目录是否都属于大资源（可整目录删除）。"""
     rel = rel_dir.rstrip('/') + '/'
-    # books 的 zl-data/ 根目录下还保留了 books-index.json 与 manifests/，不能整目录删除
+    # books 的 zl-data/ 根目录下还保留了 books-index.json，不能整目录删除
     if ns == 'books' and rel == 'zl-data/':
         return False
     return is_big_resource(ns, rel, ctx)
@@ -478,7 +480,7 @@ def prune_output_for_apk(project_root: str, ns: str, output_root: Optional[str] 
                 removed.append(rel + '/')
                 dirnames.remove(name)
     for rel_path in list(iter_output_files(output)):
-        if is_big_resource(ns, rel_path, ctx):
+        if is_big_resource(ns, rel_path, ctx) or rel_path.lower().endswith('.apk'):
             abs_path = os.path.join(output, *rel_path.split('/'))
             if os.path.isfile(abs_path):
                 os.remove(abs_path)

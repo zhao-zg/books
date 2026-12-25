@@ -12,7 +12,8 @@
    *   - 客户端只请求 release.json 判断版本；用户确认后才拉 manifest 与差异文件。
    *   - 原生端（Capacitor）版本号 X.Y.Z：X.Y 为安装包基线，Z 为热更号；
    *     远端基线大于本机基线 → 提示更新安装包；基线相同且 Z 更大 → 热更。
-   *   - PWA 端统一按热更处理（远端版本大于当前版本即可热更）。
+   *   - PWA 端按版本大小决定是否热更；若本机基础版本低于 release.minBase，
+   *     同样要求更新基础应用（兼容性兜底）。
    */
 
   var VERSION = '2.0.0';
@@ -38,11 +39,16 @@
   var AUTO_DELAY = positiveInt(CFG.autoDelayMs, 1500);
   var CONCURRENCY = Math.max(1, Math.min(6, parseInt(CFG.concurrency, 10) || 3));
   var FETCH_TIMEOUT_MS = positiveInt(CFG.fetchTimeoutMs, FETCH_TIMEOUT);
+  var BOOT_SETTLE_MS = positiveInt(CFG.bootSettleMs, 300);
+  var BOOT_TIMEOUT_MS = positiveInt(CFG.bootTimeoutMs, 15000);
+  var MAX_BOOT_ATTEMPTS = 2;
 
   var adapter = null;
   var activeTask = null;
   var currentOperation = null;
   var autoTimer = null;
+  var bootWatch = null;
+  var bootFailed = false;
 
   // ---------------------------------------------------------------------------
   // 基础工具
@@ -157,13 +163,33 @@
     } catch (e) { return false; }
   }
 
-  function classifyVersion(remoteVersion, state) {
+  function releaseBaseInfo(release) {
+    if (!release || typeof release !== 'object') return null;
+    var baseLine = null;
+    var minBase = null;
+    if (typeof release.baseLine === 'string' && /^\d+\.\d+$/.test(release.baseLine)) baseLine = parseSemver(release.baseLine);
+    if (typeof release.minBase === 'string' && /^\d+\.\d+$/.test(release.minBase)) minBase = parseSemver(release.minBase);
+    return { baseLine: baseLine, minBase: minBase };
+  }
+
+  function isBelowMinBase(state, release) {
+    var info = releaseBaseInfo(release);
+    if (!info || !info.minBase) return false;
+    var localBase = parseSemver(state.baseLine || BASE_LINE) || parseSemver(baseLineOf(state.baseVersion || BUILD_VERSION));
+    if (!localBase) return false;
+    var min = info.minBase;
+    if (localBase.major !== min.major) return localBase.major < min.major;
+    return localBase.minor < min.minor;
+  }
+
+  function classifyVersion(remoteVersion, state, release) {
     state = state || {};
     var remote = parseSemver(remoteVersion);
     if (!remote) return 'none';
     var currentVersion = state.activeVersion || BUILD_VERSION;
     var current = parseSemver(currentVersion);
     if (!current) return 'none';
+    if (isBelowMinBase(state, release)) return 'base';
     if (isNativePlatform()) {
       var localBase = parseSemver(state.baseLine || BASE_LINE) || parseSemver(baseLineOf(state.baseVersion || BUILD_VERSION));
       var remoteBase = parseSemver(baseLineOf(remoteVersion));
@@ -190,6 +216,9 @@
     if (!parseSemver(rel.version)) throw new Error('release.json version 无效: ' + rel.version);
     if (typeof rel.baseLine !== 'string' || !/^\d+\.\d+$/.test(rel.baseLine)) throw new Error('release.json baseLine 无效');
     if (rel.minBase !== undefined && rel.minBase !== null && typeof rel.minBase !== 'string') {
+      throw new Error('release.json minBase 无效');
+    }
+    if (typeof rel.minBase === 'string' && !/^\d+\.\d+$/.test(rel.minBase)) {
       throw new Error('release.json minBase 无效');
     }
     var mf = rel.manifest;
@@ -383,7 +412,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 弹层（统一 UI；四端不依赖各自弹框实现）
+  // 弹层（优先复用各端 CX.openDialog / BK.openDialog；缺失时回退内置样式）
   // ---------------------------------------------------------------------------
 
   function ensureStyles() {
@@ -415,6 +444,44 @@
     return null;
   }
 
+  function getDialogHost() {
+    try {
+      if (global.CX && typeof global.CX.openDialog === 'function') {
+        return { prefix: 'cx', open: function (o) { return global.CX.openDialog(o); } };
+      }
+      if (global.BK && typeof global.BK.openDialog === 'function') {
+        return { prefix: 'bk', open: function (o) { return global.BK.openDialog(o); } };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function detectDialogPrefix() {
+    var host = getDialogHost();
+    return host ? host.prefix : 'hot';
+  }
+
+  function dialogClassNames(prefix) {
+    if (prefix === 'cx' || prefix === 'bk') {
+      return {
+        dialog: prefix + '-dialog',
+        title: prefix + '-dialog-title',
+        desc: prefix + '-dialog-desc',
+        actions: prefix + '-dialog-actions',
+        cancel: prefix + '-dialog-cancel',
+        confirm: prefix + '-dialog-confirm'
+      };
+    }
+    return {
+      dialog: 'hot-dialog',
+      title: 'hot-title',
+      desc: 'hot-desc',
+      actions: 'hot-actions',
+      cancel: 'hot-btn',
+      confirm: 'hot-btn primary'
+    };
+  }
+
   function openOverlay(html, opts) {
     opts = opts || {};
     if (typeof document === 'undefined') throw new Error('无 DOM 环境');
@@ -425,8 +492,11 @@
     document.body.appendChild(mask);
     var closed = false;
     var backKind = null;
-    var lock = null;
-    try { if (global.CX && global.CX.lockOverlayScroll) lock = global.CX.lockOverlayScroll(mask); } catch (e) {}
+    var unlock = null;
+    try {
+      if (global.CX && typeof global.CX.lockOverlayScroll === 'function') unlock = global.CX.lockOverlayScroll(mask);
+      else if (global.BK && typeof global.BK.lockOverlayScroll === 'function') unlock = global.BK.lockOverlayScroll(mask);
+    } catch (e) {}
 
     function close() {
       if (closed) return;
@@ -436,7 +506,7 @@
         if (backKind === 'cx' && global.CX && global.CX.backStack && global.CX.backStack.pop) global.CX.backStack.pop();
         else if (backKind === 'bk' && global.BK && global.BK.backStack && global.BK.backStack.pop) global.BK.backStack.pop();
       } catch (e) {}
-      try { if (lock && typeof lock === 'function') lock(); } catch (e) {}
+      try { if (unlock && typeof unlock === 'function') unlock(); } catch (e) {}
       if (typeof opts.onClose === 'function') {
         try { opts.onClose(); } catch (e) {}
       }
@@ -467,15 +537,56 @@
     return { mask: mask, close: close };
   }
 
+  var dialogSeq = 0;
+
+  function openDialogHtml(html, opts, prefix) {
+    opts = opts || {};
+    if (prefix === 'cx' || prefix === 'bk') {
+      var host = getDialogHost();
+      if (host && host.prefix === prefix) {
+        var dlg = null;
+        try {
+          dlg = host.open({
+            id: 'hotDialog' + (++dialogSeq) + Date.now(),
+            html: html,
+            onClose: opts.onClose,
+            noMaskDismiss: !!opts.noMaskDismiss
+          });
+        } catch (e) { dlg = null; }
+        if (dlg && dlg.mask) {
+          // BK.openDialog 不支持 noMaskDismiss：在捕获阶段拦截遮罩点击/触摸
+          if (prefix === 'bk' && opts.noMaskDismiss) {
+            var mask = dlg.mask;
+            var block = function (e) {
+              if (e && e.target === mask) {
+                try { e.preventDefault(); } catch (err) {}
+                try { e.stopImmediatePropagation(); } catch (err) {}
+              }
+            };
+            try {
+              mask.addEventListener('click', block, true);
+              mask.addEventListener('touchstart', block, true);
+              mask.addEventListener('touchmove', block, true);
+            } catch (e) {}
+          }
+          return { mask: dlg.mask, close: function () { try { dlg.close(); } catch (e) {} } };
+        }
+      }
+    }
+    return openOverlay(html, opts);
+  }
+
   function showActionDialog(o) {
     return new Promise(function (resolve) {
+      var prefix = detectDialogPrefix();
+      var cls = dialogClassNames(prefix);
       var decided = false;
-      var cancelText = o.cancelText ? '<button class="hot-btn" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
-      var html = '<div class="hot-dialog" role="dialog" aria-modal="true">' +
-        '<div class="hot-title">' + escHtml(o.title || '') + '</div>' +
-        '<div class="hot-desc">' + escHtml(o.desc || '') + '</div>' +
-        '<div class="hot-actions">' + cancelText +
-        '<button class="hot-btn primary" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
+      var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
+      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
+        '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
+        '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
+        '<div class="' + cls.actions + '">' + cancelText +
+        '<button class="' + cls.confirm + '" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
         '</div></div>';
       var overlay;
       function finish(v) {
@@ -484,14 +595,14 @@
         resolve(v);
         overlay.close();
       }
-      overlay = openOverlay(html, {
+      overlay = openDialogHtml(html, {
         onClose: function () {
           if (!decided) {
             decided = true;
             resolve(o.cancelValue || 'later');
           }
         }
-      });
+      }, prefix);
       overlay.mask.addEventListener('click', function (e) {
         var btn = findAction(e.target);
         if (!btn) return;
@@ -503,14 +614,23 @@
   }
 
   function showProgressOverlay(title, initialText) {
-    var html = '<div class="hot-dialog" role="dialog" aria-modal="true">' +
-      '<div class="hot-title">' + escHtml(title) + '</div>' +
+    var prefix = detectDialogPrefix();
+    var cls = dialogClassNames(prefix);
+    var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
+      '<div class="' + cls.title + '">' + escHtml(title) + '</div>' +
       '<div class="hot-progress"><div class="hot-bar" id="hotProgressBar"></div></div>' +
       '<div class="hot-status" id="hotProgressText">' + escHtml(initialText || '') + '</div>' +
-      '<div class="hot-actions"><button class="hot-btn" data-hot="cancel" type="button">取消</button></div>' +
+      '<div class="' + cls.actions + '"><button class="' + cls.cancel + '" data-hot="cancel" type="button">取消</button></div>' +
       '</div>';
     var cancelCb = null;
-    var overlay = openOverlay(html, { progress: true });
+    var finished = false;
+    var overlay = openDialogHtml(html, {
+      progress: true,
+      noMaskDismiss: true,
+      onClose: function () {
+        if (!finished && typeof cancelCb === 'function') cancelCb();
+      }
+    }, prefix);
     var barEl = overlay.mask.querySelector('#hotProgressBar');
     var textEl = overlay.mask.querySelector('#hotProgressText');
     overlay.mask.addEventListener('click', function (e) {
@@ -525,7 +645,10 @@
         }
       },
       onCancel: function (cb) { cancelCb = cb; },
-      close: overlay.close
+      close: function () {
+        finished = true;
+        overlay.close();
+      }
     };
   }
 
@@ -780,7 +903,8 @@
           activeVersion: meta.activeVersion || BUILD_VERSION,
           previousVersion: meta.previousVersion || '',
           pendingVersion: meta.pendingVersion || '',
-          bootPending: !!meta.bootPending
+          bootPending: !!meta.bootPending,
+          bootAttempts: parseInt(meta.bootAttempts, 10) || 0
         };
       },
 
@@ -869,6 +993,17 @@
       commit: async function (version, manifest) {
         if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
         var cache = await global.caches.open(hotCacheName(version));
+        // 提交前逐文件复核暂存内容，避免写入不完整/损坏的版本
+        var files = (manifest && manifest.files) || [];
+        for (var i = 0; i < files.length; i++) {
+          var f = files[i];
+          var staged = await cacheMatchPath(cache, f.path);
+          if (!staged) throw new Error('暂存文件缺失: ' + f.path);
+          var bytes = new Uint8Array(await staged.arrayBuffer());
+          if (bytes.length !== f.size) throw new Error('暂存文件大小不符: ' + f.path);
+          var hex = await sha256Hex(bytes);
+          if (hex !== String(f.sha256 || '').toLowerCase()) throw new Error('暂存文件校验失败: ' + f.path);
+        }
         await cache.put(assetCacheKey('hot/manifest.json'), new Response(JSON.stringify(manifest), {
           headers: { 'Content-Type': 'application/json' }
         }));
@@ -912,6 +1047,30 @@
           await writeHotMeta(meta);
           notifySW('HOT_META_CHANGED');
         }
+      },
+
+      // PWA 启动失败：重试一次仍失败则回退到上一版本
+      markBootFailed: async function () {
+        if (!hasCacheStorage()) return false;
+        var meta = await readHotMeta();
+        if (!meta || !meta.bootPending) return false;
+        var attempts = (parseInt(meta.bootAttempts, 10) || 0) + 1;
+        if (attempts >= MAX_BOOT_ATTEMPTS) {
+          meta.activeVersion = meta.previousVersion || '';
+          meta.previousVersion = '';
+          meta.pendingVersion = '';
+          meta.bootPending = false;
+          meta.bootAttempts = 0;
+          await writeHotMeta(meta);
+          notifySW('HOT_META_CHANGED');
+          reloadPage();
+          return 'rollback';
+        }
+        meta.bootAttempts = attempts;
+        await writeHotMeta(meta);
+        notifySW('HOT_META_CHANGED');
+        reloadPage();
+        return 'retry';
       },
 
       rollback: async function () {
@@ -1162,81 +1321,100 @@
     });
 
     try {
-      await ap.beginStage(release.version);
-      if (op.cancelled) throw makeCancelError();
-
-      var handled = [];
-      if (diff.reused.length && typeof ap.copyReuse === 'function') {
-        try {
-          handled = await ap.copyReuse(release.version, diff.reused, state.activeVersion);
-        } catch (e) { handled = []; }
-        if (!Array.isArray(handled)) handled = [];
-      }
-
-      var handledSet = {};
-      for (var i = 0; i < handled.length; i++) handledSet[handled[i]] = true;
-
-      var toDownload = diff.changed.slice();
-      for (var j = 0; j < diff.reused.length; j++) {
-        if (!handledSet[diff.reused[j].path]) toDownload.push(diff.reused[j]);
-      }
-      var totalBytes = 0;
-      for (var t = 0; t < toDownload.length; t++) totalBytes += toDownload[t].size || 0;
-      var downloaded = 0;
-      var index = 0;
-      var failure = null;
-      var totalCount = toDownload.length;
-
-      if (totalCount === 0) {
-        progress.update('正在提交更新…', 100);
-      }
-
-      var worker = async function () {
-        while (true) {
-          if (op.cancelled) throw makeCancelError();
-          if (failure) return;
-          var idx = index++;
-          if (idx >= totalCount) return;
-          var file = toDownload[idx];
-          try {
-            var url = joinUrl(base, file.path);
-            url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
-            var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
-            if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
-            var buf = await res.arrayBuffer();
-            var bytes = new Uint8Array(buf);
-            if (bytes.length !== file.size) throw new Error('文件大小不符: ' + file.path);
-            var hex = await sha256Hex(bytes);
-            if (hex !== file.sha256) throw new Error('文件校验失败: ' + file.path);
-            if (op.cancelled) throw makeCancelError();
-            var ct = 'application/octet-stream';
-            try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ct; } catch (e) {}
-            await ap.putStageFile(release.version, file, bytes, ct);
-            downloaded += bytes.length;
-            var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
-            progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes), pct);
-          } catch (e) {
-            if (!failure) failure = e;
-            return;
-          }
-        }
-      };
-
-      if (totalCount > 0) {
-        var workers = [];
-        var workerCount = Math.min(CONCURRENCY, totalCount);
-        for (var w = 0; w < workerCount; w++) workers.push(worker());
-        await Promise.all(workers);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await ap.beginStage(release.version);
         if (op.cancelled) throw makeCancelError();
-        if (failure) throw failure;
-      }
-      if (op.cancelled) throw makeCancelError();
 
-      op.committing = true;
-      progress.update('正在提交更新…', 100);
-      await ap.commit(release.version, manifest);
-      progress.close();
-      return { status: 'done' };
+        var handled = [];
+        if (attempt === 0 && diff.reused.length && typeof ap.copyReuse === 'function') {
+          try {
+            handled = await ap.copyReuse(release.version, diff.reused, state.activeVersion);
+          } catch (e) { handled = []; }
+          if (!Array.isArray(handled)) handled = [];
+        }
+
+        var handledSet = {};
+        for (var i = 0; i < handled.length; i++) handledSet[handled[i]] = true;
+
+        var toDownload;
+        if (attempt === 0) {
+          toDownload = diff.changed.slice();
+          for (var j = 0; j < diff.reused.length; j++) {
+            if (!handledSet[diff.reused[j].path]) toDownload.push(diff.reused[j]);
+          }
+        } else {
+          toDownload = manifest.files.slice();
+        }
+        var totalBytes = 0;
+        for (var t = 0; t < toDownload.length; t++) totalBytes += toDownload[t].size || 0;
+        var downloaded = 0;
+        var index = 0;
+        var failure = null;
+        var totalCount = toDownload.length;
+
+        if (totalCount === 0) {
+          progress.update('正在提交更新…', 100);
+        }
+
+        var worker = async function () {
+          while (true) {
+            if (op.cancelled) throw makeCancelError();
+            if (failure) return;
+            var idx = index++;
+            if (idx >= totalCount) return;
+            var file = toDownload[idx];
+            try {
+              var url = joinUrl(base, file.path);
+              url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
+              var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
+              if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
+              var buf = await res.arrayBuffer();
+              var bytes = new Uint8Array(buf);
+              if (bytes.length !== file.size) throw new Error('文件大小不符: ' + file.path);
+              var hex = await sha256Hex(bytes);
+              if (hex !== file.sha256) throw new Error('文件校验失败: ' + file.path);
+              if (op.cancelled) throw makeCancelError();
+              var ct = 'application/octet-stream';
+              try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ct; } catch (e) {}
+              await ap.putStageFile(release.version, file, bytes, ct);
+              downloaded += bytes.length;
+              var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
+              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes), pct);
+            } catch (e) {
+              if (!failure) failure = e;
+              return;
+            }
+          }
+        };
+
+        if (totalCount > 0) {
+          var workers = [];
+          var workerCount = Math.min(CONCURRENCY, totalCount);
+          for (var w = 0; w < workerCount; w++) workers.push(worker());
+          await Promise.all(workers);
+          if (op.cancelled) throw makeCancelError();
+          if (failure) throw failure;
+        }
+        if (op.cancelled) throw makeCancelError();
+
+        op.committing = true;
+        progress.update(attempt === 0 ? '正在提交更新…' : '正在重新校验并提交…', 100);
+        try {
+          await ap.commit(release.version, manifest);
+          progress.close();
+          return { status: 'done' };
+        } catch (commitErr) {
+          op.committing = false;
+          if (op.cancelled || isCancelError(commitErr)) throw commitErr;
+          try { await ap.discardStage(release.version); } catch (e2) {}
+          if (attempt === 0) {
+            progress.update('提交校验失败，正在重新下载全部文件…', 0);
+            continue;
+          }
+          throw commitErr;
+        }
+      }
+      throw new Error('更新重试次数已用尽');
     } catch (e) {
       try { progress.close(); } catch (e2) {}
       try { await ap.discardStage(release.version); } catch (e2) {}
@@ -1283,7 +1461,7 @@
 
         var ap = getAdapter();
         var state = await ap.getState();
-        var kind = classifyVersion(remoteVersion, state);
+        var kind = classifyVersion(remoteVersion, state, release);
 
         if (kind === 'none') {
           setStatus('已是最新版本');
@@ -1304,11 +1482,16 @@
         }
 
         if (kind === 'base') {
-          setStatus('需要更新安装包');
+          var nativeBase = isNativePlatform();
+          var requiredBase = (release && release.minBase) || release.baseLine;
+          setStatus(nativeBase ? '需要更新安装包' : '需要更新应用');
           var baseChoice = await showActionDialog({
-            title: '需要更新安装包',
-            desc: '发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
-              '，新版本要求：' + release.baseLine + '。',
+            title: nativeBase ? '需要更新安装包' : '需要更新应用',
+            desc: nativeBase
+              ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
+                '，新版本要求：' + requiredBase + '。')
+              : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前基础版本：' + (state.baseLine || BASE_LINE) +
+                '，新版本要求：' + requiredBase + '。'),
             cancelText: '稍后',
             confirmText: '去更新',
             confirmValue: 'update',
@@ -1321,8 +1504,10 @@
           var opened = openBaseUpdate(release);
           if (!opened) {
             await showActionDialog({
-              title: '更新安装包',
-              desc: '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。',
+              title: nativeBase ? '更新安装包' : '更新应用',
+              desc: nativeBase
+                ? '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。'
+                : '请刷新页面或重新打开应用以完成基础版本更新（v' + remoteVersion + '）。',
               confirmText: '知道了',
               confirmValue: 'ok',
               cancelValue: 'ok'
@@ -1427,10 +1612,65 @@
     return true;
   }
 
-  function onReady() {
-    setTimeout(function () {
+  function clearBootWatch() {
+    if (!bootWatch) return;
+    try { bootWatch.remove(); } catch (e) {}
+    bootWatch = null;
+  }
+
+  function armBootWatch(ap) {
+    if (bootWatch || typeof ap.markBootFailed !== 'function') return;
+    var finished = false;
+    function fail() {
+      if (finished || bootFailed) return;
+      finished = true;
+      bootFailed = true;
+      clearBootWatch();
+      Promise.resolve().then(function () {
+        try { return ap.markBootFailed(); } catch (e) { return null; }
+      }).catch(function () {});
+    }
+    var onError = function (ev) {
+      if (!ev || finished) return;
+      var target = ev.target;
+      if (target && target !== global) {
+        var tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+        if (tag === 'SCRIPT') fail();
+        return;
+      }
+      if (ev.type === 'error') fail();
+    };
+    var onRejection = function () { if (!finished) fail(); };
+    var timer = setTimeout(fail, BOOT_TIMEOUT_MS);
+    var canListen = typeof global.addEventListener === 'function';
+    if (canListen) {
       try {
+        global.addEventListener('error', onError, true);
+        global.addEventListener('unhandledrejection', onRejection);
+      } catch (e) {}
+    }
+    bootWatch = {
+      remove: function () {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = null;
+        if (canListen) {
+          try { global.removeEventListener('error', onError, true); } catch (e) {}
+          try { global.removeEventListener('unhandledrejection', onRejection); } catch (e) {}
+        }
+      }
+    };
+  }
+
+  function onReady() {
+    var started = false;
+    function markReady() {
+      if (started) return;
+      started = true;
+      try {
+        if (bootFailed) return;
         var ap = getAdapter();
+        clearBootWatch();
         if (ap.markBootOk) Promise.resolve(ap.markBootOk()).catch(function () {});
       } catch (e) {}
       setTimeout(function () {
@@ -1441,7 +1681,12 @@
           if (ap2.cleanup) Promise.resolve(ap2.cleanup()).catch(function () {});
         } catch (e) {}
       }, 2500);
-    }, 600);
+    }
+    if (typeof document !== 'undefined' && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+      document.addEventListener('DOMContentLoaded', markReady, { once: true });
+    } else {
+      setTimeout(markReady, BOOT_SETTLE_MS);
+    }
     if (getAutoCheckSetting()) scheduleAutoCheck(AUTO_DELAY);
   }
 
@@ -1456,6 +1701,15 @@
           await ap.activate(state.pendingVersion);
           return;
         } catch (e) {}
+      }
+      if (state && state.bootPending && state.platform === 'web' && typeof ap.markBootFailed === 'function') {
+        if (!state.activeVersion || state.activeVersion !== BUILD_VERSION) {
+          // 新版本页面未加载（仍是旧版本脚本）→ 记账并重试/回退
+          try { await ap.markBootFailed(); } catch (e) {}
+          return;
+        }
+        // 已加载新版本脚本，等待应用启动确认；出错/超时则重试或回退
+        armBootWatch(ap);
       }
     } catch (e) {}
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
@@ -1518,6 +1772,10 @@
       createWebAdapter: createWebAdapter,
       getAdapter: getAdapter,
       isNativePlatform: isNativePlatform,
+      showActionDialog: showActionDialog,
+      openDialogHtml: openDialogHtml,
+      performUpdate: performUpdate,
+      getDialogHost: getDialogHost,
       checkForUpdates: checkForUpdates,
       cancel: cancel,
       init: init

@@ -49,12 +49,14 @@ AIGC:
 ### 1️⃣ 本地发布（推荐）
 
 ```bash
+# 先递增版本号（包更用 apk，热更用 hot）
+python scripts/bump_version.py apk
+
 # 运行发布脚本
 .\release.bat
 
-# 按提示输入新版本号
 # 确认后会自动：
-# - 更新 app_config.json
+# - 校验并提交当前版本号（app_config.json）
 # - 创建并推送 git tag
 ```
 
@@ -138,12 +140,16 @@ npm run android:dev
 ### 快速发布
 
 ```bash
-# 1. 运行发布脚本
+# 1. 递增版本号（二选一）
+python scripts/bump_version.py hot   # 热更：第三段 +1，push 后由 deploy.yml 自动发布
+python scripts/bump_version.py apk   # 包更：第二段 +1，第三段归 0
+
+# 2. 提交版本变更（包更的 release.bat 会检查未提交改动）
+git add -A && git commit -m "chore: bump version"
+git push
+
+# 3. 包更：运行发布脚本（识别当前版本，不修改版本文件）
 .\release.bat
-
-# 2. 输入版本号（如 1.2.3）
-
-# 3. 确认
 
 # 4. 等待 GitHub Actions 完成
 ```

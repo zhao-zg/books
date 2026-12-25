@@ -94,18 +94,12 @@ jobs:
         # 删除测速文件（竞速时从 CF 远程下载，不需要打包进 APK）
         rm -f output/speedtest.bin
         echo "✓ 已移除测速文件（APK 不打包）"
-        # 保留 books-index.json 和 manifest.json（索引打包进 APK，确保书籍列表正确）
-        # 删除单本书籍 JSON（体积大，通过 CDN 在线加载）
+        # 仅保留 books-index.json（其余书籍 JSON、manifests、packs 均在线加载）
+        # 与 scripts/build_hot_release.py 的 books 排除规则保持一致
         if [ -d "output/zl-data" ]; then
-          find output/zl-data -name "*.json" ! -name "books-index.json" ! -name "manifest.json" -delete
-          find output/zl-data -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
-          echo "✓ 已移除单本书籍 JSON（仅保留索引文件）"
+          find output/zl-data -mindepth 1 ! -path "output/zl-data/books-index.json" -delete
+          echo "✓ 已移除 zl-data 大资源（仅保留 books-index.json）"
           du -sh output/zl-data/
-        fi
-        # 删除系列 ZIP 压缩包（115MB+，仅部署到 CDN，不打进 APK）
-        if [ -d "output/zl-data/packs" ]; then
-          rm -rf output/zl-data/packs
-          echo "✓ 已移除系列 ZIP 压缩包（APK 不打包，仅走 CDN）"
         fi
         du -sh output/
         find output/ -type f | wc -l
@@ -305,6 +299,8 @@ jobs:
       run: |
         echo "=== 同步 Capacitor ==="
         npx cap sync android
+        # 校验 APK assets/public 与热更清单完全一致
+        python scripts/build_hot_release.py --app books --verify --output android/app/src/main/assets/public
         echo "✓ 同步完成"
         
         echo ""

@@ -53,6 +53,9 @@ test('classifyVersion：PWA 全部热更，原生按安装包基线判定', () =
   assert.strictEqual(I.classifyVersion('0.6.8', { activeVersion: '0.6.7', baseLine: '0.6' }), 'hot');
   assert.strictEqual(I.classifyVersion('0.6.7', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
   assert.strictEqual(I.classifyVersion('1.0.0', { activeVersion: '0.6.7', baseLine: '0.6' }), 'hot');
+  const relMin = { baseLine: '0.7', minBase: '0.7' };
+  assert.strictEqual(I.classifyVersion('0.7.0', { activeVersion: '0.6.7', baseLine: '0.6' }, relMin), 'base');
+  assert.strictEqual(I.classifyVersion('0.6.9', { activeVersion: '0.6.7', baseLine: '0.6' }, { baseLine: '0.6', minBase: '0.6' }), 'hot');
 
   global.__CX_HOT__.platform = 'android';
   assert.strictEqual(I.classifyVersion('0.7.0', { activeVersion: '0.6.7', baseLine: '0.6' }), 'base');
@@ -60,6 +63,7 @@ test('classifyVersion：PWA 全部热更，原生按安装包基线判定', () =
   assert.strictEqual(I.classifyVersion('0.6.7', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
   assert.strictEqual(I.classifyVersion('0.6.6', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
   assert.strictEqual(I.classifyVersion('0.5.9', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
+  assert.strictEqual(I.classifyVersion('0.6.8', { activeVersion: '0.6.7', baseLine: '0.6' }, relMin), 'base');
 });
 
 test('SHA-256 纯 JS 实现与标准向量一致', () => {
@@ -300,4 +304,129 @@ test('启动清理保留正在暂存的版本缓存', async () => {
   assert.ok(keys.includes('hot-sg-0.6.7'));
   assert.ok(!keys.includes('hot-sg-0.6.6'));
   assert.ok(!keys.includes('hot-sg-0.6.5'));
+});
+
+test('Web 提交前校验暂存文件，缺失或损坏时拒绝提交', async () => {
+  function makeCache() {
+    const map = new Map();
+    return {
+      async match(req) {
+        const res = map.get(typeof req === 'string' ? req : req.url);
+        return res ? res.clone() : undefined;
+      },
+      async put(req, res) { map.set(typeof req === 'string' ? req : req.url, res); },
+      async keys() { return Array.from(map.keys()).map((u) => ({ url: u })); }
+    };
+  }
+  const store = new Map();
+  global.caches = {
+    async open(name) {
+      if (!store.has(name)) store.set(name, makeCache());
+      return store.get(name);
+    },
+    async keys() { return Array.from(store.keys()); },
+    async delete(name) { return store.delete(name); }
+  };
+  global.location = { origin: 'https://example.com' };
+  const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+  const I = hot._internal;
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.6.8',
+    files: [{ path: 'index.html', sha256: sha('<html>new</html>'), size: Buffer.byteLength('<html>new</html>') }]
+  };
+  await I.getAdapter().beginStage('0.6.8');
+  await assert.rejects(() => I.getAdapter().commit('0.6.8', manifest), /暂存文件缺失/);
+
+  // 大小相同但内容被篡改：必须校验出哈希不一致
+  await I.getAdapter().putStageFile('0.6.8', manifest.files[0], I.utf8Bytes('<html>bad</html>'), 'text/html');
+  assert.strictEqual(Buffer.byteLength('<html>bad</html>'), manifest.files[0].size);
+  await assert.rejects(() => I.getAdapter().commit('0.6.8', manifest), /暂存文件校验失败/);
+
+  let meta = await I.readHotMeta();
+  assert.ok(!meta || meta.pendingVersion !== '0.6.8');
+
+  await I.getAdapter().putStageFile('0.6.8', manifest.files[0], I.utf8Bytes('<html>new</html>'), 'text/html');
+  await I.getAdapter().commit('0.6.8', manifest);
+  meta = await I.readHotMeta();
+  assert.strictEqual(meta.pendingVersion, '0.6.8');
+});
+
+test('PWA 启动未加载新版本：先重试一次，再回退到上一版本', async () => {
+  const store = new Map();
+  function makeCache() {
+    const map = new Map();
+    return {
+      async match(req) {
+        const res = map.get(typeof req === 'string' ? req : req.url);
+        return res ? res.clone() : undefined;
+      },
+      async put(req, res) { map.set(typeof req === 'string' ? req : req.url, res); },
+      async keys() { return Array.from(map.keys()).map((u) => ({ url: u })); }
+    };
+  }
+  global.caches = {
+    async open(name) {
+      if (!store.has(name)) store.set(name, makeCache());
+      return store.get(name);
+    },
+    async keys() { return Array.from(store.keys()); },
+    async delete(name) { return store.delete(name); }
+  };
+  global.location = { origin: 'https://example.com', reload() {} };
+  const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+  const I = hot._internal;
+  await I.writeHotMeta({
+    app: 'sg', baseVersion: '0.6.8', baseLine: '0.6',
+    activeVersion: '0.6.8', previousVersion: '0.6.7',
+    pendingVersion: '', bootPending: true, bootAttempts: 0
+  });
+
+  // 第一次加载仍是旧版本脚本（BUILD_VERSION=0.6.7）→ 记录失败并重载
+  await I.init();
+  await new Promise((r) => setTimeout(r, 100));
+  let meta = await I.readHotMeta();
+  assert.strictEqual(meta.activeVersion, '0.6.8');
+  assert.strictEqual(meta.bootAttempts, 1);
+  assert.strictEqual(meta.bootPending, true);
+
+  // 第二次加载仍旧 → 达到上限，回退上一版本
+  const hot2 = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+  await hot2._internal.init();
+  await new Promise((r) => setTimeout(r, 100));
+  meta = await hot2._internal.readHotMeta();
+  assert.strictEqual(meta.activeVersion, '0.6.7');
+  assert.strictEqual(meta.previousVersion, '');
+  assert.strictEqual(meta.bootPending, false);
+  assert.strictEqual(meta.bootAttempts, 0);
+});
+
+test('弹框优先复用各端 CX.openDialog / BK.openDialog', async () => {
+  let opened = null;
+  let closed = false;
+  let clickHandler = null;
+  global.CX = {
+    openDialog(o) {
+      opened = o;
+      return {
+        mask: {
+          addEventListener(type, fn) { if (type === 'click') clickHandler = fn; },
+          querySelector() { return null; }
+        },
+        close() { closed = true; }
+      };
+    }
+  };
+  try {
+    const hot = loadModule();
+    const p = hot._internal.showActionDialog({ title: '发现新版本', desc: '说明', confirmText: '立即更新', cancelText: '稍后' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(opened && opened.html.includes('cx-dialog'));
+    assert.ok(opened.html.includes('cx-dialog-confirm'));
+    assert.strictEqual(typeof opened.onClose, 'function');
+    clickHandler({ target: { getAttribute(k) { return k === 'data-hot' ? 'confirm' : null; }, parentNode: null } });
+    assert.strictEqual(await p, 'confirm');
+    assert.strictEqual(closed, true);
+  } finally {
+    delete global.CX;
+  }
 });

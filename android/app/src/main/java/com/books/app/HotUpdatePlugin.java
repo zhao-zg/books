@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -302,6 +303,8 @@ public class HotUpdatePlugin extends Plugin {
                     if (rel == null) throw new IOException("manifest 路径无效");
                     long size = f.optLong("size", -1);
                     if (size < 0) throw new IOException("manifest size 无效");
+                    String expectedHash = f.optString("sha256", "").toLowerCase();
+                    if (!expectedHash.matches("[0-9a-f]{64}")) throw new IOException("manifest sha256 无效: " + rel);
                     File dst = safeChild(temp, rel);
                     File parent = dst.getParentFile();
                     if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
@@ -320,6 +323,8 @@ public class HotUpdatePlugin extends Plugin {
                         }
                     }
                     if (dst.length() != size) throw new IOException("文件大小不符: " + rel);
+                    // 包括复用旧版本或 APK 内置文件在内，逐个核对内容哈希
+                    if (!sha256Hex(dst).equals(expectedHash)) throw new IOException("文件校验失败: " + rel);
                 }
 
                 File finalDir = versionDir(ctx, version);
@@ -711,6 +716,28 @@ public class HotUpdatePlugin extends Plugin {
     private static void copyFile(File src, File dst) throws IOException {
         try (InputStream in = new FileInputStream(src)) {
             copyStream(in, dst);
+        }
+    }
+
+    private static String sha256Hex(File f) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) digest.update(buf, 0, n);
+            }
+            byte[] bytes = digest.digest();
+            char[] hex = new char[bytes.length * 2];
+            String alphabet = "0123456789abcdef";
+            for (int i = 0; i < bytes.length; i++) {
+                int v = bytes[i] & 0xff;
+                hex[i * 2] = alphabet.charAt(v >>> 4);
+                hex[i * 2 + 1] = alphabet.charAt(v & 0xf);
+            }
+            return new String(hex);
+        } catch (Exception e) {
+            throw new IOException("计算文件校验失败: " + f.getName());
         }
     }
 

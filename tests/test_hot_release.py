@@ -161,7 +161,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('trainings.json', paths)
         self.assertIn('data/x.json', paths)
 
-    def test_books_only_keeps_index_and_manifests_under_zl_data(self):
+    def test_books_only_keeps_index_under_zl_data(self):
         root, out = self._build('books', {
             'index.html': 'a',
             'data/bible.json': 'b',
@@ -171,17 +171,24 @@ class ManifestTests(unittest.TestCase):
             'zl-data/books/one.json': 'big',
             'zl-data/packs/p.zip': 'big',
             'zl-data/release.json': '{}',
+            'speedtest.bin': 'big',
+            'packs/book.zip': 'big',
+            'download.apk': 'big',
             'release.json': '{}',
             'js/app.js': 'd',
         }, version='0.6.4')
         _, manifest, _ = self._manifest(root, 'books', out)
         paths = [item['path'] for item in manifest['files']]
         self.assertIn('zl-data/books-index.json', paths)
-        self.assertIn('zl-data/manifests/series.json', paths)
+        self.assertNotIn('zl-data/manifests/series.json', paths)
         self.assertIn('data/bible.json', paths)
         self.assertIn('books/b.json', paths)
         self.assertNotIn('zl-data/books/one.json', paths)
         self.assertNotIn('zl-data/packs/p.zip', paths)
+        self.assertNotIn('zl-data/release.json', paths)
+        self.assertNotIn('speedtest.bin', paths)
+        self.assertNotIn('packs/book.zip', paths)
+        self.assertNotIn('download.apk', paths)
         self.assertNotIn('release.json', paths)
 
     def test_prune_apk_matches_manifest_exclusions(self):
@@ -191,6 +198,9 @@ class ManifestTests(unittest.TestCase):
             'zl-data/books-index.json': '{}',
             'zl-data/manifests/series.json': '{}',
             'zl-data/books/one.json': 'big',
+            'speedtest.bin': 'big',
+            'packs/book.zip': 'big',
+            'download.apk': 'big',
             'app/old.html': 'old',
             'content/old.json': 'old',
             'shell/old.html': 'old',
@@ -200,6 +210,10 @@ class ManifestTests(unittest.TestCase):
         self._manifest(root, 'books', out)
         removed = bhr.prune_output_for_apk(root, 'books', out)
         self.assertIn('zl-data/books/', removed)
+        self.assertIn('zl-data/manifests/', removed)
+        self.assertIn('speedtest.bin', removed)
+        self.assertIn('packs/', removed)
+        self.assertIn('download.apk', removed)
         self.assertIn('app/', removed)
         self.assertIn('content/', removed)
         self.assertIn('shell/', removed)
@@ -207,7 +221,10 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(out, 'hot', 'manifest.json')))
         self.assertTrue(os.path.isfile(os.path.join(out, 'hot', 'release.json')))
         self.assertTrue(os.path.isfile(os.path.join(out, 'zl-data', 'books-index.json')))
-        self.assertTrue(os.path.isfile(os.path.join(out, 'zl-data', 'manifests', 'series.json')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'zl-data', 'manifests')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'speedtest.bin')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'packs')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'download.apk')))
         self.assertFalse(os.path.exists(os.path.join(out, 'zl-data', 'books')))
         self.assertFalse(os.path.exists(os.path.join(out, 'app')))
         self.assertFalse(os.path.exists(os.path.join(out, 'shell-meta.json')))
@@ -236,6 +253,8 @@ class ManifestTests(unittest.TestCase):
         old_sw = open(os.path.join(out, 'app', 'sw.js'), encoding='utf-8').read()
         self.assertIn('unregister', old_sw)
         self.assertIn('caches.keys', old_sw)
+        self.assertIn("k.indexOf('cu-') === 0", old_sw)
+        self.assertNotIn("keys.map(function (k) { return caches.delete(k); })", old_sw)
         removed = bhr.prune_output_for_apk(root, 'sg', out)
         self.assertIn('app/', removed)
         self.assertFalse(os.path.exists(os.path.join(out, 'app')))

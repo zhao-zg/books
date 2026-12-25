@@ -16,18 +16,25 @@ for /f "tokens=2 delims=:, " %%a in ('findstr /C:"\"version\"" app_config.json')
 echo 当前版本: v!CURRENT_VERSION!
 echo.
 
-REM 输入新版本号
-set /p NEW_VERSION="请输入新版本号 (直接回车使用当前版本): "
-if "!NEW_VERSION!"=="" (
-    set NEW_VERSION=!CURRENT_VERSION!
-    echo 使用当前版本: v!NEW_VERSION!
-) else (
-    echo 新版本: v!NEW_VERSION!
-    
-    REM 更新 app_config.json
-    python -c "import json; f=open('app_config.json','r',encoding='utf-8'); d=json.load(f); f.close(); d['version']='!NEW_VERSION!'; f=open('app_config.json','w',encoding='utf-8'); json.dump(d,f,ensure_ascii=False,indent=2); f.close()"
-    echo ✓ app_config.json 已更新
+REM 版本号由 scripts/bump_version.py 统一维护（hot / apk），这里只校验并发布当前版本
+python -c "import re,sys; sys.exit(0 if re.match(r'^\d+\.\d+\.\d+$', sys.argv[1]) else 1)" "!CURRENT_VERSION!"
+if errorlevel 1 (
+    echo ✗ 当前版本号 !CURRENT_VERSION! 不是 X.Y.Z 格式
+    echo   发布 APK 前请先运行: python scripts/bump_version.py apk
+    exit /b 1
 )
+set NEW_VERSION=!CURRENT_VERSION!
+echo 将发布当前版本: v!NEW_VERSION!
+echo 如需修改版本号，请先运行:
+echo   python scripts/bump_version.py apk    (发 APK)
+echo   python scripts/bump_version.py hot    (仅热更，不需要 release.bat)
+
+REM 检查版本文件是否有未提交的修改（由 bump_version.py 生成）
+set VERSION_DIRTY=0
+git diff --quiet -- app_config.json >nul 2>&1
+if errorlevel 1 set VERSION_DIRTY=1
+git diff --cached --quiet -- app_config.json >nul 2>&1
+if errorlevel 1 set VERSION_DIRTY=1
 
 echo.
 
@@ -68,28 +75,35 @@ if /i not "!CONFIRM!"=="y" (
 echo.
 echo === 创建并推送 tag ===
 
-REM 如果版本号有变化，先提交 app_config.json 和 changelog.json
-if not "!NEW_VERSION!"=="!CURRENT_VERSION!" goto :commit_version_change
-REM 版本号未变但 changelog 可能有更新，单独提交
-if not "!WRITE_CHANGELOG!"=="1" goto :after_commit
-if not exist changelog.json goto :after_commit
-git diff --quiet changelog.json >nul 2>&1
-if errorlevel 1 (
-    git add changelog.json
-    git commit -m "更新 v!NEW_VERSION! 更新内容"
-    git push
-    echo ✓ changelog 已提交
-    echo.
-)
+REM 统一提交版本文件与 changelog（版本文件由 bump_version.py 修改）
+set CHANGELOG_DIRTY=0
+if not "!WRITE_CHANGELOG!"=="1" goto :after_changelog_dirty
+if not exist changelog.json goto :after_changelog_dirty
+git diff --quiet -- changelog.json >nul 2>&1
+if errorlevel 1 set CHANGELOG_DIRTY=1
+git diff --cached --quiet -- changelog.json >nul 2>&1
+if errorlevel 1 set CHANGELOG_DIRTY=1
+:after_changelog_dirty
+if "!VERSION_DIRTY!"=="1" goto :commit_version_change
+if "!CHANGELOG_DIRTY!"=="1" goto :commit_changelog
 goto :after_commit
 
 :commit_version_change
 echo 提交版本更新...
 git add app_config.json
-if exist changelog.json git add changelog.json
+if "!CHANGELOG_DIRTY!"=="1" git add changelog.json
 git commit -m "更新版本号到 v!NEW_VERSION!"
 git push
 echo ✓ 版本更新已提交
+echo.
+goto :after_commit
+
+:commit_changelog
+echo 提交更新内容...
+git add changelog.json
+git commit -m "更新 v!NEW_VERSION! 更新内容"
+git push
+echo ✓ changelog 已提交
 echo.
 
 :after_commit
