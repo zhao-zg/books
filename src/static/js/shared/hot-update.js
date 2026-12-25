@@ -47,6 +47,9 @@
   var BOOT_SETTLE_MS = positiveInt(CFG.bootSettleMs, 300);
   var BOOT_TIMEOUT_MS = positiveInt(CFG.bootTimeoutMs, 15000);
   var MAX_BOOT_ATTEMPTS = 2;
+  var CLEANUP_DELAY = positiveInt(CFG.cleanupDelayMs, 2500);
+  var CLEANUP_RETRY = positiveInt(CFG.cleanupRetryMs, 2000);
+  var CLEANUP_MAX_RETRY = positiveInt(CFG.cleanupMaxRetries, 60);
 
   var adapter = null;
   var activeTask = null;
@@ -437,7 +440,7 @@
       '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
       '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
       '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}',
-      '.hot-cl{margin:0;padding:10px 16px 8px;border-top:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl{margin:2px 0 12px;padding-top:10px;border-top:1px solid var(--border,#e5e5e5);}',
       '.hot-cl-head{font-size:12px;color:var(--text-muted,#999);margin-bottom:6px;}',
       '.hot-cl-loading{font-size:12px;color:var(--text-muted,#999);padding:4px 0;}',
       '.hot-cl-inline{max-height:28vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
@@ -454,17 +457,11 @@
       '.hot-cl-tag-fix{color:#dc2626;}',
       '.hot-cl-ul{margin:1px 0 2px 16px;padding:0;font-size:13px;color:var(--text,#333);}',
       '.hot-cl-hist-link{display:block;width:100%;margin-top:6px;padding:4px 0;border:none;background:transparent;text-align:left;color:var(--brand,#3D8A5A);font-size:13px;font-weight:600;cursor:pointer;}',
-      '.hot-cl-hist-head{display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl-hist-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:6px;border-bottom:1px solid var(--border,#e5e5e5);}',
       '.hot-cl-back{border:none;background:transparent;color:var(--brand,#3D8A5A);font-size:14px;font-weight:600;cursor:pointer;padding:2px 6px 2px 0;}',
       '.hot-cl-hist-title{font-size:15px;font-weight:600;color:var(--heading,#1A1918);}',
-      '.hot-cl-list{padding:4px 16px 12px;max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
-      '.hot-cl-more{width:100%;margin-top:6px;padding:9px;border:1px solid var(--border,#E5E2DD);border-radius:8px;background:transparent;color:var(--text-muted,#999);font-size:13px;cursor:pointer;}',
-      '.hot-dialog-x{position:absolute;top:8px;right:8px;width:28px;height:28px;border:none;border-radius:50%;background:var(--surface-alt,#f1f0ed);color:var(--text-muted,#888);font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;z-index:2;-webkit-tap-highlight-color:transparent;}',
-      '.hot-dialog-ok{color:var(--brand,#3D8A5A)!important;font-weight:600;}',
-      '.hot-toast{position:fixed;top:0;left:0;right:0;z-index:9999;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;background:var(--brand,#3D8A5A);color:#fff;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.15);}',
-      '.hot-toast-text{flex:1;font-weight:500;line-height:1.4;}',
-      '.hot-toast-action{background:rgba(255,255,255,.25);border:none;color:#fff;font-size:12px;font-weight:600;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;}',
-      '.hot-toast-close{background:none;border:none;color:rgba(255,255,255,.85);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px;}'
+      '.hot-cl-list{max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
+      '.hot-cl-more{width:100%;margin-top:6px;padding:9px;border:1px solid var(--border,#E5E2DD);border-radius:8px;background:transparent;color:var(--text-muted,#999);font-size:13px;cursor:pointer;}'
     ].join('');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -628,13 +625,12 @@
           '</div>';
       }
       var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
-      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
-        '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
+      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
         '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
         '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
         clBlock +
         '<div class="' + cls.actions + '">' + cancelText +
-        '<button class="' + cls.confirm + ' hot-dialog-ok" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
+        '<button class="' + cls.confirm + '" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
         '</div></div>';
       var overlay;
       var histOverlay = null;
@@ -667,7 +663,6 @@
         var act = btn.getAttribute('data-hot');
         if (act === 'confirm') finish(o.confirmValue || 'confirm');
         else if (act === 'later') finish(o.cancelValue || 'later');
-        else if (act === 'close') finish(o.cancelValue || 'later');
         else if (act === 'history') openHistoryPanel();
       });
 
@@ -779,10 +774,10 @@
     });
     return {
       update: function (text, pct) {
-        var showPct = (typeof pct === 'number' && isFinite(pct));
-        var clamped = showPct ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
-        if (textEl) textEl.textContent = (text || '') + (showPct ? (text ? ' · ' : '') + clamped + '%' : '');
-        if (barEl && showPct) barEl.style.width = clamped + '%';
+        if (textEl) textEl.textContent = text || '';
+        if (barEl && typeof pct === 'number') {
+          barEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
       },
       onCancel: function (cb) { cancelCb = cb; },
       close: function () {
@@ -1569,7 +1564,6 @@
     var op = { cancelled: false, committing: false, controller: controller };
     currentOperation = op;
     var progress = showProgressOverlay('正在更新到 v' + release.version, '准备下载…');
-    var dlStartedAt = 0;
     progress.onCancel(function () {
       if (op.committing) return;
       op.cancelled = true;
@@ -1581,7 +1575,6 @@
       for (var attempt = 0; attempt < 2; attempt++) {
         await ap.beginStage(release.version);
         if (op.cancelled) throw makeCancelError();
-        dlStartedAt = Date.now();
 
         var handled = [];
         if (attempt === 0 && diff.reused.length && typeof ap.copyReuse === 'function') {
@@ -1639,9 +1632,7 @@
               await ap.putStageFile(release.version, file, bytes, ct);
               downloaded += bytes.length;
               var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
-              var elapsed = Math.max(0.2, (Date.now() - dlStartedAt) / 1000);
-              var speed = Math.round(downloaded / elapsed);
-              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes) + ' · ' + formatBytes(speed) + '/s', pct);
+              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes), pct);
             } catch (e) {
               if (!failure) failure = e;
               return;
@@ -1687,219 +1678,83 @@
     }
   }
 
-  function showCheckingDialog(title) {
-      var prefix = detectDialogPrefix();
-      var cls = dialogClassNames(prefix);
-      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
-        '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
-        '<div class="' + cls.title + '">' + escHtml(title || '检查更新') + '</div>' +
-        '<div class="' + cls.desc + '">正在检查更新…</div>' +
-        '<div class="' + cls.actions + '"><button class="' + cls.confirm + ' hot-dialog-ok" data-hot="close" type="button">知道了</button></div>' +
-        '</div>';
-      var closed = false;
-      var overlay = openDialogHtml(html, {
-        onClose: function () { closed = true; }
-      }, prefix);
-      overlay.mask.addEventListener('click', function (e) {
-        var btn = findAction(e.target);
-        if (btn && btn.getAttribute('data-hot') === 'close') {
-          if (closed) return;
-          closed = true;
-          try { overlay.close(); } catch (e2) {}
-        }
-      });
-      return {
-        close: function () {
-          if (closed) return;
-          closed = true;
-          try { overlay.close(); } catch (e) {}
-        }
-      };
-    }
-
-    function showUpdateToast(version) {
-      if (typeof document === 'undefined') return;
-      try {
-        if (document.getElementById('bkUpdateToast') || document.getElementById('cxUpdateToast') || document.getElementById('hotUpdateToast')) return;
-        var prefix = detectDialogPrefix();
-        var tp = prefix === 'bk' ? 'bk-update-toast' : (prefix === 'cx' ? 'cx-update-toast' : 'hot-toast');
-        var id = prefix === 'bk' ? 'bkUpdateToast' : (prefix === 'cx' ? 'cxUpdateToast' : 'hotUpdateToast');
-        ensureStyles();
-        var toast = document.createElement('div');
-        toast.id = id;
-        toast.className = tp;
-        toast.innerHTML =
-          '<span class="' + tp + '-text">🆕 发现新版本 v' + escHtml(version) + '</span>' +
-          '<button class="' + tp + '-action" type="button">查看详情</button>' +
-          '<button class="' + tp + '-close" type="button" aria-label="关闭">×</button>';
-        document.body.appendChild(toast);
-        var removed = false;
-        var timer = null;
-        function dismiss() {
-          if (removed) return;
-          removed = true;
-          if (timer) { clearTimeout(timer); timer = null; }
-          toast.style.transition = 'opacity .3s, transform .3s';
-          toast.style.opacity = '0';
-          toast.style.transform = 'translateY(-100%)';
-          setTimeout(function () { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 350);
-        }
-        timer = setTimeout(dismiss, 5000);
-        var closeBtn = toast.querySelector('.' + tp + '-close');
-        if (closeBtn) closeBtn.addEventListener('click', dismiss);
-        var actionBtn = toast.querySelector('.' + tp + '-action');
-        if (actionBtn) actionBtn.addEventListener('click', function () {
-          dismiss();
-          checkForUpdates({ manual: true }).catch(function () {});
-        });
-        toast.addEventListener('click', function (e) { try { e.stopPropagation(); } catch (e2) {} });
-      } catch (e) {}
-    }
-
-    async function fetchVersionMeta(base, signal) {
-      try {
-        var url = joinUrl(base, 'version.json') + '?t=' + Date.now();
-        var res = await fetchWithTimeout(url, { cache: 'no-cache' }, CHANGELOG_TIMEOUT, signal);
-        if (!res || !res.ok) return null;
-        var json = JSON.parse(await res.text());
-        return (json && typeof json === 'object') ? json : null;
-      } catch (e) { return null; }
-    }
-
-    function forceRefreshPwa() {
-      var jobs = [];
-      try {
-        if (global.caches && typeof global.caches.keys === 'function') {
-          jobs.push(global.caches.keys().then(function (keys) {
-            return Promise.all(keys.map(function (k) { return global.caches.delete(k); }));
-          }).catch(function () {}));
-        }
-      } catch (e) {}
-      try {
-        ['bk_pwa_version', 'cx_pwa_version', 'bk_all_cached'].forEach(function (k) {
-          try { global.localStorage.removeItem(k); } catch (e) {}
-        });
-      } catch (e) {}
-      Promise.all(jobs).then(function () {
-        setTimeout(function () { try { global.location.reload(); } catch (e) {} }, 60);
-      });
-    }
-
-    async function checkForUpdates(opts) {
-      opts = opts || {};
-      var manual = !!opts.manual;
-      var statusEl = opts.statusEl || null;
-      function setStatus(text) {
-        if (statusEl) {
-          try { statusEl.textContent = text; } catch (e) {}
-        }
+  async function checkForUpdates(opts) {
+    opts = opts || {};
+    var manual = !!opts.manual;
+    var statusEl = opts.statusEl || null;
+    function setStatus(text) {
+      if (statusEl) {
+        try { statusEl.textContent = text; } catch (e) {}
       }
-      if (manual) setStatus('检查中…');
+    }
+    // 手动检查先给出“检查中…”反馈：即使需要等待正在进行的自动检查，界面也不会看起来没反应
+    if (manual) setStatus('检查中…');
 
-      if (activeTask) {
-        if (manual && !activeTaskIsManual) {
-          // 自动检查在飞时用户又点了检查更新：先给出“检查中”界面，等自动任务结束后再按手动方式完整检查一次
-          var waitIndicator = opts.__indicator || showCheckingDialog('检查更新');
-          try { await activeTask; } catch (e) {}
-          return checkForUpdates({
-            manual: true,
-            statusEl: statusEl,
-            signal: opts.signal,
-            __indicator: waitIndicator
-          });
+    if (activeTask) {
+      if (manual && !activeTaskIsManual) {
+        // 自动检查在飞时用户又点了检查更新：等自动任务结束后再按手动方式检查，
+        // 避免自动检查得到“已是最新/节流/离线”等静默结果时手动点击毫无反馈；
+        // 若自动检查已经弹过确认框或进入更新流程，则不再重复弹窗。
+        var prevResult = null;
+        try { prevResult = await activeTask; } catch (e) { prevResult = null; }
+        if (prevResult && (prevResult.status === 'available' || prevResult.status === 'base' ||
+            prevResult.status === 'updated' || prevResult.status === 'restarting' || prevResult.status === 'cancelled')) {
+          // 不能停在上面为手动点击设置的“检查中…”，按自动任务的结果补上最终状态
+          if (prevResult.status === 'available') setStatus(prevResult.remoteVersion ? ('发现新版本 v' + prevResult.remoteVersion) : '发现新版本');
+          else if (prevResult.status === 'base') setStatus(isNativePlatform() ? '需要更新安装包' : '需要更新应用');
+          else if (prevResult.status === 'updated' || prevResult.status === 'restarting') setStatus('更新完成');
+          else setStatus('已取消');
+          return prevResult;
         }
-        if (opts.__indicator) {
-          try { opts.__indicator.close(); } catch (e) {}
-        }
-        return activeTask;
+        return checkForUpdates(opts);
       }
+      return activeTask;
+    }
 
-      activeTaskIsManual = manual;
-      var task = (async function () {
-        var indicator = null;
-        function closeIndicator() {
-          if (!indicator) return;
-          var ind = indicator;
-          indicator = null;
-          try { ind.close(); } catch (e) {}
+    activeTaskIsManual = manual;
+    var task = (async function () {
+      try {
+        if (!manual) {
+          if (!getAutoCheckSetting()) return { status: 'disabled' };
+          try {
+            if (typeof global.navigator !== 'undefined' && global.navigator.onLine === false) {
+              return { status: 'offline' };
+            }
+          } catch (e) {}
+          var last = parseInt(readLS(LS_LAST) || '0', 10) || 0;
+          if (Date.now() - last < CHECK_INTERVAL) return { status: 'throttled' };
         }
-        try {
-          if (manual) {
-            indicator = opts.__indicator || showCheckingDialog('检查更新');
-            opts.__indicator = null;
-            setStatus('检查中…');
+
+        var baseUrls = getBaseUrls();
+        if (!baseUrls.length) throw new Error('没有可用的站点地址');
+        var fetched = await fetchRelease(baseUrls, manual ? opts.signal : null);
+        writeLS(LS_LAST, String(Date.now()));
+        var release = fetched.release;
+        var base = fetched.base;
+        var remoteVersion = release.version;
+
+        // 更新内容懒加载：仅弹窗真正显示时才拉取 changelog.json，失败静默降级
+        var changelogPromise = null;
+        function loadChangelog() {
+          if (!changelogPromise) {
+            changelogPromise = fetchChangelog(base, baseUrls, manual ? opts.signal : null).catch(function () { return null; });
           }
-          if (!manual) {
-            if (!getAutoCheckSetting()) return { status: 'disabled' };
-            try {
-              if (typeof global.navigator !== 'undefined' && global.navigator.onLine === false) {
-                return { status: 'offline' };
-              }
-            } catch (e) {}
-            var last = parseInt(readLS(LS_LAST) || '0', 10) || 0;
-            if (Date.now() - last < CHECK_INTERVAL) return { status: 'throttled' };
-          }
+          return changelogPromise;
+        }
 
-          var baseUrls = getBaseUrls();
-          if (!baseUrls.length) throw new Error('没有可用的站点地址');
-          var fetched = await fetchRelease(baseUrls, manual ? opts.signal : null);
-          writeLS(LS_LAST, String(Date.now()));
-          var release = fetched.release;
-          var base = fetched.base;
-          var remoteVersion = release.version;
+        var ap = getAdapter();
+        var state = await ap.getState();
+        var kind = classifyVersion(remoteVersion, state, release);
 
-          // 更新内容懒加载：仅弹窗真正显示时才拉取 changelog.json，失败静默降级
-          var changelogPromise = null;
-          function loadChangelog() {
-            if (!changelogPromise) {
-              changelogPromise = fetchChangelog(base, baseUrls, manual ? opts.signal : null).catch(function () { return null; });
-            }
-            return changelogPromise;
-          }
-
-          var ap = getAdapter();
-          var state = await ap.getState();
-          var kind = classifyVersion(remoteVersion, state, release);
-
-          if (!manual) {
-            // 自动检查：无更新静默；有新版本只弹非阻断顶部 toast（恢复旧版自动检查提示），
-            // 点“查看详情”再进入手动检查的统一弹窗。
-            if (kind === 'none') {
-              setStatus('已是最新版本');
-              return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
-            }
-            if (readLS(LS_DISMISS) === remoteVersion) {
-              return { status: 'dismissed', remoteVersion: remoteVersion };
-            }
-            setStatus(kind === 'base' ? (isNativePlatform() ? '需要更新安装包' : '需要更新应用') : ('发现新版本 v' + remoteVersion));
-            showUpdateToast(remoteVersion);
-            return { status: kind === 'base' ? 'base' : 'available', notified: 'toast', remoteVersion: remoteVersion };
-          }
-
-          // ── 手动检查：所有结果都用统一弹窗展示（即使传了 statusEl 也弹窗，statusEl 仅作补充状态） ──
-          closeIndicator();
-          if (kind === 'none') {
-            setStatus('已是最新版本');
-            var extraCancelText = '';
-            var extraCancelValue = 'ok';
-            if (isNativePlatform()) {
-              extraCancelText = '重新下载安装包';
-              extraCancelValue = 'redownload';
-            } else {
-              try {
-                if (global.caches && typeof global.caches.keys === 'function') {
-                  extraCancelText = '强制刷新缓存';
-                  extraCancelValue = 'refresh';
-                }
-              } catch (e) {}
-            }
-            var noneChoice = await showActionDialog({
+        if (kind === 'none') {
+          setStatus('已是最新版本');
+          if (manual && !statusEl) {
+            await showActionDialog({
               title: '检查更新',
               desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
-              cancelText: extraCancelText || undefined,
-              cancelValue: extraCancelValue,
               confirmText: '知道了',
               confirmValue: 'ok',
+              cancelValue: 'ok',
               changelog: {
                 load: loadChangelog,
                 current: state.activeVersion || BUILD_VERSION,
@@ -1907,165 +1762,157 @@
                 inline: 'current'
               }
             });
-            if (noneChoice === 'redownload') {
-              try { openBaseUpdate(release); } catch (e) {}
-            } else if (noneChoice === 'refresh') {
-              forceRefreshPwa();
-            }
-            return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
           }
+          return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
+        }
 
-          if (kind === 'base') {
-            var nativeBase = isNativePlatform();
-            var requiredBase = (release && release.minBase) || release.baseLine;
-            setStatus(nativeBase ? '需要更新安装包' : '需要更新应用');
-            var vmeta = await fetchVersionMeta(base, opts.signal);
-            var sizeLine = '';
-            if (vmeta && typeof vmeta.apk_size === 'number' && vmeta.apk_size > 0) {
-              sizeLine = '\n安装包大小：' + formatBytes(vmeta.apk_size);
-            }
-            var baseChoice = await showActionDialog({
-              title: nativeBase ? '需要更新安装包' : '需要更新应用',
-              desc: nativeBase
-                ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
-                  '，新版本要求：' + requiredBase + '。' + sizeLine)
-                : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前基础版本：' + (state.baseLine || BASE_LINE) +
-                  '，新版本要求：' + requiredBase + '。' + sizeLine),
-              cancelText: '稍后',
-              confirmText: '去更新',
-              confirmValue: 'update',
-              cancelValue: 'later',
-              changelog: {
-                load: loadChangelog,
-                current: state.baseVersion || BUILD_VERSION,
-                latest: release.version,
-                inline: 'between'
-              }
-            });
-            if (baseChoice !== 'update') {
-              writeLS(LS_DISMISS, remoteVersion);
-              return { status: 'base', action: 'later', remoteVersion: remoteVersion };
-            }
-            var opened = openBaseUpdate(release);
-            if (!opened) {
-              await showActionDialog({
-                title: nativeBase ? '更新安装包' : '更新应用',
-                desc: nativeBase
-                  ? '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。'
-                  : '请刷新页面或重新打开应用以完成基础版本更新（v' + remoteVersion + '）。',
-                confirmText: '知道了',
-                confirmValue: 'ok',
-                cancelValue: 'ok'
-              });
-            }
-            return { status: 'base', action: 'update', remoteVersion: remoteVersion };
-          }
+        if (!manual && readLS(LS_DISMISS) === remoteVersion) {
+          return { status: 'dismissed', remoteVersion: remoteVersion };
+        }
 
-          // kind === 'hot'
-          setStatus('发现新版本 v' + remoteVersion);
-          var manifest = await fetchManifest(release, base, opts.signal);
-          var localManifest = null;
-          try { localManifest = await ap.readLocalManifest(); } catch (e) { localManifest = null; }
-          if (localManifest && localManifest.version !== state.activeVersion) localManifest = null;
-          var diff = computeDiff(localManifest, manifest, state.activeVersion);
-
-          setStatus('发现新版本 v' + remoteVersion);
-          var decision = await showActionDialog({
-            title: '发现新版本 v' + remoteVersion,
-            desc: '当前版本：v' + (state.activeVersion || BUILD_VERSION) + '\n预计下载：' +
-              formatBytes(diff.totalBytes) + '（' + diff.changed.length + ' 个文件）',
+        if (kind === 'base') {
+          var nativeBase = isNativePlatform();
+          var requiredBase = (release && release.minBase) || release.baseLine;
+          setStatus(nativeBase ? '需要更新安装包' : '需要更新应用');
+          var baseChoice = await showActionDialog({
+            title: nativeBase ? '需要更新安装包' : '需要更新应用',
+            desc: nativeBase
+              ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
+                '，新版本要求：' + requiredBase + '。')
+              : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前基础版本：' + (state.baseLine || BASE_LINE) +
+                '，新版本要求：' + requiredBase + '。'),
             cancelText: '稍后',
-            confirmText: '立即更新',
+            confirmText: '去更新',
             confirmValue: 'update',
             cancelValue: 'later',
             changelog: {
               load: loadChangelog,
-              current: state.activeVersion || BUILD_VERSION,
+              current: state.baseVersion || BUILD_VERSION,
               latest: release.version,
               inline: 'between'
             }
           });
-          if (decision !== 'update') {
+          if (baseChoice !== 'update') {
             writeLS(LS_DISMISS, remoteVersion);
-            return { status: 'available', dismissed: true, remoteVersion: remoteVersion };
+            return { status: 'base', action: 'later', remoteVersion: remoteVersion };
           }
-
-          setStatus('正在更新…');
-          var result = await performUpdate(base, release, manifest, diff, state, opts);
-          if (result.status === 'done') {
-            setStatus('更新完成');
-            var restartChoice = await showActionDialog({
-              title: '更新完成',
-              desc: '新版本 v' + remoteVersion + ' 已下载完成，\n重启应用后生效。',
-              cancelText: '稍后重启',
-              confirmText: '立即重启',
-              confirmValue: 'restart',
-              cancelValue: 'later'
+          var opened = openBaseUpdate(release);
+          if (!opened) {
+            await showActionDialog({
+              title: nativeBase ? '更新安装包' : '更新应用',
+              desc: nativeBase
+                ? '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。'
+                : '请刷新页面或重新打开应用以完成基础版本更新（v' + remoteVersion + '）。',
+              confirmText: '知道了',
+              confirmValue: 'ok',
+              cancelValue: 'ok'
             });
-            if (restartChoice === 'restart') {
-              try {
-                await ap.activate(release.version);
-              } catch (e) {
-                await showActionDialog({
-                  title: '重启失败',
-                  desc: String(e && e.message ? e.message : e),
-                  confirmText: '知道了',
-                  confirmValue: 'ok',
-                  cancelValue: 'ok'
-                });
-                return { status: 'error', error: String(e && e.message ? e.message : e) };
-              }
-              return { status: 'restarting', version: release.version };
-            }
-            return { status: 'updated', restartDeferred: true, version: release.version };
           }
-          if (result.status === 'cancelled') {
-            setStatus('已取消');
-            return { status: 'cancelled' };
+          return { status: 'base', action: 'update', remoteVersion: remoteVersion };
+        }
+
+        // kind === 'hot'
+        setStatus('发现新版本 v' + remoteVersion);
+        var manifest = await fetchManifest(release, base, manual ? opts.signal : null);
+        var localManifest = null;
+        try { localManifest = await ap.readLocalManifest(); } catch (e) { localManifest = null; }
+        if (localManifest && localManifest.version !== state.activeVersion) localManifest = null;
+        var diff = computeDiff(localManifest, manifest, state.activeVersion);
+
+        setStatus('发现新版本 v' + remoteVersion);
+        var decision = await showActionDialog({
+          title: '发现新版本 v' + remoteVersion,
+          desc: '当前版本：v' + (state.activeVersion || BUILD_VERSION) + '\n预计下载：' +
+            formatBytes(diff.totalBytes) + '（' + diff.changed.length + ' 个文件）',
+          cancelText: '稍后',
+          confirmText: '立即更新',
+          confirmValue: 'update',
+          cancelValue: 'later',
+          changelog: {
+            load: loadChangelog,
+            current: state.activeVersion || BUILD_VERSION,
+            latest: release.version,
+            inline: 'between'
           }
-          setStatus('更新失败');
-          await showActionDialog({
-            title: '更新失败',
-            desc: result.error || '未知错误',
-            confirmText: '知道了',
-            confirmValue: 'ok',
-            cancelValue: 'ok'
+        });
+        if (decision !== 'update') {
+          writeLS(LS_DISMISS, remoteVersion);
+          return { status: 'available', dismissed: true, remoteVersion: remoteVersion };
+        }
+
+        setStatus('正在更新…');
+        var result = await performUpdate(base, release, manifest, diff, state, opts);
+        if (result.status === 'done') {
+          setStatus('更新完成');
+          var restartChoice = await showActionDialog({
+            title: '更新完成',
+            desc: '新版本 v' + remoteVersion + ' 已下载完成，\n重启应用后生效。',
+            cancelText: '稍后重启',
+            confirmText: '立即重启',
+            confirmValue: 'restart',
+            cancelValue: 'later'
           });
-          return { status: 'error', error: result.error };
-        } catch (e) {
-          if (isCancelError(e)) return { status: 'cancelled' };
-          var msg = e && e.message ? e.message : String(e);
-          setStatus('检查更新失败');
-          if (manual) {
-            closeIndicator();
+          if (restartChoice === 'restart') {
             try {
+              await ap.activate(release.version);
+            } catch (e) {
               await showActionDialog({
-                title: '检查更新失败',
-                desc: msg,
+                title: '重启失败',
+                desc: String(e && e.message ? e.message : e),
                 confirmText: '知道了',
                 confirmValue: 'ok',
                 cancelValue: 'ok'
               });
-            } catch (e2) {}
+              return { status: 'error', error: String(e && e.message ? e.message : e) };
+            }
+            return { status: 'restarting', version: release.version };
           }
-          return { status: 'error', error: msg };
-        } finally {
-          closeIndicator();
+          return { status: 'updated', restartDeferred: true, version: release.version };
         }
-      })();
-      // 必须在赋值之后再等待并清理：若任务在第一个 await 之前就同步返回（如节流/关闭自动检查/离线），
-      // 放在任务内部 finally 里清理会先于外层赋值执行，activeTask 会被重新赋成这个已结束的 Promise，
-      // 之后手动检查 await 它发现结果不在白名单、再次调用 checkForUpdates → 无限微任务递归，页面卡死。
-      activeTask = task;
-      try {
-        return await task;
-      } finally {
-        if (activeTask === task) {
-          activeTask = null;
-          activeTaskIsManual = false;
+        if (result.status === 'cancelled') {
+          setStatus('已取消');
+          return { status: 'cancelled' };
         }
+        setStatus('更新失败');
+        await showActionDialog({
+          title: '更新失败',
+          desc: result.error || '未知错误',
+          confirmText: '知道了',
+          confirmValue: 'ok',
+          cancelValue: 'ok'
+        });
+        return { status: 'error', error: result.error };
+      } catch (e) {
+        if (isCancelError(e)) return { status: 'cancelled' };
+        var msg = e && e.message ? e.message : String(e);
+        setStatus('检查更新失败');
+        if (manual) {
+          try {
+            await showActionDialog({
+              title: '检查更新失败',
+              desc: msg,
+              confirmText: '知道了',
+              confirmValue: 'ok',
+              cancelValue: 'ok'
+            });
+          } catch (e2) {}
+        }
+        return { status: 'error', error: msg };
+      }
+    })();
+    // 必须在赋值之后再等待并清理：若任务在第一个 await 之前就同步返回（如节流/关闭自动检查/离线），
+    // 放在任务内部 finally 里清理会先于外层赋值执行，activeTask 会被重新赋成这个已结束的 Promise，
+    // 之后手动检查 await 它发现结果不在白名单、再次调用 checkForUpdates → 无限微任务递归，页面卡死。
+    activeTask = task;
+    try {
+      return await task;
+    } finally {
+      if (activeTask === task) {
+        activeTask = null;
+        activeTaskIsManual = false;
       }
     }
+  }
 
   function cancel() {
     if (!currentOperation || currentOperation.committing) return false;
@@ -2124,6 +1971,31 @@
     };
   }
 
+  // 启动清理：此时若更新任务正在进行（自动检查/下载/等待确认），不能立即清理，避免删掉正在下载或
+  // 提交的版本；但也不能直接放弃（旧版本缓存会一直残留到下次启动），改为稍后重试，重试有上限。
+  function scheduleStartupCleanup() {
+    var attempts = 0;
+    function run() {
+      try {
+        if (activeTask || currentOperation) {
+          if (attempts < CLEANUP_MAX_RETRY) {
+            attempts++;
+            setTimeout(run, CLEANUP_RETRY);
+          }
+          return;
+        }
+        var ap = getAdapter();
+        if (ap.cleanup) Promise.resolve(ap.cleanup()).catch(function () {});
+      } catch (e) {
+        if (attempts < CLEANUP_MAX_RETRY) {
+          attempts++;
+          setTimeout(run, CLEANUP_RETRY);
+        }
+      }
+    }
+    setTimeout(run, CLEANUP_DELAY);
+  }
+
   function onReady() {
     var started = false;
     function markReady() {
@@ -2135,14 +2007,7 @@
         clearBootWatch();
         if (ap.markBootOk) Promise.resolve(ap.markBootOk()).catch(function () {});
       } catch (e) {}
-      setTimeout(function () {
-        try {
-          // 更新流程进行中时不清理，避免删掉正在下载/提交的版本
-          if (activeTask || currentOperation) return;
-          var ap2 = getAdapter();
-          if (ap2.cleanup) Promise.resolve(ap2.cleanup()).catch(function () {});
-        } catch (e) {}
-      }, 2500);
+      scheduleStartupCleanup();
     }
     if (typeof document !== 'undefined' && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
       document.addEventListener('DOMContentLoaded', markReady, { once: true });
@@ -2244,7 +2109,8 @@
       getDialogHost: getDialogHost,
       checkForUpdates: checkForUpdates,
       cancel: cancel,
-      init: init
+      init: init,
+      scheduleStartupCleanup: scheduleStartupCleanup
     }
   };
 

@@ -587,3 +587,70 @@ test('自动检查同步结束后手动检查立即可用且不会卡死（回�
   });
   assert.match(out, /OK/);
 });
+
+test('启动清理遇到更新任务进行中会延后重试，任务结束后完成清理', async () => {
+  function makeCache() {
+    const map = new Map();
+    return {
+      async match(req) {
+        const res = map.get(typeof req === 'string' ? req : req.url);
+        return res ? res.clone() : undefined;
+      },
+      async put(req, res) { map.set(typeof req === 'string' ? req : req.url, res); },
+      async keys() { return Array.from(map.keys()).map((u) => ({ url: u })); }
+    };
+  }
+  const store = new Map();
+  global.caches = {
+    async open(name) {
+      if (!store.has(name)) store.set(name, makeCache());
+      return store.get(name);
+    },
+    async keys() { return Array.from(store.keys()); },
+    async delete(name) { return store.delete(name); }
+  };
+  let releaseFetch = null;
+  const origFetch = global.fetch;
+  global.fetch = () => new Promise((resolve) => { releaseFetch = resolve; });
+  try {
+    const hot = loadModule({
+      platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6',
+      autoCheckDefault: false, bootSettleMs: 60000,
+      cleanupDelayMs: 5, cleanupRetryMs: 5, cleanupMaxRetries: 50, fetchTimeoutMs: 60000
+    });
+    const I = hot._internal;
+    await I.writeHotMeta({
+      app: 'sg', baseVersion: '0.6.7', baseLine: '0.6',
+      activeVersion: '0.6.7', previousVersion: '', pendingVersion: ''
+    });
+    await global.caches.open('hot-sg-0.6.7');
+    await global.caches.open('hot-sg-0.6.6');
+
+    // 让手动检查停在 fetch 上，模拟启动清理到点时更新任务正进行中
+    const statusEl = { textContent: '' };
+    const checking = hot.checkForUpdates({ manual: true, statusEl });
+    await new Promise((r) => setTimeout(r, 10));
+
+    I.scheduleStartupCleanup();
+    await new Promise((r) => setTimeout(r, 30));
+    let keys = await global.caches.keys();
+    assert.ok(keys.includes('hot-sg-0.6.6'), '更新任务进行中不能清理旧版本缓存');
+
+    releaseFetch({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({
+        schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
+        manifest: { file: 'hot/manifest.json', sha256: '0'.repeat(64), size: 0 }
+      })
+    });
+    const result = await checking;
+    assert.strictEqual(result.status, 'up-to-date');
+
+    await new Promise((r) => setTimeout(r, 40));
+    keys = await global.caches.keys();
+    assert.ok(keys.includes('hot-sg-0.6.7'));
+    assert.ok(!keys.includes('hot-sg-0.6.6'), '任务结束后应补做延后的启动清理');
+  } finally {
+    global.fetch = origFetch;
+  }
+});
