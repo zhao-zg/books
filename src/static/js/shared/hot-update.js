@@ -440,7 +440,7 @@
       '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
       '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
       '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}',
-      '.hot-cl{margin:2px 0 12px;padding-top:10px;border-top:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl{margin:0;padding:10px 16px 8px;border-top:1px solid var(--border,#e5e5e5);}',
       '.hot-cl-head{font-size:12px;color:var(--text-muted,#999);margin-bottom:6px;}',
       '.hot-cl-loading{font-size:12px;color:var(--text-muted,#999);padding:4px 0;}',
       '.hot-cl-inline{max-height:28vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
@@ -457,11 +457,17 @@
       '.hot-cl-tag-fix{color:#dc2626;}',
       '.hot-cl-ul{margin:1px 0 2px 16px;padding:0;font-size:13px;color:var(--text,#333);}',
       '.hot-cl-hist-link{display:block;width:100%;margin-top:6px;padding:4px 0;border:none;background:transparent;text-align:left;color:var(--brand,#3D8A5A);font-size:13px;font-weight:600;cursor:pointer;}',
-      '.hot-cl-hist-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:6px;border-bottom:1px solid var(--border,#e5e5e5);}',
+      '.hot-cl-hist-head{display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:1px solid var(--border,#e5e5e5);}',
       '.hot-cl-back{border:none;background:transparent;color:var(--brand,#3D8A5A);font-size:14px;font-weight:600;cursor:pointer;padding:2px 6px 2px 0;}',
       '.hot-cl-hist-title{font-size:15px;font-weight:600;color:var(--heading,#1A1918);}',
-      '.hot-cl-list{max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
-      '.hot-cl-more{width:100%;margin-top:6px;padding:9px;border:1px solid var(--border,#E5E2DD);border-radius:8px;background:transparent;color:var(--text-muted,#999);font-size:13px;cursor:pointer;}'
+      '.hot-cl-list{padding:4px 16px 12px;max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-size:13px;line-height:1.6;color:var(--text,#333);}',
+      '.hot-cl-more{width:100%;margin-top:6px;padding:9px;border:1px solid var(--border,#E5E2DD);border-radius:8px;background:transparent;color:var(--text-muted,#999);font-size:13px;cursor:pointer;}',
+      '.hot-dialog-x{position:absolute;top:8px;right:8px;width:28px;height:28px;border:none;border-radius:50%;background:var(--surface-alt,#f1f0ed);color:var(--text-muted,#888);font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;z-index:2;-webkit-tap-highlight-color:transparent;}',
+      '.hot-dialog-ok{color:var(--brand,#3D8A5A)!important;font-weight:600;}',
+      '.hot-toast{position:fixed;top:0;left:0;right:0;z-index:9999;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;background:var(--brand,#3D8A5A);color:#fff;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.15);}',
+      '.hot-toast-text{flex:1;font-weight:500;line-height:1.4;}',
+      '.hot-toast-action{background:rgba(255,255,255,.25);border:none;color:#fff;font-size:12px;font-weight:600;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;}',
+      '.hot-toast-close{background:none;border:none;color:rgba(255,255,255,.85);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px;}'
     ].join('');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -610,6 +616,10 @@
   }
 
   function showActionDialog(o) {
+    // 无 DOM 且无宿主弹窗环境（如 Node 单测）：不渲染界面，按“知道了/取消”默认值返回，避免误触发刷新/更新动作
+    if (typeof document === 'undefined' && !getDialogHost()) {
+      return Promise.resolve(o && o.confirmValue === 'ok' ? 'ok' : (o && o.cancelValue ? o.cancelValue : 'later'));
+    }
     return new Promise(function (resolve) {
       var prefix = detectDialogPrefix();
       var cls = dialogClassNames(prefix);
@@ -625,12 +635,13 @@
           '</div>';
       }
       var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
-      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
+      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
+        '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
         '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
         '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
         clBlock +
         '<div class="' + cls.actions + '">' + cancelText +
-        '<button class="' + cls.confirm + '" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
+        '<button class="' + cls.confirm + ' hot-dialog-ok" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
         '</div></div>';
       var overlay;
       var histOverlay = null;
@@ -663,6 +674,7 @@
         var act = btn.getAttribute('data-hot');
         if (act === 'confirm') finish(o.confirmValue || 'confirm');
         else if (act === 'later') finish(o.cancelValue || 'later');
+        else if (act === 'close') finish(o.cancelValue || 'later');
         else if (act === 'history') openHistoryPanel();
       });
 
@@ -774,10 +786,10 @@
     });
     return {
       update: function (text, pct) {
-        if (textEl) textEl.textContent = text || '';
-        if (barEl && typeof pct === 'number') {
-          barEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
-        }
+        var showPct = (typeof pct === 'number' && isFinite(pct));
+        var clamped = showPct ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
+        if (textEl) textEl.textContent = (text || '') + (showPct ? (text ? ' · ' : '') + clamped + '%' : '');
+        if (barEl && showPct) barEl.style.width = clamped + '%';
       },
       onCancel: function (cb) { cancelCb = cb; },
       close: function () {
@@ -1564,6 +1576,7 @@
     var op = { cancelled: false, committing: false, controller: controller };
     currentOperation = op;
     var progress = showProgressOverlay('正在更新到 v' + release.version, '准备下载…');
+    var dlStartedAt = 0;
     progress.onCancel(function () {
       if (op.committing) return;
       op.cancelled = true;
@@ -1575,6 +1588,7 @@
       for (var attempt = 0; attempt < 2; attempt++) {
         await ap.beginStage(release.version);
         if (op.cancelled) throw makeCancelError();
+        dlStartedAt = Date.now();
 
         var handled = [];
         if (attempt === 0 && diff.reused.length && typeof ap.copyReuse === 'function') {
@@ -1632,7 +1646,9 @@
               await ap.putStageFile(release.version, file, bytes, ct);
               downloaded += bytes.length;
               var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
-              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes), pct);
+              var elapsed = Math.max(0.2, (Date.now() - dlStartedAt) / 1000);
+              var speed = Math.round(downloaded / elapsed);
+              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes) + ' · ' + formatBytes(speed) + '/s', pct);
             } catch (e) {
               if (!failure) failure = e;
               return;
@@ -1678,6 +1694,107 @@
     }
   }
 
+  function showCheckingDialog(title) {
+    var prefix = detectDialogPrefix();
+    var cls = dialogClassNames(prefix);
+    if (typeof document === 'undefined' && !getDialogHost()) {
+      return { close: function () {} };
+    }
+    var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
+      '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
+      '<div class="' + cls.title + '">' + escHtml(title || '检查更新') + '</div>' +
+      '<div class="' + cls.desc + '">正在检查更新…</div>' +
+      '<div class="' + cls.actions + '"><button class="' + cls.confirm + ' hot-dialog-ok" data-hot="close" type="button">知道了</button></div>' +
+      '</div>';
+    var closed = false;
+    var overlay = openDialogHtml(html, {
+      onClose: function () { closed = true; }
+    }, prefix);
+    overlay.mask.addEventListener('click', function (e) {
+      var btn = findAction(e.target);
+      if (btn && btn.getAttribute('data-hot') === 'close') {
+        if (closed) return;
+        closed = true;
+        try { overlay.close(); } catch (e2) {}
+      }
+    });
+    return {
+      close: function () {
+        if (closed) return;
+        closed = true;
+        try { overlay.close(); } catch (e) {}
+      }
+    };
+  }
+
+  function showUpdateToast(version) {
+    if (typeof document === 'undefined') return;
+    try {
+      if (document.getElementById('bkUpdateToast') || document.getElementById('cxUpdateToast') || document.getElementById('hotUpdateToast')) return;
+      var prefix = detectDialogPrefix();
+      var tp = prefix === 'bk' ? 'bk-update-toast' : (prefix === 'cx' ? 'cx-update-toast' : 'hot-toast');
+      var id = prefix === 'bk' ? 'bkUpdateToast' : (prefix === 'cx' ? 'cxUpdateToast' : 'hotUpdateToast');
+      ensureStyles();
+      var toast = document.createElement('div');
+      toast.id = id;
+      toast.className = tp;
+      toast.innerHTML =
+        '<span class="' + tp + '-text">🆕 发现新版本 v' + escHtml(version) + '</span>' +
+        '<button class="' + tp + '-action" type="button">查看详情</button>' +
+        '<button class="' + tp + '-close" type="button" aria-label="关闭">×</button>';
+      document.body.appendChild(toast);
+      var removed = false;
+      var timer = null;
+      function dismiss() {
+        if (removed) return;
+        removed = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        toast.style.transition = 'opacity .3s, transform .3s';
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-100%)';
+        setTimeout(function () { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 350);
+      }
+      timer = setTimeout(dismiss, 5000);
+      var closeBtn = toast.querySelector('.' + tp + '-close');
+      if (closeBtn) closeBtn.addEventListener('click', dismiss);
+      var actionBtn = toast.querySelector('.' + tp + '-action');
+      if (actionBtn) actionBtn.addEventListener('click', function () {
+        dismiss();
+        checkForUpdates({ manual: true }).catch(function () {});
+      });
+      toast.addEventListener('click', function (e) { try { e.stopPropagation(); } catch (e2) {} });
+    } catch (e) {}
+  }
+
+  async function fetchVersionMeta(base, signal) {
+    try {
+      var url = joinUrl(base, 'version.json') + '?t=' + Date.now();
+      var res = await fetchWithTimeout(url, { cache: 'no-cache' }, CHANGELOG_TIMEOUT, signal);
+      if (!res || !res.ok) return null;
+      var json = JSON.parse(await res.text());
+      return (json && typeof json === 'object') ? json : null;
+    } catch (e) { return null; }
+  }
+
+  function forceRefreshPwa() {
+    var jobs = [];
+    try {
+      if (global.caches && typeof global.caches.keys === 'function') {
+        jobs.push(global.caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) { return global.caches.delete(k); }));
+        }).catch(function () {}));
+      }
+    } catch (e) {}
+    try {
+      ['bk_pwa_version', 'cx_pwa_version', 'bk_all_cached'].forEach(function (k) {
+        try { global.localStorage.removeItem(k); } catch (e) {}
+      });
+    } catch (e) {}
+    Promise.all(jobs).then(function () {
+      setTimeout(function () { try { global.location.reload(); } catch (e) {} }, 60);
+    });
+  }
+
   async function checkForUpdates(opts) {
     opts = opts || {};
     var manual = !!opts.manual;
@@ -1687,33 +1804,41 @@
         try { statusEl.textContent = text; } catch (e) {}
       }
     }
-    // 手动检查先给出“检查中…”反馈：即使需要等待正在进行的自动检查，界面也不会看起来没反应
     if (manual) setStatus('检查中…');
 
     if (activeTask) {
       if (manual && !activeTaskIsManual) {
-        // 自动检查在飞时用户又点了检查更新：等自动任务结束后再按手动方式检查，
-        // 避免自动检查得到“已是最新/节流/离线”等静默结果时手动点击毫无反馈；
-        // 若自动检查已经弹过确认框或进入更新流程，则不再重复弹窗。
-        var prevResult = null;
-        try { prevResult = await activeTask; } catch (e) { prevResult = null; }
-        if (prevResult && (prevResult.status === 'available' || prevResult.status === 'base' ||
-            prevResult.status === 'updated' || prevResult.status === 'restarting' || prevResult.status === 'cancelled')) {
-          // 不能停在上面为手动点击设置的“检查中…”，按自动任务的结果补上最终状态
-          if (prevResult.status === 'available') setStatus(prevResult.remoteVersion ? ('发现新版本 v' + prevResult.remoteVersion) : '发现新版本');
-          else if (prevResult.status === 'base') setStatus(isNativePlatform() ? '需要更新安装包' : '需要更新应用');
-          else if (prevResult.status === 'updated' || prevResult.status === 'restarting') setStatus('更新完成');
-          else setStatus('已取消');
-          return prevResult;
-        }
-        return checkForUpdates(opts);
+        // 自动检查在飞时用户又点了检查更新：先给出“检查中”界面，等自动任务结束后再按手动方式完整检查一次
+        var waitIndicator = opts.__indicator || showCheckingDialog('检查更新');
+        try { await activeTask; } catch (e) {}
+        return checkForUpdates({
+          manual: true,
+          statusEl: statusEl,
+          signal: opts.signal,
+          __indicator: waitIndicator
+        });
+      }
+      if (opts.__indicator) {
+        try { opts.__indicator.close(); } catch (e) {}
       }
       return activeTask;
     }
 
     activeTaskIsManual = manual;
     var task = (async function () {
+      var indicator = null;
+      function closeIndicator() {
+        if (!indicator) return;
+        var ind = indicator;
+        indicator = null;
+        try { ind.close(); } catch (e) {}
+      }
       try {
+        if (manual) {
+          indicator = opts.__indicator || showCheckingDialog('检查更新');
+          opts.__indicator = null;
+          setStatus('检查中…');
+        }
         if (!manual) {
           if (!getAutoCheckSetting()) return { status: 'disabled' };
           try {
@@ -1746,41 +1871,76 @@
         var state = await ap.getState();
         var kind = classifyVersion(remoteVersion, state, release);
 
-        if (kind === 'none') {
-          setStatus('已是最新版本');
-          if (manual && !statusEl) {
-            await showActionDialog({
-              title: '检查更新',
-              desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
-              confirmText: '知道了',
-              confirmValue: 'ok',
-              cancelValue: 'ok',
-              changelog: {
-                load: loadChangelog,
-                current: state.activeVersion || BUILD_VERSION,
-                latest: release.version,
-                inline: 'current'
-              }
-            });
+        if (!manual) {
+          // 自动检查：无更新静默；有新版本只弹非阻断顶部 toast（恢复旧版自动检查提示），
+          // 点“查看详情”再进入手动检查的统一弹窗。
+          if (kind === 'none') {
+            setStatus('已是最新版本');
+            return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
           }
-          return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
+          if (readLS(LS_DISMISS) === remoteVersion) {
+            return { status: 'dismissed', remoteVersion: remoteVersion };
+          }
+          setStatus(kind === 'base' ? (isNativePlatform() ? '需要更新安装包' : '需要更新应用') : ('发现新版本 v' + remoteVersion));
+          showUpdateToast(remoteVersion);
+          return { status: kind === 'base' ? 'base' : 'available', notified: 'toast', remoteVersion: remoteVersion };
         }
 
-        if (!manual && readLS(LS_DISMISS) === remoteVersion) {
-          return { status: 'dismissed', remoteVersion: remoteVersion };
+        // ── 手动检查：所有结果都用统一弹窗展示（即使传了 statusEl 也弹窗，statusEl 仅作补充状态） ──
+        closeIndicator();
+        if (kind === 'none') {
+          setStatus('已是最新版本');
+          var extraCancelText = '';
+          var extraCancelValue = 'ok';
+          if (isNativePlatform()) {
+            extraCancelText = '重新下载安装包';
+            extraCancelValue = 'redownload';
+          } else {
+            try {
+              if (global.caches && typeof global.caches.keys === 'function') {
+                extraCancelText = '强制刷新缓存';
+                extraCancelValue = 'refresh';
+              }
+            } catch (e) {}
+          }
+          var noneChoice = await showActionDialog({
+            title: '检查更新',
+            desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
+            cancelText: extraCancelText || undefined,
+            cancelValue: extraCancelValue,
+            confirmText: '知道了',
+            confirmValue: 'ok',
+            changelog: {
+              load: loadChangelog,
+              current: state.activeVersion || BUILD_VERSION,
+              latest: release.version,
+              inline: 'current'
+            }
+          });
+          if (noneChoice === 'redownload') {
+            try { openBaseUpdate(release); } catch (e) {}
+          } else if (noneChoice === 'refresh') {
+            forceRefreshPwa();
+          }
+          return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
         }
 
         if (kind === 'base') {
           var nativeBase = isNativePlatform();
           var requiredBase = (release && release.minBase) || release.baseLine;
           setStatus(nativeBase ? '需要更新安装包' : '需要更新应用');
+          var vmeta = await fetchVersionMeta(base, opts.signal);
+          var sizeLine = '';
+          if (vmeta && typeof vmeta.apk_size === 'number' && vmeta.apk_size > 0) {
+            sizeLine = '\n安装包大小：' + formatBytes(vmeta.apk_size);
+          }
           var baseChoice = await showActionDialog({
             title: nativeBase ? '需要更新安装包' : '需要更新应用',
             desc: nativeBase
               ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
-                '，新版本要求：' + requiredBase + '。')
+                '，新版本要求：' + requiredBase + '。' + sizeLine)
               : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前基础版本：' + (state.baseLine || BASE_LINE) +
-                '，新版本要求：' + requiredBase + '。'),
+                '，新版本要求：' + requiredBase + '。' + sizeLine),
             cancelText: '稍后',
             confirmText: '去更新',
             confirmValue: 'update',
@@ -1813,7 +1973,7 @@
 
         // kind === 'hot'
         setStatus('发现新版本 v' + remoteVersion);
-        var manifest = await fetchManifest(release, base, manual ? opts.signal : null);
+        var manifest = await fetchManifest(release, base, opts.signal);
         var localManifest = null;
         try { localManifest = await ap.readLocalManifest(); } catch (e) { localManifest = null; }
         if (localManifest && localManifest.version !== state.activeVersion) localManifest = null;
@@ -1887,6 +2047,7 @@
         var msg = e && e.message ? e.message : String(e);
         setStatus('检查更新失败');
         if (manual) {
+          closeIndicator();
           try {
             await showActionDialog({
               title: '检查更新失败',
@@ -1898,6 +2059,8 @@
           } catch (e2) {}
         }
         return { status: 'error', error: msg };
+      } finally {
+        closeIndicator();
       }
     })();
     // 必须在赋值之后再等待并清理：若任务在第一个 await 之前就同步返回（如节流/关闭自动检查/离线），
