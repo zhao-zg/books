@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "app": "books",
+  "version": "0.8.3",
+  "baseLine": "0.8",
+  "builtAt": "2026-12-26T02:55:20Z",
+  "manifest": {
+    "file": "hot/manifest.json",
+    "sha256": "c25ef8a1c97c783bd8ef12b2240f7a822bbeafa08b33c4f07f9ecc48c9bbc55c",
+    "size": 65589
+  }
+}

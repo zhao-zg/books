@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url=../">
+<title>正在进入新版…</title>
+</head>
+<body>
+<p style="text-align:center;margin-top:40px;font-family:sans-serif;">
+正在进入新版，如未自动跳转请<a id="go" href="../">点此进入</a>。
+</p>
+<script>
+(function () {
+  var target = '../' + (location.search || '') + (location.hash || '');
+  if (location.replace) { location.replace(target); }
+})();
+</script>
+</body>
+</html>

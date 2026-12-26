@@ -1,0 +1,13 @@
+{
+  "sponsor_enabled": true,
+  "usage_stats": {
+    "enabled": true,
+    "endpoint": "https://usage.1189.dpdns.org/v1/report",
+    "endpoints": [
+      "https://usage.1189.dpdns.org/v1/report",
+      "https://usage.zhaozg.dpdns.org/v1/report"
+    ],
+    "interval_days": 1,
+    "timezone_offset": 8
+  }
+}
