@@ -705,48 +705,62 @@ function installDialogHost(choice) {
   const opens = [];
   global.CX = {
     openDialog(o) {
-      const rec = { html: o.html || '', clicked: null };
+      const rec = { html: o.html || '', clicked: null, mask: null, closed: false };
       opens.push(rec);
-      let clickHandler = null;
-      const mask = {
-        addEventListener(type, fn) { if (type === 'click') clickHandler = fn; },
-        querySelector() { return null; }
-      };
-      const html = rec.html;
-      const hasConfirm = /data-hot="confirm"/.test(html);
-      const hasLater = /data-hot="later"/.test(html);
-      const hasExtra = /data-hot="extra"/.test(html);
-      const fire = (act) => {
-        rec.clicked = act;
-        setTimeout(() => {
-          if (!clickHandler) return;
-          clickHandler({ target: { getAttribute(k) { return k === 'data-hot' ? act : null; }, parentNode: null } });
-        }, 0);
-      };
-      if (hasConfirm && !hasLater) {
-        // 仅“知道了”的提示/失败框
-        fire('confirm');
-      } else if (hasConfirm && hasLater) {
-        let act = null;
-        if (typeof choice === 'function') {
-          act = choice(html, opens.length - 1);
-        } else if (choice === 'cancel') {
-          act = 'close';
-        } else if (choice === 'extra' && hasExtra) {
-          act = 'extra';
-        } else if (choice === 'later' && hasLater) {
-          act = 'later';
-        } else if (choice !== 'none') {
-          act = 'confirm';
-        }
-        if (act === 'close') {
-          rec.clicked = 'close';
-          setTimeout(() => { if (typeof o.onClose === 'function') o.onClose(); }, 0);
-        } else if (act) {
-          fire(act);
-        }
+      const listeners = [];
+      let pendingAuto = null;
+      function fireClick(act) {
+        const evt = { target: { getAttribute(k) { return k === 'data-hot' ? act : null; }, parentNode: null } };
+        listeners.slice().forEach((fn) => { try { fn(evt); } catch (e) {} });
       }
-      return { mask, close() {} };
+      function scheduleAuto() {
+        if (pendingAuto) return;
+        pendingAuto = setTimeout(() => {
+          pendingAuto = null;
+          if (rec.clicked) return;
+          const html = rec.html;
+          const hasConfirm = /data-hot="confirm"/.test(html);
+          const hasLater = /data-hot="later"/.test(html);
+          const hasExtra = /data-hot="extra"/.test(html);
+          if (!hasConfirm) return;
+          let act = null;
+          if (!hasLater) {
+            act = 'confirm'; // 仅“知道了”的提示/失败框
+          } else if (typeof choice === 'function') {
+            act = choice(html, opens.indexOf(rec));
+          } else if (choice === 'cancel') {
+            act = 'close';
+          } else if (choice === 'extra' && hasExtra) {
+            act = 'extra';
+          } else if (choice === 'later' && hasLater) {
+            act = 'later';
+          } else if (choice !== 'none') {
+            act = 'confirm';
+          }
+          if (!act) return;
+          rec.clicked = act;
+          if (act === 'close') { if (typeof o.onClose === 'function') o.onClose(); }
+          else fireClick(act);
+        }, 0);
+      }
+      const mask = {
+        get innerHTML() { return rec.html; },
+        set innerHTML(v) { rec.html = String(v || ''); },
+        addEventListener(type, fn) { if (type === 'click') { listeners.push(fn); scheduleAuto(); } },
+        removeEventListener(type, fn) { if (type === 'click') { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } },
+        querySelector() { return null; },
+        get isConnected() { return !rec.closed; }
+      };
+      rec.mask = mask;
+      rec.click = fireClick;
+      return {
+        mask,
+        close() {
+          if (rec.closed) return;
+          rec.closed = true;
+          if (typeof o.onClose === 'function') o.onClose();
+        }
+      };
     }
   };
   return opens;
@@ -1417,5 +1431,159 @@ test('手动检查（PWA）：发布带 minBase 的新基线版本时仍走热�
   } finally {
     global.fetch = origFetch;
     delete global.CX;
+  }
+});
+
+test('检查更新结果复用“检查中”弹框：同一宿主弹框原地更新，不关闭重开', async () => {
+  const html = '<html>new</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.6.8',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = {
+    schema: 1, app: 'sg', version: '0.6.8', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) return { ok: true, status: 200, text: async () => releaseText };
+    if (u.includes('hot/manifest.json')) return { ok: true, status: 200, text: async () => manifestText };
+    return { ok: false, status: 404 };
+  };
+  global.location = { origin: 'https://example.com', reload() {} };
+  const opens = installDialogHost((h) => (/发现新版本/.test(h) && /data-hot="later"/.test(h)) ? 'later' : null);
+  try {
+    const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+    const res = await hot.checkForUpdates({ manual: true, statusEl: { textContent: '' } });
+    assert.strictEqual(res.status, 'available');
+    assert.strictEqual(res.dismissed, true);
+    assert.strictEqual(opens.length, 1, '检查中弹框应原地复用，不能新开第二个宿主弹框');
+    assert.ok(/发现新版本 v0\.6\.8/.test(opens[0].html), '同一弹框内容应更新为发现新版本');
+    assert.ok(/预计下载/.test(opens[0].html));
+    assert.strictEqual(opens[0].clicked, 'later');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+  }
+});
+
+test('弹框复用（DOM）：检查更新原地变为结果弹框，遮罩始终只有一个', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+  const prevDoc = global.document;
+  const prevCX = global.CX;
+  global.document = dom.window.document;
+  delete global.CX;
+  const html = '<html>new</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.6.8',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = {
+    schema: 1, app: 'sg', version: '0.6.8', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) return { ok: true, status: 200, text: async () => releaseText };
+    if (u.includes('hot/manifest.json')) return { ok: true, status: 200, text: async () => manifestText };
+    return { ok: false, status: 404 };
+  };
+  global.location = { origin: 'https://example.com', reload() {} };
+  function waitFor(fn, ms) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      (function tick() {
+        let v = false;
+        try { v = !!fn(); } catch (e) {}
+        if (v) return resolve();
+        if (Date.now() - t0 > ms) return reject(new Error('waitFor timeout'));
+        setTimeout(tick, 10);
+      })();
+    });
+  }
+  try {
+    const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const p = hot.checkForUpdates({ manual: true, statusEl: { textContent: '' } });
+    await waitFor(() => document.querySelector('.hot-mask') && /正在检查更新/.test(document.querySelector('.hot-mask').textContent), 1000);
+    const firstMask = document.querySelector('.hot-mask');
+    await waitFor(() => document.querySelector('.hot-mask') && /发现新版本 v0\.6\.8/.test(document.querySelector('.hot-mask').textContent), 1000);
+    const masks = dom.window.document.querySelectorAll('.hot-mask');
+    assert.strictEqual(masks.length, 1, '检查中到结果应始终只有一个遮罩');
+    assert.strictEqual(masks[0], firstMask, '应复用同一个遮罩节点');
+    masks[0].querySelector('button[data-hot="later"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const res = await p;
+    assert.strictEqual(res.status, 'available');
+    assert.strictEqual(res.dismissed, true);
+    assert.strictEqual(dom.window.document.querySelector('.hot-mask'), null);
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
+    try { dom.window.close(); } catch (e) {}
+  }
+});
+
+test('弹框复用（DOM）：用户提前关掉检查中弹框时，等关闭落地后再开结果弹框', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+  const prevDoc = global.document;
+  const prevCX = global.CX;
+  global.document = dom.window.document;
+  delete global.CX;
+  const html = '<html>new</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.6.8',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = {
+    schema: 1, app: 'sg', version: '0.6.8', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  let resolveRelease;
+  const releasePending = new Promise((r) => { resolveRelease = r; });
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) return releasePending;
+    if (u.includes('hot/manifest.json')) return { ok: true, status: 200, text: async () => manifestText };
+    return { ok: false, status: 404 };
+  };
+  global.location = { origin: 'https://example.com', reload() {} };
+  function waitFor(fn, ms) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      (function tick() {
+        let v = false;
+        try { v = !!fn(); } catch (e) {}
+        if (v) return resolve();
+        if (Date.now() - t0 > ms) return reject(new Error('waitFor timeout'));
+        setTimeout(tick, 10);
+      })();
+    });
+  }
+  try {
+    const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const p = hot.checkForUpdates({ manual: true, statusEl: { textContent: '' } });
+    await waitFor(() => document.querySelector('.hot-mask'), 1000);
+    document.querySelector('.hot-mask button[data-hot="close"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.strictEqual(document.querySelector('.hot-mask'), null, '检查中弹框应已关闭');
+    resolveRelease({ ok: true, status: 200, text: async () => releaseText });
+    await waitFor(() => document.querySelector('.hot-mask') && /发现新版本 v0\.6\.8/.test(document.querySelector('.hot-mask').textContent), 2000);
+    document.querySelector('.hot-mask button[data-hot="later"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const res = await p;
+    assert.strictEqual(res.status, 'available');
+    assert.strictEqual(dom.window.document.querySelector('.hot-mask'), null);
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
+    try { dom.window.close(); } catch (e) {}
   }
 });

@@ -639,36 +639,38 @@
     return openOverlay(html, opts);
   }
 
-  function showActionDialog(o) {
-    // 无 DOM 且无宿主弹窗环境（如 Node 单测）：不渲染界面，按“知道了/取消”默认值返回，避免误触发刷新/更新动作
-    if (typeof document === 'undefined' && !getDialogHost()) {
-      return Promise.resolve(o && o.confirmValue === 'ok' ? 'ok' : (o && o.cancelValue ? o.cancelValue : 'later'));
+  // 构建操作弹框 HTML（新建弹框与“检查中 → 结果”复用同一个弹框共用）
+  function buildActionDialogHtml(o, prefix) {
+    var cls = dialogClassNames(prefix);
+    var clCfg = o.changelog || null;
+    var clBlock = '';
+    if (clCfg) {
+      clBlock = '<div class="hot-cl" data-hot-cl>' +
+        '<div class="hot-cl-head">更新内容</div>' +
+        '<div class="hot-cl-inline" data-hot-cl-inline></div>' +
+        '<div class="hot-cl-loading" data-hot-cl-loading>正在加载更新内容…</div>' +
+        '<button class="hot-cl-hist-link" data-hot="history" type="button" style="display:none;">📖 历史版本 ›</button>' +
+        '</div>';
     }
+    var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
+    var extraText = o.extraText ? '<button class="' + cls.cancel + '" data-hot="extra" type="button">' + escHtml(o.extraText) + '</button>' : '';
+    return '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
+      '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
+      '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
+      '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
+      clBlock +
+      '<div class="' + cls.actions + '">' + cancelText + extraText +
+      '<button class="' + cls.confirm + ' hot-dialog-ok" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
+      '</div></div>';
+  }
+
+  // 把操作弹框内容渲染到已有遮罩上（新建弹框和复用“检查中”弹框都走这里）
+  function mountActionDialog(o, overlay, prefix, registerClose) {
+    var cls = dialogClassNames(prefix);
     return new Promise(function (resolve) {
-      var prefix = detectDialogPrefix();
-      var cls = dialogClassNames(prefix);
       var decided = false;
       var clCfg = o.changelog || null;
-      var clBlock = '';
-      if (clCfg) {
-        clBlock = '<div class="hot-cl" data-hot-cl>' +
-          '<div class="hot-cl-head">更新内容</div>' +
-          '<div class="hot-cl-inline" data-hot-cl-inline></div>' +
-          '<div class="hot-cl-loading" data-hot-cl-loading>正在加载更新内容…</div>' +
-          '<button class="hot-cl-hist-link" data-hot="history" type="button" style="display:none;">📖 历史版本 ›</button>' +
-          '</div>';
-      }
-      var cancelText = o.cancelText ? '<button class="' + cls.cancel + '" data-hot="later" type="button">' + escHtml(o.cancelText) + '</button>' : '';
-      var extraText = o.extraText ? '<button class="' + cls.cancel + '" data-hot="extra" type="button">' + escHtml(o.extraText) + '</button>' : '';
-      var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
-        '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
-        '<div class="' + cls.title + '">' + escHtml(o.title || '') + '</div>' +
-        '<div class="' + cls.desc + '">' + escHtml(o.desc || '') + '</div>' +
-        clBlock +
-        '<div class="' + cls.actions + '">' + cancelText + extraText +
-        '<button class="' + cls.confirm + ' hot-dialog-ok" data-hot="confirm" type="button">' + escHtml(o.confirmText || '确定') + '</button>' +
-        '</div></div>';
-      var overlay;
+      overlay.mask.innerHTML = buildActionDialogHtml(o, prefix);
       var histOverlay = null;
       var clView = null;
       function closeHistory() {
@@ -682,17 +684,15 @@
         decided = true;
         closeHistory();
         resolve(v);
-        overlay.close();
+        try { overlay.close(); } catch (e) {}
       }
-      overlay = openDialogHtml(html, {
-        onClose: function () {
-          if (!decided) {
-            decided = true;
-            closeHistory();
-            resolve(o.cancelValue || 'later');
-          }
-        }
-      }, prefix);
+      function onHostClose() {
+        if (decided) return;
+        decided = true;
+        closeHistory();
+        resolve(o.cancelValue || 'later');
+      }
+      if (typeof registerClose === 'function') registerClose(onHostClose);
       overlay.mask.addEventListener('click', function (e) {
         var btn = findAction(e.target);
         if (!btn) return;
@@ -784,6 +784,24 @@
         });
       }
     });
+  }
+
+  function showActionDialog(o) {
+    // 无 DOM 且无宿主弹窗环境（如 Node 单测）：不渲染界面，按“知道了/取消”默认值返回，避免误触发刷新/更新动作
+    if (typeof document === 'undefined' && !getDialogHost()) {
+      return Promise.resolve(o && o.confirmValue === 'ok' ? 'ok' : (o && o.cancelValue ? o.cancelValue : 'later'));
+    }
+    var prefix = detectDialogPrefix();
+    var html = buildActionDialogHtml(o, prefix);
+    var closeHandler = null;
+    var overlay = openDialogHtml(html, {
+      onClose: function () {
+        var h = closeHandler;
+        closeHandler = null;
+        if (h) { try { h(); } catch (e) {} }
+      }
+    }, prefix);
+    return mountActionDialog(o, overlay, prefix, function (fn) { closeHandler = fn; });
   }
 
   function showProgressOverlay(title, initialText) {
@@ -1769,7 +1787,7 @@
     var prefix = detectDialogPrefix();
     var cls = dialogClassNames(prefix);
     if (typeof document === 'undefined' && !getDialogHost()) {
-      return { close: function () {} };
+      return { close: function () {}, isOpen: function () { return false; } };
     }
     var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
       '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
@@ -1778,18 +1796,32 @@
       '<div class="' + cls.actions + '"><button class="' + cls.confirm + ' hot-dialog-ok" data-hot="close" type="button">知道了</button></div>' +
       '</div>';
     var closed = false;
+    var closeHandler = null;
     var overlay = openDialogHtml(html, {
-      onClose: function () { closed = true; }
+      onClose: function () {
+        closed = true;
+        var h = closeHandler;
+        closeHandler = null;
+        if (h) { try { h(); } catch (e) {} }
+      }
     }, prefix);
-    overlay.mask.addEventListener('click', function (e) {
+    var checkClick = function (e) {
       var btn = findAction(e.target);
       if (btn && btn.getAttribute('data-hot') === 'close') {
         if (closed) return;
         closed = true;
         try { overlay.close(); } catch (e2) {}
       }
-    });
+    };
+    overlay.mask.addEventListener('click', checkClick);
     return {
+      isOpen: function () { return !closed; },
+      // 检查结果直接复用当前弹框：同一个遮罩/宿主弹框原地换内容，不关闭重开（无闪烁、无 history 抖动）
+      reuse: function (o) {
+        if (closed) return showActionDialog(o);
+        try { overlay.mask.removeEventListener('click', checkClick); } catch (e) {}
+        return mountActionDialog(o, overlay, prefix, function (fn) { closeHandler = fn; });
+      },
       close: function () {
         if (closed) return;
         closed = true;
@@ -2052,6 +2084,20 @@
       } catch (e) {}
       return Promise.resolve();
     }
+      // 结果弹框：优先原地复用“检查中”弹框；若用户已手动关掉检查中弹框，则等关闭落地后再开新弹框
+      function askResult(o) {
+        var ind = indicator;
+        indicator = null;
+        if (ind && typeof ind.isOpen === 'function' && ind.isOpen() && typeof ind.reuse === 'function') {
+          return ind.reuse(o);
+        }
+        var wait = Promise.resolve();
+        if (ind) {
+          try { ind.close(); } catch (e) {}
+          try { if (typeof ind.waitClosed === 'function') wait = ind.waitClosed(); } catch (e) {}
+        }
+        return wait.then(function () { return showActionDialog(o); });
+      }
       try {
         if (manual) {
           indicator = opts.__indicator || showCheckingDialog('检查更新');
@@ -2108,7 +2154,6 @@
         }
 
         // ── 手动检查：所有结果都用统一弹窗展示（即使传了 statusEl 也弹窗，statusEl 仅作补充状态） ──
-        await closeIndicator();
         if (kind === 'none') {
           setStatus('已是最新版本');
           var extraCancelText = '';
@@ -2127,7 +2172,7 @@
               }
             } catch (e) {}
           }
-          var noneChoice = await showActionDialog({
+          var noneChoice = await askResult({
             title: '检查更新',
             desc: '当前已是最新版本（v' + (state.activeVersion || BUILD_VERSION) + '）。',
             cancelText: extraCancelText || undefined,
@@ -2161,7 +2206,7 @@
           if (vmeta && typeof vmeta.apk_size === 'number' && vmeta.apk_size > 0) {
             sizeLine = '\n安装包大小：' + formatBytes(vmeta.apk_size);
           }
-          var baseChoice = await showActionDialog({
+          var baseChoice = await askResult({
             title: nativeBase ? '需要更新安装包' : '需要更新应用',
             desc: nativeBase
               ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
@@ -2185,7 +2230,7 @@
           }
           var opened = openBaseUpdate(release);
           if (!opened) {
-            await showActionDialog({
+            await askResult({
               title: nativeBase ? '更新安装包' : '更新应用',
               desc: nativeBase
                 ? '请前往应用商店或发布页面下载安装新版本 v' + remoteVersion + '。'
@@ -2207,7 +2252,7 @@
         var diff = computeDiff(localManifest, manifest, state.activeVersion);
 
         setStatus('发现新版本 v' + remoteVersion);
-        var decision = await showActionDialog({
+        var decision = await askResult({
           title: '发现新版本 v' + remoteVersion,
           desc: '当前版本：v' + (state.activeVersion || BUILD_VERSION) + '\n预计下载：' +
             formatBytes(diff.totalBytes) + '（' + diff.changed.length + ' 个文件）',
@@ -2231,7 +2276,7 @@
         var result = await performUpdate(base, release, manifest, diff, state, opts);
         if (result.status === 'done') {
           setStatus('更新完成');
-          var restartChoice = await showActionDialog({
+          var restartChoice = await askResult({
             title: '更新完成',
             desc: '新版本 v' + remoteVersion + ' 已下载完成，\n重启应用后生效。',
             cancelText: '稍后重启',
@@ -2243,7 +2288,7 @@
             try {
               await ap.activate(release.version);
             } catch (e) {
-              await showActionDialog({
+              await askResult({
                 title: '重启失败',
                 desc: String(e && e.message ? e.message : e),
                 confirmText: '知道了',
@@ -2261,7 +2306,7 @@
           return { status: 'cancelled' };
         }
         setStatus('更新失败');
-        await showActionDialog({
+        await askResult({
           title: '更新失败',
           desc: result.error || '未知错误',
           confirmText: '知道了',
@@ -2274,9 +2319,8 @@
         var msg = e && e.message ? e.message : String(e);
         setStatus('检查更新失败');
         if (manual) {
-          await closeIndicator();
           try {
-            await showActionDialog({
+            await askResult({
               title: '检查更新失败',
               desc: msg,
               confirmText: '知道了',
