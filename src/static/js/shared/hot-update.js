@@ -12,8 +12,7 @@
    *   - 客户端只请求 release.json 判断版本；用户确认后才拉 manifest 与差异文件。
    *   - 原生端（Capacitor）版本号 X.Y.Z：X.Y 为安装包基线，Z 为热更号；
    *     远端基线大于本机基线 → 提示更新安装包；基线相同且 Z 更大 → 热更。
-   *   - PWA 端按版本大小决定是否热更；若本机基础版本低于 release.minBase，
-   *     同样要求更新基础应用（兼容性兜底）。
+   *   - PWA 端没有安装包概念，统一按版本号大小决定是否热更（不受 minBase 影响）。
    */
 
   var VERSION = '2.0.0';
@@ -198,8 +197,9 @@
     var currentVersion = state.activeVersion || BUILD_VERSION;
     var current = parseSemver(currentVersion);
     if (!current) return 'none';
-    if (isBelowMinBase(state, release)) return 'base';
     if (isNativePlatform()) {
+      // minBase 仅用于原生端的兼容性兜底；PWA 没有安装包概念，永远走热更
+      if (isBelowMinBase(state, release)) return 'base';
       var localBase = parseSemver(state.baseLine || BASE_LINE) || parseSemver(baseLineOf(state.baseVersion || BUILD_VERSION));
       var remoteBase = parseSemver(baseLineOf(remoteVersion));
       if (localBase && remoteBase) {

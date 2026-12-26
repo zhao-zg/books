@@ -54,11 +54,14 @@ test('classifyVersion：PWA 全部热更，原生按安装包基线判定', () =
   assert.strictEqual(I.classifyVersion('0.6.7', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
   assert.strictEqual(I.classifyVersion('1.0.0', { activeVersion: '0.6.7', baseLine: '0.6' }), 'hot');
   const relMin = { baseLine: '0.7', minBase: '0.7' };
-  assert.strictEqual(I.classifyVersion('0.7.0', { activeVersion: '0.6.7', baseLine: '0.6' }, relMin), 'base');
+  // PWA 永远走热更，不受 minBase/baseLine 影响（否则 0.7.x PWA 会被 0.8.x 发布误判成“需要更新应用”）
+  assert.strictEqual(I.classifyVersion('0.7.0', { activeVersion: '0.6.7', baseLine: '0.6' }, relMin), 'hot');
+  assert.strictEqual(I.classifyVersion('0.8.1', { activeVersion: '0.7.9', baseLine: '0.7' }, { baseLine: '0.8', minBase: '0.8' }), 'hot');
   assert.strictEqual(I.classifyVersion('0.6.9', { activeVersion: '0.6.7', baseLine: '0.6' }, { baseLine: '0.6', minBase: '0.6' }), 'hot');
 
   global.__CX_HOT__.platform = 'android';
   assert.strictEqual(I.classifyVersion('0.7.0', { activeVersion: '0.6.7', baseLine: '0.6' }), 'base');
+  assert.strictEqual(I.classifyVersion('0.8.1', { activeVersion: '0.7.9', baseLine: '0.7' }, { baseLine: '0.8', minBase: '0.8' }), 'base');
   assert.strictEqual(I.classifyVersion('0.6.8', { activeVersion: '0.6.7', baseLine: '0.6' }), 'hot');
   assert.strictEqual(I.classifyVersion('0.6.7', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
   assert.strictEqual(I.classifyVersion('0.6.6', { activeVersion: '0.6.7', baseLine: '0.6' }), 'none');
@@ -1371,4 +1374,48 @@ test('原生插件契约：HotUpdatePlugin 支持 base/fromBase 与原子目录�
   assert.ok(!/File finalDir = versionDir\(ctx, version\);\s*\n\s*deleteDir\(finalDir\);/.test(src), '不应先递归删除正式目录');
   // cleanup 兜底清理 .trash- 残留
   assert.match(src, /name\.startsWith\("\.trash-"\)/);
+});
+
+test('手动检查（PWA）：发布带 minBase 的新基线版本时仍走热更弹框，不会误入“需要更新应用”（回归）', async () => {
+  const html = '<html>new</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.8.1',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = {
+    schema: 1, app: 'sg', version: '0.8.1', baseLine: '0.8', minBase: '0.8',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  const fetched = [];
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u.includes('hot/release.json')) return { ok: true, status: 200, text: async () => releaseText };
+    if (u.includes('hot/manifest.json')) return { ok: true, status: 200, text: async () => manifestText };
+    return { ok: false, status: 404 };
+  };
+  global.location = { origin: 'https://example.com', reload() {} };
+  const opens = installDialogHost((h) => {
+    // 在“发现新版本”弹框上点“稍后”，避免真的下载
+    if (/发现新版本/.test(h) && /data-hot="later"/.test(h)) return 'later';
+    return null;
+  });
+  try {
+    const hot = loadModule({ platform: 'web', app: 'sg', version: '0.7.9', baseLine: '0.7' });
+    const res = await hot.checkForUpdates({ manual: true, statusEl: { textContent: '' } });
+    assert.strictEqual(res.status, 'available');
+    assert.strictEqual(res.dismissed, true);
+    const hotDialog = opens.find((o) => /发现新版本 v0\.8\.1/.test(o.html));
+    assert.ok(hotDialog, '应展示热更弹框（发现新版本 v0.8.1）');
+    assert.ok(/预计下载/.test(hotDialog.html));
+    assert.ok(!opens.some((o) => /需要更新应用/.test(o.html)), 'PWA 不应出现“需要更新应用”包更弹框');
+    assert.ok(fetched.some((u) => u.includes('hot/manifest.json')), '热更流程应拉取清单计算差异');
+    assert.ok(!fetched.some((u) => u.includes('version.json')), '不应走旧版 PWA 全量缓存流程');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+  }
 });

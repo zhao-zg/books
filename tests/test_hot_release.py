@@ -140,7 +140,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(manifest['version'], '0.6.7')
         self.assertEqual(release['schema'], 1)
         self.assertEqual(release['baseLine'], '0.6')
-        self.assertEqual(release['minBase'], '0.6')
+        # 不输出 minBase：原生包更由 baseLine 判定；旧版 PWA 客户端若读到 minBase > 自身 baseLine 会误判为包更
+        self.assertNotIn('minBase', release)
         self.assertEqual(release['version'], '0.6.7')
         raw = open(os.path.join(out, 'hot', 'manifest.json'), 'rb').read()
         self.assertEqual(release['manifest']['sha256'], hashlib.sha256(raw).hexdigest())

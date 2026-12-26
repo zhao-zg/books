@@ -411,7 +411,6 @@ def build_hot_release(
         'app': ns,
         'version': current,
         'baseLine': line,
-        'minBase': line,
         'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'manifest': {
             'file': manifest_rel,
