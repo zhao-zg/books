@@ -41,7 +41,8 @@
   var AUTO_CHECK_DEFAULT = CFG.autoCheckDefault !== false;
   var CHECK_INTERVAL = positiveInt(CFG.checkIntervalMs, DEFAULT_CHECK_INTERVAL);
   var AUTO_DELAY = positiveInt(CFG.autoDelayMs, 1500);
-  var CONCURRENCY = Math.max(1, Math.min(6, parseInt(CFG.concurrency, 10) || 3));
+  // PWA 走 HTTP/2·HTTP/3 多路复用，小文件多、RTT 高的网络下并发 6 明显快于 3；原生桥接写入保持 3
+  var CONCURRENCY = Math.max(1, Math.min(6, parseInt(CFG.concurrency, 10) || (isNativePlatform() ? 3 : 6)));
   var FETCH_TIMEOUT_MS = positiveInt(CFG.fetchTimeoutMs, FETCH_TIMEOUT);
   var BOOT_SETTLE_MS = positiveInt(CFG.bootSettleMs, 300);
   var BOOT_TIMEOUT_MS = positiveInt(CFG.bootTimeoutMs, 15000);
@@ -137,6 +138,27 @@
   // ---------------------------------------------------------------------------
   // 版本比较
   // ---------------------------------------------------------------------------
+
+  // 本地 Cache Storage 读/哈希/写入并发上限（校验、复用复制、暂存桶切换都走这里）
+  var LOCAL_CONCURRENCY = 6;
+
+  function runPool(items, limit, worker) {
+    var n = items.length;
+    if (!n) return Promise.resolve();
+    var index = 0;
+    var size = Math.min(Math.max(1, limit || 1), n);
+    var workers = [];
+    for (var w = 0; w < size; w++) {
+      workers.push((async function () {
+        while (true) {
+          var idx = index++;
+          if (idx >= n) return;
+          await worker(items[idx], idx);
+        }
+      })());
+    }
+    return Promise.all(workers);
+  }
 
   function parseSemver(v) {
     if (typeof v !== 'string') return null;
@@ -1228,14 +1250,16 @@
           sourceCaches.push(k);
         }
         var target = await global.caches.open(targetName);
+        var sourceCacheObjs = [];
+        for (var c0 = 0; c0 < sourceCaches.length; c0++) {
+          try { sourceCacheObjs.push(await global.caches.open(sourceCaches[c0])); } catch (e) {}
+        }
         var handled = [];
-        for (var j = 0; j < items.length; j++) {
-          var item = items[j];
+        await runPool(items, LOCAL_CONCURRENCY, async function (item) {
           var found = null;
-          for (var c = 0; c < sourceCaches.length && !found; c++) {
+          for (var c = 0; c < sourceCacheObjs.length && !found; c++) {
             try {
-              var cache = await global.caches.open(sourceCaches[c]);
-              var res = await cacheMatchPath(cache, item.path);
+              var res = await cacheMatchPath(sourceCacheObjs[c], item.path);
               if (!res) continue;
               var buf = await res.arrayBuffer();
               var bytes = new Uint8Array(buf);
@@ -1250,7 +1274,7 @@
             await target.put(assetCacheKey(item.path), makeBytesResponse(found.bytes, found.type));
             handled.push(item.path);
           }
-        }
+        });
         return handled;
       },
 
@@ -1266,30 +1290,29 @@
         var stageName = stageBuckets[version] || finalName;
         var stage = await global.caches.open(stageName);
         // 提交前逐文件复核暂存内容，避免写入不完整/损坏的版本（此时尚未触碰正式桶）
+        // 本地读/哈希并发执行：换版本时这里要复核整个清单（几百个文件），串行会卡在“正在提交更新…
         var files = (manifest && manifest.files) || [];
-        for (var i = 0; i < files.length; i++) {
-          var f = files[i];
+        await runPool(files, LOCAL_CONCURRENCY, async function (f) {
           var staged = await cacheMatchPath(stage, f.path);
           if (!staged) throw new Error('暂存文件缺失: ' + f.path);
           var bytes = new Uint8Array(await staged.arrayBuffer());
           if (bytes.length !== f.size) throw new Error('暂存文件大小不符: ' + f.path);
           var hex = await sha256Hex(bytes);
           if (hex !== String(f.sha256 || '').toLowerCase()) throw new Error('暂存文件校验失败: ' + f.path);
-        }
+        });
         var finalCache = stage;
         if (stageName !== finalName) {
           // 独立暂存桶：全部校验通过后才替换正式桶，并把暂存文件切换过去
           try { await global.caches.delete(finalName); } catch (e) {}
           finalCache = await global.caches.open(finalName);
-          for (var j = 0; j < files.length; j++) {
-            var fj = files[j];
+          await runPool(files, LOCAL_CONCURRENCY, async function (fj) {
             var src = await cacheMatchPath(stage, fj.path);
             if (!src) throw new Error('暂存文件缺失: ' + fj.path);
             var buf = new Uint8Array(await src.arrayBuffer());
             var type = 'application/octet-stream';
             try { type = (src.headers && src.headers.get && src.headers.get('content-type')) || type; } catch (e) {}
             await finalCache.put(assetCacheKey(fj.path), makeBytesResponse(buf, type));
-          }
+          });
         }
         await finalCache.put(assetCacheKey('hot/manifest.json'), new Response(JSON.stringify(manifest), {
           headers: { 'Content-Type': 'application/json' }
