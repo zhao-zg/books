@@ -20,6 +20,7 @@
   var FETCH_TIMEOUT = 8000;
   var LS_AUTO = 'hot_auto_check_update';
   var LS_LAST = 'hot_last_check';
+  var LS_BASE_SEEN = 'hot_seen_base_line';
   var LS_DISMISS = 'hot_dismissed_version';
   var HOT_META_CACHE = 'hot-meta';
   var HOT_META_KEY = 'https://hot.local/meta';
@@ -58,6 +59,8 @@
   var autoTimer = null;
   var bootWatch = null;
   var bootFailed = false;
+  // 新安装 APK / 包更后首次启动：本次需忽略自动检查开关与节流做一次更新检查（只提示不静默下载）
+  var startupBasePrompt = false;
 
   // ---------------------------------------------------------------------------
   // 基础工具
@@ -1607,13 +1610,14 @@
     }
   }
 
-  function scheduleAutoCheck(delay) {
+  function scheduleAutoCheck(delay, opts) {
     clearAutoTimer();
     autoTimer = setTimeout(function () {
       autoTimer = null;
-      if (!getAutoCheckSetting()) return;
+      var startup = !!(opts && opts.startupPrompt);
+      if (!startup && !getAutoCheckSetting()) return;
       try {
-        checkForUpdates({ manual: false }).catch(function () {});
+        checkForUpdates(startup ? { manual: false, startupPrompt: true } : { manual: false }).catch(function () {});
       } catch (e) {}
     }, typeof delay === 'number' ? delay : AUTO_DELAY);
   }
@@ -2045,6 +2049,7 @@
   async function checkForUpdates(opts) {
     opts = opts || {};
     var manual = !!opts.manual;
+    var startupPrompt = !!opts.startupPrompt;
     var statusEl = opts.statusEl || null;
     function setStatus(text) {
       if (statusEl) {
@@ -2104,7 +2109,7 @@
           opts.__indicator = null;
           setStatus('检查中…');
         }
-        if (!manual) {
+        if (!manual && !startupPrompt) {
           if (!getAutoCheckSetting()) return { status: 'disabled' };
           try {
             if (typeof global.navigator !== 'undefined' && global.navigator.onLine === false) {
@@ -2136,7 +2141,17 @@
         var state = await ap.getState();
         var kind = classifyVersion(remoteVersion, state, release);
 
-        if (!manual) {
+        if (!manual && startupPrompt) {
+          // 新装 APK / 包更后首启检查：忽略自动检查开关与节流；无更新/已忽略时静默，
+          // 有更新则直接落入下方统一结果弹框流程（立即更新 / 稍后，用户确认后才下载）
+          if (kind === 'none') {
+            setStatus('已是最新版本');
+            return { status: 'up-to-date', remoteVersion: remoteVersion, currentVersion: state.activeVersion };
+          }
+          if (readLS(LS_DISMISS) === remoteVersion) {
+            return { status: 'dismissed', remoteVersion: remoteVersion };
+          }
+        } else if (!manual) {
           // 自动检查：无更新静默；有新版本只弹非阻断顶部 toast（恢复旧版自动检查提示），
           // 点“查看详情”再进入手动检查的统一弹窗。
           // 请求期间用户可能已在设置里关闭「自动检查更新」：关闭后不再提示
@@ -2448,7 +2463,12 @@
     } else {
       setTimeout(markReady, BOOT_SETTLE_MS);
     }
-    if (getAutoCheckSetting()) scheduleAutoCheck(AUTO_DELAY);
+    if (startupBasePrompt) {
+      startupBasePrompt = false;
+      scheduleAutoCheck(AUTO_DELAY, { startupPrompt: true });
+    } else if (getAutoCheckSetting()) {
+      scheduleAutoCheck(AUTO_DELAY);
+    }
   }
 
   async function init() {
@@ -2471,6 +2491,14 @@
         }
         // 已加载新版本脚本，等待应用启动确认；出错/超时则重试或回退
         armBootWatch(ap);
+      }
+      // 新装 APK / 包更后首次启动：baseLine 变化（或首次无记录）则标记一次首启检查
+      if (state && isNativePlatform()) {
+        var curBaseLine = state.baseLine || baseLineOf(state.baseVersion || BUILD_VERSION) || '0';
+        if (curBaseLine && curBaseLine !== '0' && readLS(LS_BASE_SEEN) !== curBaseLine) {
+          writeLS(LS_BASE_SEEN, curBaseLine);
+          startupBasePrompt = true;
+        }
       }
     } catch (e) {}
     if (typeof document !== 'undefined' && document.readyState === 'loading') {

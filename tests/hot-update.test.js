@@ -1587,3 +1587,201 @@ test('弹框复用（DOM）：用户提前关掉检查中弹框时，等关闭�
     try { dom.window.close(); } catch (e) {}
   }
 });
+
+function makeStartupWaitFor() {
+  return function waitFor(fn, ms) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      (function tick() {
+        let v = false;
+        try { v = !!fn(); } catch (e) {}
+        if (v) return resolve();
+        if (Date.now() - t0 > (ms || 800)) return reject(new Error('waitFor timeout'));
+        setTimeout(tick, 10);
+      })();
+    });
+  };
+}
+
+test('新基础包首启检查（原生）：忽略自动检查开关，有更新直接弹确认框；选稍后记录 dismissed', async () => {
+  const html = '<html>new</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.8.3',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = {
+    schema: 1, app: 'sg', version: '0.8.3', baseLine: '0.8',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  let releaseFetches = 0;
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) { releaseFetches++; return { ok: true, status: 200, text: async () => releaseText }; }
+    if (u.includes('hot/manifest.json')) return { ok: true, status: 200, text: async () => manifestText };
+    return { ok: false, status: 404 };
+  };
+  global.Capacitor = {
+    Plugins: {
+      HotUpdate: {
+        getInfo: async () => ({
+          baseVersion: '0.8.0', baseLine: '0.8', activeVersion: '', previousVersion: '',
+          pendingVersion: '', bootPending: false, fromBaseSupported: true
+        }),
+        readLocalManifest: async () => ({}),
+        markBootOk: async () => ({}),
+        cleanup: async () => ({}),
+        rollback: async () => ({}),
+        activate: async () => ({}),
+        discardStage: async () => ({}),
+        beginStage: async () => ({}),
+        writeStageFile: async () => ({}),
+        commit: async () => ({})
+      }
+    }
+  };
+  const waitFor = makeStartupWaitFor();
+  const opens = installDialogHost((h) => (/发现新版本 v0\.8\.3/.test(h) && /data-hot="later"/.test(h)) ? 'later' : null);
+  try {
+    const hot = loadModule({
+      platform: 'android', app: 'sg', version: '0.8.0', baseLine: '0.8',
+      baseUrl: 'https://example.com/', autoCheckDefault: false,
+      autoDelayMs: 10, bootSettleMs: 5, cleanupDelayMs: 10, cleanupRetryMs: 5,
+      fetchTimeoutMs: 2000
+    });
+    global.localStorage.setItem('hot_auto_check_update', '0');
+    global.localStorage.setItem('hot_seen_base_line', '0.7');
+    await hot._internal.init();
+    await waitFor(() => global.localStorage.getItem('hot_dismissed_version') === '0.8.3', 1200);
+    assert.strictEqual(releaseFetches, 1, '即使自动检查关闭也应执行一次首启检查');
+    assert.strictEqual(global.localStorage.getItem('hot_seen_base_line'), '0.8', '应记录已见过的 baseLine');
+    assert.strictEqual(opens.length, 1, '有更新应直接弹出确认框（不额外弹检查中弹框）');
+    assert.ok(/发现新版本 v0\.8\.3/.test(opens[0].html));
+    assert.ok(/立即更新/.test(opens[0].html));
+    assert.ok(!/正在检查更新/.test(opens[0].html), '首启检查不显示“检查中”弹框');
+    assert.strictEqual(opens[0].clicked, 'later');
+  } finally {
+    global.fetch = origFetch;
+    delete global.Capacitor;
+    delete global.CX;
+  }
+});
+
+test('新基础包首启检查（原生）：已是最新时静默（不弹弹框）', async () => {
+  const release = {
+    schema: 1, app: 'sg', version: '0.8.0', baseLine: '0.8',
+    manifest: { file: 'hot/manifest.json', sha256: sha('{}'), size: 2 }
+  };
+  const releaseText = JSON.stringify(release);
+  let releaseFetches = 0;
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) { releaseFetches++; return { ok: true, status: 200, text: async () => releaseText }; }
+    return { ok: false, status: 404 };
+  };
+  global.Capacitor = {
+    Plugins: {
+      HotUpdate: {
+        getInfo: async () => ({
+          baseVersion: '0.8.0', baseLine: '0.8', activeVersion: '', previousVersion: '',
+          pendingVersion: '', bootPending: false, fromBaseSupported: true
+        }),
+        readLocalManifest: async () => ({}),
+        markBootOk: async () => ({}),
+        cleanup: async () => ({}),
+        rollback: async () => ({}),
+        activate: async () => ({}),
+        discardStage: async () => ({})
+      }
+    }
+  };
+  const waitFor = makeStartupWaitFor();
+  const opens = installDialogHost('confirm');
+  try {
+    const hot = loadModule({
+      platform: 'android', app: 'sg', version: '0.8.0', baseLine: '0.8',
+      baseUrl: 'https://example.com/', autoCheckDefault: false,
+      autoDelayMs: 10, bootSettleMs: 5, cleanupDelayMs: 10, cleanupRetryMs: 5,
+      fetchTimeoutMs: 2000
+    });
+    global.localStorage.setItem('hot_auto_check_update', '0');
+    global.localStorage.setItem('hot_seen_base_line', '0.7');
+    await hot._internal.init();
+    await waitFor(() => releaseFetches >= 1, 1200);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(releaseFetches, 1);
+    assert.strictEqual(opens.length, 0, '已是最新时首启检查应静默，不弹任何弹框');
+    assert.strictEqual(global.localStorage.getItem('hot_seen_base_line'), '0.8');
+    assert.strictEqual(global.localStorage.getItem('hot_dismissed_version'), null);
+  } finally {
+    global.fetch = origFetch;
+    delete global.Capacitor;
+    delete global.CX;
+  }
+});
+
+test('新基础包首启检查（原生）：同一基础线再次启动且自动检查关闭时不再请求', async () => {
+  let releaseFetches = 0;
+  const origFetch = global.fetch;
+  global.fetch = async () => { releaseFetches++; return { ok: false, status: 404 }; };
+  global.Capacitor = {
+    Plugins: {
+      HotUpdate: {
+        getInfo: async () => ({
+          baseVersion: '0.8.0', baseLine: '0.8', activeVersion: '', previousVersion: '',
+          pendingVersion: '', bootPending: false, fromBaseSupported: true
+        }),
+        readLocalManifest: async () => ({}),
+        markBootOk: async () => ({}),
+        cleanup: async () => ({}),
+        rollback: async () => ({}),
+        activate: async () => ({}),
+        discardStage: async () => ({})
+      }
+    }
+  };
+  installDialogHost('confirm');
+  try {
+    const hot = loadModule({
+      platform: 'android', app: 'sg', version: '0.8.0', baseLine: '0.8',
+      baseUrl: 'https://example.com/', autoCheckDefault: false,
+      autoDelayMs: 10, bootSettleMs: 5, cleanupDelayMs: 10, cleanupRetryMs: 5,
+      fetchTimeoutMs: 2000
+    });
+    global.localStorage.setItem('hot_auto_check_update', '0');
+    global.localStorage.setItem('hot_seen_base_line', '0.8');
+    await hot._internal.init();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.strictEqual(releaseFetches, 0, '同一基础线且自动检查关闭时不应联网');
+  } finally {
+    global.fetch = origFetch;
+    delete global.Capacitor;
+    delete global.CX;
+  }
+});
+
+test('新基础包首启检查：PWA 不触发该逻辑（仅原生端）', async () => {
+  let releaseFetches = 0;
+  const origFetch = global.fetch;
+  global.fetch = async () => { releaseFetches++; return { ok: false, status: 404 }; };
+  installDialogHost('confirm');
+  try {
+    const hot = loadModule({
+      platform: 'web', app: 'sg', version: '0.8.0', baseLine: '0.8',
+      autoCheckDefault: false, autoDelayMs: 10, bootSettleMs: 5,
+      cleanupDelayMs: 10, cleanupRetryMs: 5, fetchTimeoutMs: 2000
+    });
+    global.location = { origin: 'https://example.com', reload() {} };
+    global.localStorage.setItem('hot_auto_check_update', '0');
+    global.localStorage.setItem('hot_seen_base_line', '0.7');
+    await hot._internal.init();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.strictEqual(releaseFetches, 0, 'PWA 不触发新基础包首启检查');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+  }
+});
