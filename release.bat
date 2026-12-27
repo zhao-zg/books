@@ -27,7 +27,7 @@ set NEW_VERSION=!CURRENT_VERSION!
 echo 将发布当前版本: v!NEW_VERSION!
 echo 如需修改版本号，请先运行:
 echo   python scripts/bump_version.py apk    (提升基础包版本，发布 APK)
-echo   python scripts/bump_version.py hot    (仅热更)
+echo   python scripts/bump_version.py hot    (第三位 +1：同基础线热更，同时构建同名 APK 供旧基础线用户包更)
 echo.
 
 REM 根据当前版本号与最近 APK tag 判定热更还是包更
@@ -43,7 +43,7 @@ echo ✗ 无法判定发布类型，请检查版本号与 git tag 标签
 exit /b 1
 
 :kind_hot
-echo 发布类型: 热更（不创建 tag，推送分支后由 deploy.yml 自动发布）
+echo 发布类型: 热更（同基础线走热更；同时创建并推送 tag v!NEW_VERSION!，由 CI 构建同名 APK 供跨基础线/新装用户）
 if defined LATEST_TAG if not "!LATEST_TAG!"=="-" echo 最近 APK 标签: !LATEST_TAG!
 goto :kind_done
 
@@ -93,7 +93,7 @@ REM 将配置修改和 changelog 公示完毕
 
 REM 最后确认：推送 tag/部署不可撤销
 set CONFIRM_PROMPT=确认发布 v!NEW_VERSION! 吗？(y/n): 
-if /i "!RELEASE_KIND!"=="hot" set CONFIRM_PROMPT=确认发布热更 v!NEW_VERSION! 吗？不创建 tag，推送分支后由 deploy.yml 自动发布 (y/n): 
+if /i "!RELEASE_KIND!"=="hot" set CONFIRM_PROMPT=确认发布热更 v!NEW_VERSION! 吗？将推送分支并创建 tag v!NEW_VERSION!（同基础线走热更 + 构建同名 APK） (y/n): 
 if /i "!RELEASE_KIND!"=="apk" set CONFIRM_PROMPT=确认发布包更 v!NEW_VERSION! 吗？将创建并推送 tag v!NEW_VERSION!，由 CI 构建 APK (y/n): 
 set /p CONFIRM=!CONFIRM_PROMPT!
 if /i not "!CONFIRM!"=="y" (
@@ -151,8 +151,6 @@ if errorlevel 1 (
 )
 echo ✓ 分支已推送
 
-if /i "!RELEASE_KIND!"=="hot" goto :hot_done
-
 echo.
 echo === 创建并推送 APK tag ===
 
@@ -183,13 +181,13 @@ echo ✓ Tag v!NEW_VERSION! 已推送到 GitHub
 
 echo.
 echo ============================================================
-echo ✓ 包更发布完成！
+echo ✓ 发布完成（v!NEW_VERSION!）！
 echo ============================================================
 echo.
 echo GitHub Actions 将自动：
-echo   1. 构建离线版 APK
+echo   1. 构建离线版 APK（v!NEW_VERSION!，内置最新 Web）
 echo   2. 创建 GitHub Release
-echo   3. 上传 APK 到 Release
+echo   3. 上传 APK 到 Release 并重新部署站点更新 version.json
 echo.
 echo 查看构建进度：
 echo https://github.com/zhao-zg/books/actions
@@ -198,18 +196,3 @@ echo.
 pause
 exit /b 0
 
-:hot_done
-echo.
-echo ============================================================
-echo ✓ 热更版本已推送！
-echo ============================================================
-echo.
-echo deploy.yml 将自动构建热更并发布到站点
-echo 不会构建 APK；如需发 APK 请用 bump_version.py apk 提升基础包版本
-echo.
-echo 查看部署进度：
-echo https://github.com/zhao-zg/books/actions
-echo.
-
-pause
-exit /b 0

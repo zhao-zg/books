@@ -5,7 +5,7 @@
 规则（见 docs/hot-update-redesign.md）：
 - 版本号 X.Y.Z：X.Y 为 APK 基础包版本线，Z 为同基础包内的热更号。
 - 最近 APK 标签从 git tag（vX.Y.Z）中取版本号最大者：
-  - 基础包相同且当前 Z 更大 -> hot（热更，不创建 tag）
+  - 基础包相同且当前 Z 更大 -> hot（同基础线走热更；release.bat 仍创建 tag 以同时构建同版本 APK）
   - 基础包提升且当前 Z 为 0 -> apk（包更，创建 tag 触发 CI 构建 APK）
   - 当前版本等于最近标签 -> apk（重发该 APK）
   - 当前版本更旧、或提升基础包但 Z 不为 0 -> 报错
