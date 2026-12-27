@@ -1435,6 +1435,9 @@
         var _isNativeApp=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
         if(!_isNativeApp){
             navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(function(reg){
+                // v3 统一热更：SW 的生效/刷新由 CXHotUpdate 控制；这里不再主动 skipWaiting + controllerchange reload，
+                // 否则每次部署新版本（sw.js 的 BUILD_ID 变化）后打开 PWA 都会被自动重载一次（表现为“打开时闪一下”）
+                if (window.CXHotUpdate) return navigator.serviceWorker.ready;
                 // 主动检查 SW 更新受统一自动检查开关控制；关闭时跳过 reg.update()
                 try {
                     if (window.CXHotUpdate && typeof window.CXHotUpdate.getAutoCheckSetting === 'function') {
@@ -1453,6 +1456,7 @@
             var refreshing=false;
             navigator.serviceWorker.addEventListener('controllerchange',function(){
                 if(refreshing)return;
+                if(window.CXHotUpdate)return; // v3 统一热更负责下载完成后的刷新，避免新 SW 接管时自动 reload 闪屏
                 if(window.__bkUpdateInProgress)return;
                 if(window.__bkSwRefreshing)return;
                 var isNative=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());

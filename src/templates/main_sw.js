@@ -278,8 +278,19 @@ self.addEventListener('install', event => {
         if (hasActive) {
           const existing = await findCompleteBundle();
           if (!existing) {
-            migrated = await migrateLegacyCache();
-            installFailed = !migrated;
+            // v3 统一热更已启用（hot-meta 有 activeVersion）时，应用资源由 hot-app-ver 桶提供，
+            // 不做旧安装包迁移（否则每次部署新版本 SW 都会后台全量下载核心资源）
+            let hotActive = '';
+            try {
+              // 用全局 caches.match 读取，避免 caches.open 创建空的 hot-meta 桶
+              const metaRes = await caches.match(HOT_META_KEY);
+              const meta = (metaRes && typeof metaRes.json === 'function') ? await metaRes.json() : null;
+              if (meta && meta.app && meta.activeVersion) hotActive = 'hot-' + meta.app + '-' + meta.activeVersion;
+            } catch (e) {}
+            if (!hotActive) {
+              migrated = await migrateLegacyCache();
+              installFailed = !migrated;
+            }
           }
         }
       } catch (e) {
