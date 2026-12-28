@@ -290,11 +290,13 @@
     return chars;
   };
 
-  // E7：注册整书名别名（罗马书→45 等，提及即切换上下文，无需后随数字）
-  RefParser.prototype.registerAlias = function (alias, bookIdx) {
+  // E7：注册书卷别名（罗马书→45 等）。mention=false 时只作「后接数字」的
+  // 书卷前缀（供兼作人名/地名的简称如 约翰/雅各/罗马/希伯来/以弗所 使用），
+  // 正文单独提及不切换书卷上下文，避免「约翰说」「在以弗所」串卷。
+  RefParser.prototype.registerAlias = function (alias, bookIdx, mention) {
     alias = String(alias || '');
     if (!alias || this.books[bookIdx] == null) return;
-    this.mention2book[alias] = +bookIdx;
+    if (mention !== false) this.mention2book[alias] = +bookIdx;
     this.abbr2book[alias] = +bookIdx;      // 也进最长优先匹配表
     this.abbrs = Object.keys(this.abbr2book).sort(function (a, b) { return b.length - a.length; });
     this._refCharset = this._buildRefCharset();
@@ -338,6 +340,26 @@
     return curBook === 19 || ctxBook === 19;
   };
 
+  // 单字缩写前一字不在引导词集合时，仅当后随「强引用形态」才接受：
+  // 中文/阿拉伯数字后紧跟阿拉伯节号或「节」（「引自但七25」「所以传十二7」）。
+  // 排除「本书三章」「阿波利亚」这类正文用字——「章」不在此列。
+  RefParser.prototype._strongCitationAfter = function (s, i) {
+    var j = i;
+    if (i >= s.length) return false;
+    if (CN_CHARS.indexOf(s[i]) >= 0) {
+      while (j < s.length && CN_CHARS.indexOf(s[j]) >= 0) j++;
+      var nc = s[j] || '';
+      // 章+节：「十二7」「七25」；或中文节号：「三节」
+      if (nc >= '0' && nc <= '9') return true;
+      return nc === '节';
+    }
+    if (s[i] >= '0' && s[i] <= '9') {
+      while (j < s.length && s[j] >= '0' && s[j] <= '9') j++;
+      return (s[j] || '') === ':';
+    }
+    return false;
+  };
+
   // 词边界：缩写前一个字是汉字且不是引用引导词 → 只是正文用字。
   // 多字缩写（林前/撒上/罗马书…）不受此限。
   RefParser.prototype._matchBook = function (s, i, strict) {
@@ -345,7 +367,7 @@
     for (var k = 0; k < this.abbrs.length; k++) {
       var ab = this.abbrs[k];
       if (s.startsWith(ab, i)) {
-        if (ab.length === 1 && !prevOk) continue;
+        if (ab.length === 1 && !prevOk && !this._strongCitationAfter(s, i + ab.length)) continue;
         return [this.abbr2book[ab], i + ab.length];
       }
     }
@@ -443,6 +465,7 @@
     var part = null;
     var compare = false;
     var parenStart = -1;
+    var parenOpenPos = -1;               // 真实括号 '(' 的位置（区分句首豁免）
     var parenHasRef = false;
     // 括注紧跟在节号之后（「太十三31～32（十七20）」）＝同一引用组的补充，
     // 括注内的裸数字沿用该引用；其余括注（含段首枚举「（2）」）不做无据推断
@@ -459,6 +482,13 @@
     var dropIdx = {};                   // 注N 指针吞掉的锚点引用索引
     var lockBook = !!(opts && opts.lockBook);
     var initBook = curBook, initCh = curCh;
+    // ── 上下文收缩（books 正文口径） ──
+    // curBookAnchor：当前书卷由本段显式书卷锚点/可信书名提及确立（非篇默认）。
+    // weakCtx：篇默认带章号（读经行/推断所得）→ 只采信「与默认同章」的裸引用；
+    // 段落无显式锚点时，自带新章的裸引用（「十二7」）不借默认书卷，直接不识别。
+    var curBookAnchor = false;
+    var weakCtx = !region && !lockBook && ctxChapter != null && ctxChapter > 0;
+    var weakBlocked = false;
 
     function _allInCharset(s) {
       for (var i2 = 0; i2 < s.length; i2++) {
@@ -478,9 +508,18 @@
     }
 
     function _emitVerseRef(book, chapter, v1, v2, p1, p2, lo, hi) {
+      if (weakCtx && !curBookAnchor) {
+        if (weakBlocked || chapter !== ctxChapter) {
+          weakBlocked = true;
+          mode = 'VERSE'; compare = false; fresh = false; refLo = -1;
+          if (lockBook) { curBook = initBook; curCh = initCh; }
+          return false;
+        }
+      }
       res.refs.push(Ref(book, chapter, v1, null, v2, p1, compare, lo, hi, null, p2, parenDepth > 0));
       mode = 'VERSE'; compare = false; fresh = false; refLo = -1;
       if (lockBook) { curBook = initBook; curCh = initCh; }
+      return true;
     }
 
     function close(end) {
@@ -520,14 +559,22 @@
         j = pos - 1;
         while (j >= 0 && text[j] === '\x02') j--;
         if (j >= 0 && ((text[j] >= '0' && text[j] <= '9') || '上下半'.indexOf(text[j]) >= 0)) {
-          parenStack.push({ book: curBook, ch: curCh });
+          parenStack.push({ book: curBook, ch: curCh, anchor: curBookAnchor,
+            hadAnchor: false, anchorBook: null, anchorCh: null, anchorCompare: false,
+            noLeak: true, openPos: parenOpenPos });
+          parenOpenPos = pos;
           parenStart = pos; parenHasRef = false; parenAfterVerse = true; pos++;
           continue;
         }
         // E9：括注开 → 收口 + 存档现场。内容沿用运行书卷/章（books 口径：
-        // 「罗马书（五12~八39）」的括注用罗马书解析；括注内的切换随恢复而丢弃，
-        // 不污染外层），不回落 ctx。
-        parenStack.push({ book: curBook, ch: curCh });
+        // 「罗马书（五12~八39）」的括注用罗马书解析）。
+        // 收缩后：括注内若出现显式书卷锚点（且非「参/见」对照引用），
+        // 收口时把该锚点带出括号（「（创十三15~16）这是重复在十二7」）；
+        // 其余情况仍恢复外层现场。
+        parenStack.push({ book: curBook, ch: curCh, anchor: curBookAnchor,
+          hadAnchor: false, anchorBook: null, anchorCh: null, anchorCompare: false,
+          noLeak: false, openPos: parenOpenPos });
+        parenOpenPos = pos;
         close(pos);
         anchor = false; refLo = -1;
         parenStart = pos; parenHasRef = false; parenAfterVerse = false;
@@ -545,6 +592,7 @@
         }
         curCh2 = null;
         anchor = false; refLo = -1;
+        compare = false;
         parenStart = pos;                 // 裸章豁免起点（正版口径）
         parenHasRef = false;
         parenAfterVerse = false;
@@ -555,14 +603,25 @@
       // ── 句读 / 括号闭边界 ──
       if ('，、；：！？“”‘’\u0002\u0003'.indexOf(ch0) >= 0) {
         close(pos);
+        compare = false;
         pos++;
         if (ch0 === '\u0002') {
           if (parenDepth > 0) parenDepth--;
           parenStart = -1;
-          if (parenStack.length) {        // E9：恢复括号前现场
+          if (parenStack.length) {        // E9：恢复括号前现场 / 带出显式锚点
             var saved = parenStack.pop();
-            curBook = saved.book; curCh = saved.ch;
+            parenOpenPos = saved.openPos;
+            if (saved.hadAnchor && !saved.anchorCompare && !saved.noLeak && !lockBook) {
+              curBook = saved.anchorBook;
+              curCh = saved.anchorCh;
+              curBookAnchor = true;
+            } else {
+              curBook = saved.book; curCh = saved.ch;
+              curBookAnchor = saved.anchor;
+            }
             anchor = false; refLo = -1;
+          } else {
+            parenOpenPos = -1;
           }
           parenHasRef = false;
           parenAfterVerse = false;
@@ -570,10 +629,19 @@
         continue;
       }
 
-      // ── 参/见 = 对照参考标志（作用于下一引用） ──
+      // ── 参/见 = 对照参考标志（作用于紧随其后的引用） ──
+      // 仅当后面确实像引用时才置位，避免正文「看见/参加…」把整段标成对照引用
+      // （这会让括号内的显式书卷锚点被误判为不可外传）。
       if (ch0 === '参' || ch0 === '见') {
         close(pos);
-        compare = true;
+        var _pnext = pos + 1;
+        if (_pnext < n && '阅看'.indexOf(text[_pnext]) >= 0) _pnext++;
+        while (_pnext < n && ' \u3000'.indexOf(text[_pnext]) >= 0) _pnext++;
+        var _nc = text[_pnext] || '';
+        if (_nc && (_nc === '\x01' || _nc === '第' || this._strongCitationAfter(text, _pnext)
+            || this._matchBook(text, _pnext, true))) {
+          compare = true;
+        }
         pos++;
         if (pos < n && '阅看'.indexOf(text[pos]) >= 0) pos++;
         continue;
@@ -664,14 +732,22 @@
         if (this._looksLikeNumberStart(text, np, nb, this.singleChapter)) {
           close(pos);
           curBook = nb; curCh = null; curCh2 = null;
+          curBookAnchor = true;
+          if (parenStack.length) {
+            var _fr = parenStack[parenStack.length - 1];
+            _fr.hadAnchor = true; _fr.anchorBook = nb; _fr.anchorCh = null;
+            _fr.anchorCompare = compare;
+          }
           anchor = true; anchorPos = np; anchorLo = pos; refLo = pos; fresh = true;
           if (parenStart >= 0) parenHasRef = true;
           pos = np;
           continue;
         }
-        // E7：整书名提及（后不接数字）→ 切换书卷上下文，不设锚
+        // E7：整书名提及（后不接数字）→ 切换书卷上下文，不设锚。
+        // 只有可信书名才注册为 mention；切换时清空旧章号。
         if (this.mention2book[this._aliasAt(text, pos, np)] != null && !lockBook) {
-          curBook = nb;
+          curBook = nb; curCh = null; curCh2 = null;
+          curBookAnchor = true;
           if (parenStart >= 0) parenHasRef = true;
         }
         pos = np;
@@ -710,14 +786,16 @@
               && !(_pm && _MODIFIER_PREV.indexOf(_pm) >= 0)) {
             var _vlo = refLo >= 0 ? refLo : start;
             if (vt.range) {
-              _emitVerseRef(vBook, vCh, vt.v1, vt.v2, vt.part, vt.part2, _vlo, vt.end);
-              res.refs[res.refs.length - 1].jie = true;
+              if (_emitVerseRef(vBook, vCh, vt.v1, vt.v2, vt.part, vt.part2, _vlo, vt.end)) {
+                res.refs[res.refs.length - 1].jie = true;
+              }
             } else {
               // 列表（「三十五、三十六节」）：各节同区间，由桥接层合并为单一 span
               for (vi = 0; vi < vt.verses.length; vi++) {
-                _emitVerseRef(vBook, vCh, vt.verses[vi], null, null, null,
-                              _vlo, vt.end);
-                res.refs[res.refs.length - 1].jie = true;
+                if (_emitVerseRef(vBook, vCh, vt.verses[vi], null, null, null,
+                                  _vlo, vt.end)) {
+                  res.refs[res.refs.length - 1].jie = true;
+                }
               }
               refLo = -1;
             }
@@ -758,16 +836,22 @@
           // 篇题后缀（见下）
         } else if ((nxt >= '0' && nxt <= '9') || '～~-至到'.indexOf(nxt) >= 0) {
           // 节号/章范围证实
-        } else if ('；。）'.indexOf(nxt) >= 0 && start === parenStart + 1) {
-          // 括注开头裸章（「（四四；）」）
+        } else if ('；。）'.indexOf(nxt) >= 0
+                   && parenOpenPos >= 0 && start === parenOpenPos + 1) {
+          // 括注开头裸章（「（四四；）」）；段首/句首不算豁免
         } else if (CN_CLASSIFIERS.indexOf(nxt) >= 0
-                   || (!region && start !== anchorPos && start !== parenStart + 1)) {
+                   || (!region && start !== anchorPos
+                       && !(parenOpenPos >= 0 && start === parenOpenPos + 1))) {
           pos = rdcn[1]; // 已读，跳过（丢弃正文计数）
           continue;
         }
         close(start);
         curCh2 = null;
         curCh = chv;
+        if (parenStack.length) {
+          var _fc = parenStack[parenStack.length - 1];
+          if (_fc.hadAnchor && _fc.anchorBook === curBook) _fc.anchorCh = curCh;
+        }
         mode = 'CH'; fresh = true; chViaZhang = _viaZhang;
         refLo = prevLo >= 0 ? prevLo : start;
         // 章范围：「九～十」「撒上十六～撒下二四」
@@ -815,6 +899,10 @@
         if (anchor && anchorPos === start && pos < n && text[pos] === ':') {
           close(start);
           curCh = v; mode = 'CH'; fresh = true; chViaZhang = false;
+          if (parenStack.length) {
+            var _fa = parenStack[parenStack.length - 1];
+            if (_fa.hadAnchor && _fa.anchorBook === curBook) _fa.anchorCh = curCh;
+          }
           refLo = refLo >= 0 ? refLo : start;
           pos++;
           var rdc = this._readAscii(text, pos);
@@ -890,9 +978,10 @@
               // 列表整体一个「节」收尾：各节同区间，桥接层合并为单一 span
               var _lo0 = refLo >= 0 ? refLo : start;
               for (vi = 0; vi < _lv.length; vi++) {
-                _emitVerseRef(curBook, curCh, _lv[vi], null, null, null,
-                              _lo0, _lp + 1);
-                res.refs[res.refs.length - 1].jie = true;
+                if (_emitVerseRef(curBook, curCh, _lv[vi], null, null, null,
+                                  _lo0, _lp + 1)) {
+                  res.refs[res.refs.length - 1].jie = true;
+                }
               }
               refLo = -1;
               if (parenStart >= 0) parenHasRef = true;
@@ -938,12 +1027,14 @@
           else { refLo = -1; continue; }
         }
         var _lo = refLo >= 0 ? refLo : start;
-        _emitVerseRef(curBook, chapter, v, v2 == null ? null : v2, suf, suf2,
+        var _emitted = _emitVerseRef(curBook, chapter, v, v2 == null ? null : v2, suf, suf2,
                       _lo, pos);
-        res.refs[res.refs.length - 1].jie = _jie;   // 裸节标记（span 合并用）
+        if (_emitted) {
+          res.refs[res.refs.length - 1].jie = _jie;   // 裸节标记（span 合并用）
+        }
         if (parenStart >= 0) parenHasRef = true;
         // 跨章节区间须写进同一条 Ref（chapter2）
-        if (chapter2 != null && res.refs.length) {
+        if (_emitted && chapter2 != null && res.refs.length) {
           var _lr = res.refs[res.refs.length - 1];
           _lr.chapter2 = chapter2;
           _lr.part2 = suf2 || _lr.part2;

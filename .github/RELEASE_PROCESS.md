@@ -49,16 +49,19 @@ AIGC:
 ### 1️⃣ 本地发布（推荐）
 
 ```bash
-# 先递增版本号（包更用 apk，热更用 hot）
-python scripts/bump_version.py apk
-
-# 运行发布脚本
+# 运行发布脚本，按提示选择发布方式（1/2 会调用 scripts/bump_version.py 递增版本号；3 不改版本号，直接发布当前版本）
+#   1. 热更（第三段 +1）  2. 包更（第二段 +1、第三段归 0）
 .\release.bat
 
-# 根据当前版本号与最近 APK tag 自动判定热更/包更，确认后会自动：
-# - 校验并提交当前版本号（app_config.json）
-# - 热更：推送分支，不创建 tag，deploy.yml 自动发布
-# - 包更：创建并推送 git tag，CI 构建 APK
+# 随后会自动：
+# - 根据版本号与最近 APK tag 判定热更/包更
+# - 校验并提交当前版本号（app_config.json）与 changelog
+# - 推送分支，并创建、推送 tag vX.Y.Z（热更也会打 tag，由 CI 构建同名 APK 供跨基础线/新装用户包更）
+# - 分支推送触发 deploy.yml 构建并发布站点（含 output/hot/），tag 触发 Android CI 构建签名 APK
+
+# 也可单独递增版本号（供分步/脚本使用，之后在 release.bat 中选 3 发布当前版本）：
+# python scripts/bump_version.py hot   # 热更：第三段 +1
+# python scripts/bump_version.py apk   # 包更：第二段 +1，第三段归 0
 ```
 
 ### 2️⃣ GitHub Actions 自动构建
@@ -141,15 +144,14 @@ npm run android:dev
 ### 快速发布
 
 ```bash
-# 1. 递增版本号（二选一）
-python scripts/bump_version.py hot   # 热更：第三段 +1
-python scripts/bump_version.py apk   # 包更：第二段 +1，第三段归 0
-
-# 2. 运行发布脚本（自动判定热更/包更，提交版本文件与 changelog 并推送分支）
+# 1. 运行发布脚本，按提示选择 1 热更 / 2 包更 / 3 不改版本号
+#    （选 1/2 时脚本自动调用 scripts/bump_version.py 递增版本号）
 .\release.bat
 
-# 热更：只推送分支，不创建 tag，deploy.yml 自动构建并发布站点
-# 包更：创建并推送 tag，CI 构建 APK
+# 2. 提交版本文件与 changelog 并推送分支（自动判定热更/包更）
+# 热更与包更都会创建并推送 tag vX.Y.Z：
+# 分支推送触发 deploy.yml 构建并发布站点热更清单
+# tag 触发 CI 构建同名 APK（热更版本供跨基础线/新装用户一步包更到最新）
 
 # 3. 等待 GitHub Actions 完成
 ```
@@ -210,3 +212,5 @@ A: 解压 APK 查看 `assets/output/js/app-update/` 目录下的 JS 文件，应
       npx javascript-obfuscator "$f" --output "$f" ...
     done
 ```
+
+> AI生成

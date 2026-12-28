@@ -60,6 +60,19 @@
 
   var _sortedFullNames = Object.keys(FULL_BOOK_MAP).sort(function (a, b) { return b.length - a.length; });
 
+  // 兼作人名/地名/普通词的「简称别名」：只允许「后接数字」时作为书卷前缀
+  // （来十一1 / 罗十二章 / 以弗所四章），正文单独提及不切换书卷上下文，
+  // 避免「约翰说」「雅各」「在以弗所」「希伯来人」把后续裸引用串到别的书。
+  var AMBIGUOUS_ALIASES = {
+    '马太': 1, '马可': 1, '路加': 1, '约翰': 1, '雅各': 1,
+    '行传': 1, '哀歌': 1, '罗马': 1, '希伯来': 1, '出埃及': 1,
+    '但以理': 1, '以西结': 1, '以赛亚': 1, '耶利米': 1,
+    '何西阿': 1, '阿摩司': 1, '俄巴底亚': 1, '约拿': 1, '弥迦': 1,
+    '那鸿': 1, '哈巴谷': 1, '西番雅': 1, '哈该': 1, '撒迦利亚': 1,
+    '玛拉基': 1,
+    '腓立比': 1, '以弗所': 1, '歌罗西': 1, '加拉太': 1
+  };
+
   // ── 解析器实例（惰性初始化；meta 缺失时为 null → 严格纯文本） ──────────
   var _parserInst = null;
   function _parser() {
@@ -75,7 +88,7 @@
             var fn = _sortedFullNames[i];
             if (fn.length >= 2) {
               var idx = p.bookIdx(FULL_BOOK_MAP[fn]);
-              if (idx != null) p.registerAlias(fn, idx);
+              if (idx != null) p.registerAlias(fn, idx, !AMBIGUOUS_ALIASES[fn]);
             }
           }
           _parserInst = p;
@@ -353,7 +366,7 @@
     for (var i = 0; i < _sortedFullNames.length; i++) {
       var fn = _sortedFullNames[i], ab = FULL_BOOK_MAP[fn];
       if (!ab || seen[ab]) continue;
-      if (fn.length >= 2 && core.indexOf(fn) !== -1) { seen[ab] = true; set.push(ab); }
+      if (fn.length >= 2 && !AMBIGUOUS_ALIASES[fn] && core.indexOf(fn) !== -1) { seen[ab] = true; set.push(ab); }
     }
     for (var ab2 in _ABBR_SET) {
       if (seen[ab2]) continue;
@@ -430,24 +443,30 @@
         }
         if (seg) {
           var rn = normalizeBookNames(seg);
+          // 只在「引用表达式」里认书卷：先剥掉引号内的经文正文（其中的人名/地名
+          // 如 撒冷/希伯来/亚伯 会被误当书卷），避免把单卷读经行误判成多卷。
+          var cite = rn.replace(/[“「『][^”」』]*[”」』]/g, ' ');
+          var qpos = cite.search(/[“「『"]/);
+          if (qpos >= 0) cite = cite.slice(0, qpos);
           var RB_RE = /[创出利民申书士得撒王代拉尼斯伯诗箴传歌赛耶哀结但何珥摩俄拿弥鸿哈番该亚雅玛太可路约徒罗林加弗腓西帖提门多彼犹启来](?:前|后|上|下|壹|贰|叁)?/g;
           var rbm, bookSet = {};
-          while ((rbm = RB_RE.exec(rn)) !== null) bookSet[rbm[0]] = true;
+          while ((rbm = RB_RE.exec(cite)) !== null) bookSet[rbm[0]] = true;
           var books = Object.keys(bookSet);
           if (books.length === 1) {
+            var chM = null, _chSrc = null;
             var CH_RE = new RegExp('(' + books[0] + ')([一二三四五六七八九十百〇○]+|[0-9]+)', 'g');
-            var chM = CH_RE.exec(rn);
-            while (chM) {
-              var c2 = cnToInt(chM[2]);
-              if (c2 > 0 && c2 <= 150) return books[0] + c2;
-              chM = CH_RE.exec(rn);
+            var _cm = CH_RE.exec(cite);
+            while (_cm) {
+              var c2 = cnToInt(_cm[2]);
+              if (c2 > 0 && c2 <= 150) { chM = _cm; _chSrc = c2; break; }
+              _cm = CH_RE.exec(cite);
             }
+            // 只有「书名即卷」且读经行与书名同卷时才采信读经行给的章号；
+            // 书名不含卷的合集/课程/福音类，读经行只是一段引文，不能当全篇默认
+            //（否则「十五节」在合集篇章里会被错配到读经卷）。
+            if (chM && titleBooks.indexOf(books[0]) >= 0) return books[0] + _chSrc;
           }
-          if (!titleBooks.length) {
-            for (var bi = 0; bi < books.length; bi++) {
-              if (whitelist.indexOf(books[bi]) === -1) whitelist.push(books[bi]);
-            }
-          }
+          // 读经行不再单独作为正文首引用的白名单；仅书名卷（titleBooks）可信。
           scanFrom = Math.min(segEndAbs, head.length);
         } else {
           scanFrom = segEndAbs;

@@ -46,7 +46,7 @@ AIGC:
 
 ## RELEASE FLOW
 ```
-python scripts/bump_version.py hot|apk → .\release.bat（自动判定热更/包更：热更 push 分支，包更创建 tag）
+.\release.bat（按提示选择 1 热更 / 2 包更 / 3 不改版本号，1/2 自动调用 scripts/bump_version.py 递增版本；自动判定热更/包更，两者都 push 分支并创建 tag；热更 tag 同时由 CI 构建同名 APK）
 → android-release-offline.yml:
     python main.py → 混淆 JS 子文件 (javascript-obfuscator) → cap sync → gradlew assembleRelease → sign → Release
 ```
@@ -62,3 +62,5 @@ python scripts/bump_version.py hot|apk → .\release.bat（自动判定热更/�
 - **禁止本地运行 JS 混淆/加密**：混淆只在 `android-release-offline.yml` CI 中执行
 - **禁止手动创建 tag**（绕过 `release.bat`）：会跳过版本校验/提交与 changelog 检查
 - **禁止修改 workflow 中的签名密钥变量名**：与 repo Secrets 强绑定
+
+> AI生成

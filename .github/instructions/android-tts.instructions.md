@@ -57,4 +57,6 @@ npx cap open android  # 在 Android Studio 打开
 ## 签名与发布
 
 密钥配置存于 GitHub Secrets，见 [.github/RELEASE_PROCESS.md](../RELEASE_PROCESS.md)。
-本地不持有 keystore 时，包更只能通过 `.\release.bat` 创建并推送 tag 触发 CI 签名构建（热更只推送分支，不会构建 APK）。
+本地不持有 keystore 时，APK 只能通过 `.\release.bat` 创建并推送 tag 触发 CI 签名构建（热更与包更都会创建并推送 tag：热更 tag 构建同名 APK 供跨基础线/新装用户包更，包更 tag 构建新基础线 APK）。
+
+> AI生成
