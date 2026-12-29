@@ -121,8 +121,12 @@ jobs:
   dev-apk:
     name: 安装包开发版（dev 预发布）
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'web' }}
+    # 被调用的可复用工作流声明了 contents/deployments/actions: write，
+    # 调用方必须同时授予这三项，否则整条工作流会在启动前直接 startup_failure
     permissions:
       contents: write
+      actions: write
+      deployments: write
     uses: ./.github/workflows/android-release-offline.yml
     with:
       dev_build: true
