@@ -48,6 +48,8 @@
     var SCAN_EMPTY_DEGRADE_THRESHOLD = 2; // P2：连续空轮阈值 → 降级提示
     var _scanTimer = null;           // 重试/周期重扫定时器
     var _scanFastRetries = 0;        // 当前连续快速重试次数
+    var _degradeNotified = false;    // 本轮降级提示是否已弹（避免每隔 5s 重复 toast）
+    var _discoveryFailNotified = false; // 自动发现启动失败提示是否已弹
 
     var panelEl = null;
     var logArea = null;
@@ -71,6 +73,14 @@
         if (!panelEl) return;
         var info = state.serverInfo || {};
         var running = state.serverRunning;
+        var nativeSync = !!(win.BK && win.BK.LanSync && win.BK.LanSync.isAvailable && win.BK.LanSync.isAvailable());
+        var isHttpsPage = false;
+        try { isHttpsPage = win.location && win.location.protocol === 'https:'; } catch (e) {}
+        var tipText = nativeSync
+            ? '两台设备连接同一个 WiFi 后，即可互相传输书籍与阅读进度。'
+            : (isHttpsPage
+                ? '当前为 HTTPS 网页版：请用下方「扫码直连」在两台设备间直接互传（浏览器会拦截到局域网 HTTP 地址的连接）。'
+                : '当前为浏览器版：请让另一台设备（APK）开启「本机同步」后手动输入其地址连接，或使用下方「扫码直连」在两台设备间直接互传。');
 
         var devicesHtml = state.devices.map(function (d) {
             return '<div class="lan-sync-device" data-ip="' + _esc(d.ip) + '" data-port="' + d.port + '">' +
@@ -98,6 +108,19 @@
         // PWA↔PWA 区域
         var wrtcHtml = _renderWrtcSection();
 
+        // HTTPS 网页版无法直连局域网 HTTP（混合内容拦截）：直接隐藏无效的输入/扫码控件，避免死路操作
+        var httpDirectUsable = nativeSync || !isHttpsPage;
+        var directConnectHtml = httpDirectUsable
+            ? '      <div class="lan-sync-section-title">找到设备后，点「发送」</div>' +
+              '      <div class="lan-sync-manual">' +
+              '        <input type="text" class="lan-sync-input-ip" placeholder="输入对方 IP，如 192.168.1.5" />' +
+              '        <button class="lan-sync-btn-connect">连接</button>' +
+              '        <button class="lan-sync-btn-scan-connect">扫码</button>' +
+              '      </div>' +
+              '      <div class="lan-sync-devices">' + devicesHtml + '</div>'
+            : '      <div class="lan-sync-section-title">HTTP 直连（当前不可用）</div>' +
+              '      <div class="lan-sync-no-device-hint">当前为 HTTPS 网页，浏览器会拦截到局域网 HTTP 地址的连接；请使用下方「扫码直连」在两台设备间互传</div>';
+
         // 本机地址信息（IP:端口）——补全卡片信息，PWA 端无服务时显示占位
         var selfAddrHtml = info.ipAddress
             ? '<div class="lan-sync-self-addr">本机地址 <span class="lan-sync-self-addr-val">' + _esc(info.ipAddress) + ':' + _esc(info.port || '18080') + '</span></div>'
@@ -115,7 +138,7 @@
             '    <span class="lan-sync-title">局域网同步</span>' +
             '  </div>' +
             '  <div class="lan-sync-body">' +
-            '    <div class="lan-sync-tip">两台设备连接同一个 WiFi 后，即可互相传输书籍与阅读进度。</div>' +
+            '    <div class="lan-sync-tip">' + _esc(tipText) + '</div>' +
             '    <div class="lan-sync-section">' +
             '      <div class="lan-sync-card">' +
             (running
@@ -131,26 +154,20 @@
                   '</div>' +
                   selfAddrHtml
                 : '<div class="lan-sync-status-text">' +
-                  '  <div class="lan-sync-status-title">本机同步服务未开启</div>' +
-                  '  <div class="lan-sync-status-desc">开启后才能被其他设备发现和连接</div>' +
+                  '  <div class="lan-sync-status-title">' + (nativeSync ? '本机同步服务未开启' : '浏览器版无需开启本机服务') + '</div>' +
+                  '  <div class="lan-sync-status-desc">' + (nativeSync ? '开启后才能被其他设备发现和连接' : '请让其他设备（APK）开启「本机同步」后手动输入其地址连接，或使用下方「扫码直连」互传') + '</div>' +
                   '</div>' +
-                  '<button class="lan-sync-btn-start">开启本机同步</button>') +
+                  (nativeSync ? '<button class="lan-sync-btn-start">开启本机同步</button>' : '')) +
             '      </div>' +
             '    </div>' +
             '    <div class="lan-sync-section">' +
-            '      <div class="lan-sync-section-title">找到设备后，点「发送」</div>' +
-            '      <div class="lan-sync-manual">' +
-            '        <input type="text" class="lan-sync-input-ip" placeholder="输入对方 IP，如 192.168.1.5" />' +
-            '        <button class="lan-sync-btn-connect">连接</button>' +
-            '        <button class="lan-sync-btn-scan-connect">扫码</button>' +
-            '      </div>' +
-            '      <div class="lan-sync-devices">' + devicesHtml + '</div>' +
+            directConnectHtml +
             '    </div>' +
             (wrtcHtml ? '    <div class="lan-sync-section">' +
-            '      <div class="lan-sync-section-title">扫码直连（浏览器间）</div>' +
+            '      <div class="lan-sync-section-title">扫码直连（无需服务端）</div>' +
             '      <div class="lan-sync-wrtc">' + wrtcHtml + '</div>' +
             '    </div>' : '') +
-            '    <div class="lan-sync-section lan-sync-section-hideable">' +
+            '    <div class="lan-sync-section">' +
             '      <div class="lan-sync-section-title">传输日志</div>' +
             '      <div class="lan-sync-log">' + logsHtml + '</div>' +
             '    </div>' +
@@ -179,32 +196,52 @@
             return '<div class="lan-sync-wrtc-unsupported">当前环境不支持 WebRTC（需 HTTPS）</div>';
         }
 
-        // 已连接
+        // 已连接：一步完成发送（不再先弹内容选择框，按内容分按钮）
         if (wrtc.connected) {
             return '<div class="lan-sync-wrtc-connected">' +
                 '<div class="lan-sync-wrtc-status">● 已连接' + (wrtc.isInitiator ? '（发起方）' : '（应答方）') + '</div>' +
                 '<div class="lan-sync-wrtc-actions">' +
+                '<button class="lan-sync-wrtc-push" data-mode="data">发送进度</button>' +
+                '<button class="lan-sync-wrtc-push" data-mode="full">发送全部</button>' +
                 '<button class="lan-sync-wrtc-pull">拉取</button>' +
-                '<button class="lan-sync-wrtc-push">推送</button>' +
                 '<button class="lan-sync-wrtc-close">断开</button>' +
                 '</div></div>';
         }
 
-        // 等待 answer（发起方已创建 offer）
-        if (wrtc.offerText && !wrtc.answerText) {
-            var UI = win.BK && win.BK.LanSyncWebRTCUI;
-            var qrHtml = UI ? UI.renderSignalQr(wrtc.offerText, '请对方扫码后，再扫码获取应答') : '';
-            return qrHtml +
+        var UI = win.BK && win.BK.LanSyncWebRTCUI;
+
+        // 应答方：已生成 answer → 展示应答二维码，供发起方「扫码获取应答」
+        if (wrtc.answerText && !wrtc.isInitiator) {
+            var answerQr = UI ? UI.renderSignalQr(wrtc.answerText, '请对方用「扫码获取应答」扫此码') : '';
+            return answerQr +
                 '<div class="lan-sync-wrtc-actions">' +
-                '<button class="lan-sync-wrtc-scan-answer">扫码获取应答</button>' +
                 '<button class="lan-sync-wrtc-close">取消</button>' +
                 '</div>';
         }
 
-        // 等待 offer（应答方扫码）
+        // 发起方：已接受 answer，等待 DataChannel 打开
+        if (wrtc.answerText && wrtc.isInitiator) {
+            return '<div class="lan-sync-wrtc-scanning">应答已接受，正在建立直连...</div>' +
+                '<div class="lan-sync-wrtc-actions">' +
+                '<button class="lan-sync-wrtc-close">取消</button>' +
+                '</div>';
+        }
+
+        // 扫码中（应答方扫 offer / 发起方扫 answer）
         if (wrtc.scanning) {
             return '<div class="lan-sync-wrtc-scanning">正在扫码...</div>' +
                 '<div class="lan-sync-wrtc-actions">' +
+                '<button class="lan-sync-wrtc-close">取消</button>' +
+                '</div>';
+        }
+
+        // 等待 answer（发起方已创建/自动生成 offer）
+        if (wrtc.offerText) {
+            var qrHtml = UI ? UI.renderSignalQr(wrtc.offerText, '让对方用「扫码连接」扫此码；扫完后你点「扫应答码」') : '';
+            return qrHtml +
+                '<div class="lan-sync-wrtc-actions">' +
+                '<button class="lan-sync-wrtc-scan-answer">扫应答码</button>' +
+                '<button class="lan-sync-wrtc-scan-offer">扫对方的码</button>' +
                 '<button class="lan-sync-wrtc-close">取消</button>' +
                 '</div>';
         }
@@ -219,21 +256,26 @@
 
     // ── PWA↔PWA 事件处理 ─────────────────────────
 
-    function _handleWrtcCreate() {
+    function _handleWrtcCreate(silent) {
         var RTC = win.BK && win.BK.LanSyncWebRTC;
         if (!RTC || !RTC.isSupported()) { addLog('当前环境不支持 WebRTC'); return; }
+        var auto = silent === true;
 
-        addLog('正在创建 PWA 直连（offer）...');
+        addLog(auto ? '正在生成直连二维码...' : '正在创建 PWA 直连（offer）...');
+        state.wrtc.answerText = null;
         RTC.createOffer({
             onState: _handleWrtcState,
             onFile: _handleWrtcFile
         }).then(function (result) {
             state.wrtc.offerText = result.signalText;
             state.wrtc.isInitiator = true;
-            addLog('offer 已生成，请对方扫码');
+            addLog(auto ? '直连二维码已生成，请对方点「扫码连接」扫此码' : 'offer 已生成，请对方使用「扫码连接」扫此码');
             _renderPanel();
         }).catch(function (err) {
+            state.wrtc.offerText = null;
+            state.wrtc.isInitiator = false;
             addLog('创建连接失败：' + (err.message || err));
+            _renderPanel();
         });
     }
 
@@ -252,6 +294,7 @@
                 onState: _handleWrtcState,
                 onFile: _handleWrtcFile
             }).then(function (result) {
+                state.wrtc.offerText = null;
                 state.wrtc.answerText = result.signalText;
                 state.wrtc.isInitiator = false;
                 addLog('应答已生成，请对方扫码');
@@ -281,10 +324,13 @@
         addLog('正在扫码获取应答...');
         UI.scanQR(function (text) {
             state.wrtc.scanning = false;
+            state.wrtc.answerText = text;
+            addLog('已识别应答...');
             RTC.acceptAnswer(text).then(function () {
                 addLog('应答已接受，等待连接...');
                 _renderPanel();
             }).catch(function (err) {
+                state.wrtc.answerText = null;
                 addLog('应答无效：' + (err.message || err));
                 _renderPanel();
             });
@@ -382,17 +428,25 @@
         });
     }
 
-    function _handleWrtcPush() {
+    /**
+     * 推送数据（WebRTC 直连）：由已连接状态下的「发送进度 / 发送全部」直接触发，
+     * 不再弹内容选择框（按钮文案已经表达了发送范围）
+     * @param {string} mode 'data' | 'full'
+     */
+    function _handleWrtcPush(mode) {
         var RTC = win.BK && win.BK.LanSyncWebRTC;
         if (!RTC) { addLog('PWA 直连未就绪'); return; }
-        if (state.transferring) { addLog('正在传输中，请稍候'); return; }
+        if (state.transferring) { _toast('正在传输中，请稍候'); return; }
+        mode = mode === 'full' ? 'full' : 'data';
         state.transferring = true;
-        addLog('正在推送数据...');
+        addLog(mode === 'full' ? '正在发送全部数据（含书籍文件）...' : '正在发送阅读数据（进度 · 书签 · 划线）...');
         var books = _allBookIds();
-        RTC.push(books, { mode: state.mode }).then(function (result) {
+        RTC.push(books, { mode: mode }).then(function (result) {
             addLog('推送完成：' + (result.sent ? '已发送 ' + (result.sent / 1024).toFixed(1) + ' KB' : ''));
+            _toast('发送完成');
         }).catch(function (err) {
             addLog('推送失败：' + (err.message || err));
+            _toast('推送失败：' + (err.message || err));
         }).finally(function () {
             state.transferring = false;
         });
@@ -513,8 +567,12 @@
             })(wrtcCopyBtns[ci]);
         }
 
-        var wrtcPushBtn = panelEl.querySelector('.lan-sync-wrtc-push');
-        if (wrtcPushBtn) wrtcPushBtn.onclick = _handleWrtcPush;
+        var wrtcPushBtns = panelEl.querySelectorAll('.lan-sync-wrtc-push');
+        for (var wi = 0; wi < wrtcPushBtns.length; wi++) {
+            wrtcPushBtns[wi].onclick = function (e) {
+                _handleWrtcPush(e.target.getAttribute('data-mode'));
+            };
+        }
 
         var wrtcPullBtn = panelEl.querySelector('.lan-sync-wrtc-pull');
         if (wrtcPullBtn) wrtcPullBtn.onclick = _handleWrtcPull;
@@ -543,6 +601,7 @@
     function _handleStart() {
         if (!win.BK || !win.BK.LanSync || !win.BK.LanSync.isAvailable()) {
             addLog('当前环境不支持局域网同步服务端');
+            _toast('当前环境不支持局域网同步服务端');
             return;
         }
         addLog('正在开启本机同步...');
@@ -555,6 +614,8 @@
             _renderPanel();
         }).catch(function (err) {
             addLog('启动失败：' + (err.message || err));
+            _toast('启动失败：' + (err.message || err));
+            _renderPanel();
         });
     }
 
@@ -589,21 +650,65 @@
             var info = QR.parseConnectionString(text);
             if (!info || !info.ip) {
                 addLog('二维码不是书报局域网同步码');
+                _toast('二维码不是书报局域网同步码');
                 return;
             }
             addLog('已识别 ' + info.ip + ':' + info.port + '，正在连接...');
             win.BK.LanSync.connect(info.ip, info.port).then(function (peer) {
                 addLog('已连接 ' + peer.name + '（' + (peer.books ? peer.books.length : 0) + ' 本书）');
                 addDevice({ name: peer.name, ip: info.ip, port: info.port });
+                // 扫码连接后直接进入发送选择（少一步点「发送」）
+                _handlePush(info.ip, info.port);
             }).catch(function (err) {
-                addLog('连接失败：' + (err.message || err));
+                var msg = _connectErrorText(err, info.ip);
+                addLog('连接失败：' + msg);
+                _toast('连接失败：' + msg);
                 addDevice({ name: '对方设备', ip: info.ip, port: info.port });
             });
         }, function (err) {
             addLog('扫码失败：' + (err.message || err));
+            _toast('扫码失败：' + (err.message || err));
         }).catch(function (err) {
             addLog('扫码失败：' + (err.message || err));
         });
+    }
+
+    /** 解析手动输入的地址：支持 192.168.1.5、192.168.1.5:18080、[fd00::1]:18080、fd00::1 */
+    function _parseAddr(addr) {
+        addr = String(addr || '').trim();
+        if (!addr) return null;
+        if (addr.charAt(0) === '[') {
+            var close = addr.indexOf(']');
+            if (close < 0) return null;
+            var hip = addr.substring(1, close);
+            if (!hip) return null;
+            var rest = addr.substring(close + 1).replace(/^:/, '');
+            return { ip: hip, port: parseInt(rest || '18080', 10) || 18080 };
+        }
+        var firstColon = addr.indexOf(':');
+        var lastColon = addr.lastIndexOf(':');
+        if (firstColon > -1 && firstColon === lastColon) {
+            var port = parseInt(addr.substring(lastColon + 1), 10) || 18080;
+            return { ip: addr.substring(0, lastColon), port: port };
+        }
+        // 裸 IPv6（多个冒号）不加端口
+        return { ip: addr, port: 18080 };
+    }
+
+    /** 连接失败文案：HTTPS 混合内容 / 通用网络失败给出可操作指引 */
+    function _connectErrorText(err, ip) {
+        var msg = (err && (err.message || err)) || '未知错误';
+        try {
+            if (!win.BK || !win.BK.LanSync || !win.BK.LanSync.isNative || !win.BK.LanSync.isNative()) {
+                if (win.BK.LanSync && typeof win.BK.LanSync.isMixedContentBlocked === 'function' && win.BK.LanSync.isMixedContentBlocked(ip)) {
+                    return 'HTTPS 网页无法直连局域网 HTTP 地址，请改用下方「扫码直连」';
+                }
+            }
+        } catch (e) {}
+        if (/failed to fetch|networkerror|load failed/i.test(String(msg))) {
+            return '无法连接对方（请确认对方已开启「本机同步」且两台设备在同一 WiFi）';
+        }
+        return msg;
     }
 
     function _handleManualConnect() {
@@ -612,17 +717,22 @@
         var addr = ipInput.value.trim();
         if (!addr) { _toast('请输入对方 IP'); return; }
 
-        var parts = addr.split(':');
-        var port = parseInt(parts[1] || '18080', 10);
-        var ip = parts[0];
+        var parsed = _parseAddr(addr);
+        if (!parsed || !parsed.ip) { _toast('地址格式不正确'); return; }
+        var ip = parsed.ip;
+        var port = parsed.port;
 
         // 配对码已废除：手动输入 IP 后直接连接
         addLog('正在连接 ' + ip + ':' + port + '...');
         win.BK.LanSync.connect(ip, port).then(function (info) {
             addLog('已连接 ' + info.name + '（' + (info.books ? info.books.length : 0) + ' 本书）');
             addDevice({ name: info.name, ip: ip, port: port });
+            // 连接成功直接进入发送选择（少一步点「发送」）
+            _handlePush(ip, port);
         }).catch(function (err) {
-            addLog('连接失败：' + (err.message || err));
+            var msg = _connectErrorText(err, ip);
+            addLog('连接失败：' + msg);
+            _toast('连接失败：' + msg);
         });
     }
 
@@ -686,7 +796,7 @@
             addLog(msg);
             _toast('发送完成');
         }).catch(function (err) {
-            var msg = '推送失败：' + (err.message || err);
+            var msg = '推送失败：' + _connectErrorText(err, ip);
             addLog(msg);
             _toast(msg); // 真实报错可见，不再只写日志
         }).finally(function () {
@@ -773,9 +883,29 @@
                 hide();
             });
         }
+        // 扫描反馈状态复位（重新打开面板时重新提示）
+        _degradeNotified = false;
+        _discoveryFailNotified = false;
         addLog('面板已打开');
         // 打开面板即自动启动服务端（仅 APK；PWA 端仅作为客户端）
         _autoStartServer();
+        // 浏览器版：自动生成直连二维码（省去「创建连接」一步）
+        _autoPrepareWrtc();
+    }
+
+    /**
+     * 浏览器版（无本机 HTTP 服务）打开面板即自动生成 WebRTC offer 二维码：
+     * 直接展示「让对方扫我」的二维码，省掉一次「创建连接」点击；
+     * APK 端有 HTTP 服务端 + 本机二维码，不自动生成，避免同屏两个二维码混淆。
+     */
+    function _autoPrepareWrtc() {
+        var nativeSync = !!(win.BK && win.BK.LanSync && win.BK.LanSync.isAvailable && win.BK.LanSync.isAvailable());
+        if (nativeSync) return;
+        var RTC = win.BK && win.BK.LanSyncWebRTC;
+        if (!RTC || !RTC.isSupported()) return;
+        var w = state.wrtc;
+        if (w.connected || w.offerText || w.answerText || w.scanning) return;
+        _handleWrtcCreate(true);
     }
 
     /**
@@ -836,10 +966,12 @@
                 addDevice(device);
                 _scanOnDeviceFound();
             }
-        }).catch(function () {
+        }).catch(function (err) {
             // 环境/桥错误：停止扫描状态，避免一直转
             state.scan.scanning = false;
             _clearScanTimer();
+            addLog('自动发现不可用：' + ((err && (err.message || err)) || '未安装原生同步插件'));
+            _renderPanel();
         });
 
         // P0-1：若 5s 内无任何发现回调，重试一轮（限快速重试次数）
@@ -855,8 +987,9 @@
         if (!state.scan.scanning) return; // 已停止（hide/stop/发现过设备）
         state.scan.consecutiveEmptyRounds++;
 
-        // P2：连续空轮达到阈值 → 提示手动输入 IP / 扫码降级
-        if (state.scan.consecutiveEmptyRounds >= SCAN_EMPTY_DEGRADE_THRESHOLD) {
+        // P2：连续空轮达到阈值 → 提示手动输入 IP / 扫码降级（只提示一次）
+        if (state.scan.consecutiveEmptyRounds >= SCAN_EMPTY_DEGRADE_THRESHOLD && !_degradeNotified) {
+            _degradeNotified = true;
             _toast('未发现设备，可手动输入对方 IP 或用「扫码」连接');
         }
 
@@ -884,6 +1017,8 @@
     /** 发现设备：停止当前扫描反馈（设备已入列，无需继续转圈） */
     function _scanOnDeviceFound() {
         state.scan.consecutiveEmptyRounds = 0; // P2：出现设备即重置空轮计数
+        _degradeNotified = false;
+        _discoveryFailNotified = false;
         if (!state.scan.scanning) return;
         state.scan.scanning = false;
         state.scan.lastResultAt = Date.now();
@@ -891,10 +1026,37 @@
         _renderPanel();
     }
 
+    /**
+     * 原生 NSD 发现启动失败回调（Java 层 onStartDiscoveryFailed 转发）。
+     * 停止扫描转圈并提示降级方式，避免 UI 一直显示“正在扫描”但永远不会出结果。
+     */
+    function _onDiscoveryFailed(errorCode) {
+        state.scan.scanning = false;
+        state.scan.consecutiveEmptyRounds = 0;
+        _clearScanTimer();
+        addLog('自动发现启动失败' + (errorCode !== undefined && errorCode !== null ? '（错误码 ' + errorCode + '）' : '') + '，可手动输入 IP 或用「扫码」连接');
+        if (!_discoveryFailNotified) {
+            _discoveryFailNotified = true;
+            _toast('自动发现不可用，请手动输入对方 IP 或用「扫码」连接');
+        }
+        _renderPanel();
+        // 面板仍打开时安排一次延迟重试（WiFi 切换等瞬时失败可自愈；不重复弹提示）
+        _clearScanTimer();
+        _scanTimer = setTimeout(function () {
+            _scanTimer = null;
+            if (panelEl && panelEl.style.display !== 'none' &&
+                win.BK && win.BK.LanSync && win.BK.LanSync.isAvailable && win.BK.LanSync.isAvailable()) {
+                _scanFastRetries = 0;
+                _scanStart();
+            }
+        }, SCAN_PERIOD_MS * 2);
+    }
+
     /** 停止扫描（hide/_handleStop 时清理） */
     function _scanStop() {
         state.scan.scanning = false;
         state.scan.consecutiveEmptyRounds = 0;
+        _degradeNotified = false;
         _clearScanTimer();
         var LanSync = win.BK && win.BK.LanSync;
         if (LanSync && LanSync.stopDiscovery) {
@@ -1049,6 +1211,7 @@
         getState: getState,
         setMode: setMode,
         getScanState: getScanState,
+        _onDiscoveryFailed: _onDiscoveryFailed,
         _setScanning: _setScanning,
         _handleScanRoundEmpty: _handleScanRoundEmpty,
         _handleScanRoundEmptyForTest: _handleScanRoundEmptyForTest,

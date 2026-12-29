@@ -26,6 +26,44 @@
 
     var _discoverHandler = null;
 
+    /**
+     * 提取可用于 URL 的 host：IPv6 字面量必须加方括号（其他情况原样返回）
+     * @param {string} ip
+     * @returns {string}
+     */
+    function formatHost(ip) {
+        ip = String(ip == null ? '' : ip).trim();
+        if (ip.charAt(0) === '[' && ip.charAt(ip.length - 1) === ']') {
+            ip = ip.substring(1, ip.length - 1);
+        }
+        var zoneIdx = ip.indexOf('%');
+        if (zoneIdx > -1) ip = ip.substring(0, zoneIdx);
+        return ip.indexOf(':') > -1 ? '[' + ip + ']' : ip;
+    }
+
+    function _buildUrl(ip, port) {
+        port = parseInt(port, 10) || 18080;
+        return 'http://' + formatHost(ip) + ':' + port;
+    }
+
+    /**
+     * 浏览器 HTTPS 页面直连局域网 HTTP 地址会被作为混合内容拦截；
+     * APK WebView（原生容器，已开启 allowMixedContent）不走此限制。
+     */
+    function isMixedContentBlocked(ip) {
+        try {
+            if (!win.location || win.location.protocol !== 'https:') return false;
+            if (LanSync.isNative()) return false;
+            var host = String(ip || '').trim().replace(/^\[|\]$/g, '');
+            host = host.split('%')[0];
+            if (!host) return false;
+            if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     var LanSync = {
         // ── 环境检测 ──────────────────────────────────────────────────
 
@@ -57,7 +95,7 @@
         // ── 客户端（APK + PWA）─────────────────────────────────────────
 
         connect: function (ip, port) {
-            var url = 'http://' + ip + ':' + port + '/info';
+            var url = _buildUrl(ip, port) + '/info';
             return win.fetch(url).then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.json();
@@ -68,7 +106,7 @@
             opts = opts || {};
             var mode = opts.mode || 'data';
             var booksParam = opts.books ? '&books=' + win.encodeURIComponent(opts.books.join(',')) : '';
-            var url = 'http://' + ip + ':' + port + '/download?mode=' + win.encodeURIComponent(mode) + booksParam;
+            var url = _buildUrl(ip, port) + '/download?mode=' + win.encodeURIComponent(mode) + booksParam;
 
             return win.fetch(url).then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -96,7 +134,7 @@
                 var form = new FormData();
                 form.append('file', new Blob([zipBytes], { type: 'application/zip' }), 'sync.zip');
                 form.append('name', _getDeviceName());
-                var url = 'http://' + ip + ':' + port + '/upload';
+                var url = _buildUrl(ip, port) + '/upload';
                 return win.fetch(url, {
                     method: 'POST',
                     body: form
@@ -324,6 +362,8 @@
 
     // ── 导出 ──────────────────────────────────────────────────────
     win.BK = win.BK || {};
+    LanSync.formatHost = formatHost;
+    LanSync.isMixedContentBlocked = isMixedContentBlocked;
     win.BK.LanSync = LanSync;
 
 })(window);

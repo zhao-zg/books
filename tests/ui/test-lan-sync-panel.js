@@ -472,4 +472,269 @@ win.BK.LanSyncPanel.show();
         win.BK.LanSyncPanel._setScanning(false);
         win.BK.LanSyncPanel.hide();
     });
+
+    // ── 局域网同步实际可用性修复的回归测试 ───────────────────────────
+
+    test('wrtc 应答方生成 answer 后展示应答二维码', async () => {
+        var origScan = win.BK.LanSyncWebRTCUI.scanQR;
+        win.BK.LanSyncWebRTC.isSupported = function () { return true; };
+        win.BK.LanSyncWebRTC.acceptOffer = function () {
+            return Promise.resolve({ signalText: 'bk-wrtc-v1:answer-test' });
+        };
+        win.BK.LanSyncWebRTCUI.scanQR = function (onSuccess) {
+            onSuccess('bk-wrtc-v1:offer-test');
+            return Promise.resolve({ stop: function () {} });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            document.querySelector('.lan-sync-wrtc-scan-offer').click();
+            await new Promise(function (r) { setTimeout(r, 0); });
+
+            var st = win.BK.LanSyncPanel.getState().wrtc;
+            assert.strictEqual(st.answerText, 'bk-wrtc-v1:answer-test');
+            assert.strictEqual(st.isInitiator, false);
+            var qr = document.querySelector('.lan-sync-wrtc-qr');
+            assert.ok(qr, '应答方应渲染 answer 二维码');
+            assert.ok(qr.textContent.indexOf('answer-test') > -1, '二维码应承载 answer 信令');
+            assert.ok(document.querySelector('.lan-sync-wrtc-close'), '应提供取消按钮');
+            assert.ok(!document.querySelector('.lan-sync-wrtc-create'), '不应回退到初始「创建连接」按钮');
+        } finally {
+            win.BK.LanSyncWebRTC.isSupported = function () { return false; };
+            win.BK.LanSyncWebRTCUI.scanQR = origScan;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('wrtc 发起方接受 answer 后显示正在建立连接', async () => {
+        var origScan = win.BK.LanSyncWebRTCUI.scanQR;
+        win.BK.LanSyncWebRTC.isSupported = function () { return true; };
+        win.BK.LanSyncWebRTC.createOffer = function () {
+            return Promise.resolve({ signalText: 'bk-wrtc-v1:offer-x' });
+        };
+        win.BK.LanSyncWebRTC.acceptAnswer = function () { return Promise.resolve(); };
+        win.BK.LanSyncWebRTCUI.scanQR = function (onSuccess) {
+            onSuccess('bk-wrtc-v1:answer-x');
+            return Promise.resolve({ stop: function () {} });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            document.querySelector('.lan-sync-wrtc-create').click();
+            await new Promise(function (r) { setTimeout(r, 0); });
+            document.querySelector('.lan-sync-wrtc-scan-answer').click();
+            await new Promise(function (r) { setTimeout(r, 0); });
+
+            var st = win.BK.LanSyncPanel.getState().wrtc;
+            assert.strictEqual(st.answerText, 'bk-wrtc-v1:answer-x');
+            assert.strictEqual(st.isInitiator, true);
+            var text = document.querySelector('.lan-sync-wrtc').textContent;
+            assert.ok(text.indexOf('正在建立直连') > -1, '应显示正在建立连接');
+        } finally {
+            win.BK.LanSyncWebRTC.isSupported = function () { return false; };
+            win.BK.LanSyncWebRTCUI.scanQR = origScan;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('手动输入 IPv6 地址 [fd00::1]:18080 解析正确', async () => {
+        var connected = [];
+        win.BK.LanSync.connect = function (ip, port) {
+            connected.push({ ip: ip, port: port });
+            return Promise.resolve({ name: '设备IPv6', books: [] });
+        };
+        win.BK.LanSyncPanel.show();
+        document.querySelector('.lan-sync-input-ip').value = '[fd00::1]:18080';
+        document.querySelector('.lan-sync-btn-connect').click();
+        await nextTick();
+
+        assert.strictEqual(connected.length, 1);
+        assert.strictEqual(connected[0].ip, 'fd00::1');
+        assert.strictEqual(connected[0].port, 18080);
+        win.BK.LanSyncPanel.hide();
+    });
+
+    test('手动连接失败时弹 toast 提示', async () => {
+        win.BK.LanSync.connect = function () {
+            return Promise.reject(new Error('Failed to fetch'));
+        };
+        win.BK.LanSyncPanel.show();
+        document.querySelector('.lan-sync-input-ip').value = '192.168.1.99';
+        document.querySelector('.lan-sync-btn-connect').click();
+        await nextTick();
+
+        var toast = document.querySelector('.bk-lan-sync-toast');
+        assert.ok(toast, '连接失败应弹 toast');
+        assert.ok(toast.textContent.indexOf('连接失败') > -1);
+        win.BK.LanSyncPanel.hide();
+    });
+
+    test('浏览器版（非原生）不显示「开启本机同步」按钮并给出说明', async () => {
+        var origAvail = win.BK.LanSync.isAvailable;
+        win.BK.LanSync.isAvailable = function () { return false; };
+        try {
+            win.BK.LanSyncPanel.show();
+            await nextTick();
+            assert.ok(!document.querySelector('.lan-sync-btn-start'), '浏览器版不应显示开启本机同步按钮');
+            var tip = document.querySelector('.lan-sync-tip').textContent;
+            assert.ok(tip.indexOf('浏览器版') > -1, '应说明当前为浏览器版');
+        } finally {
+            win.BK.LanSync.isAvailable = origAvail;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('传输日志区块可见（不被隐藏样式类屏蔽）', async () => {
+        win.BK.LanSyncPanel.show();
+        await nextTick();
+        var logSec = document.querySelector('.lan-sync-log').closest('.lan-sync-section');
+        assert.ok(logSec, '日志区块应存在');
+        assert.ok(!logSec.classList.contains('lan-sync-section-hideable'), '日志区块不应再被隐藏');
+        win.BK.LanSyncPanel.hide();
+    });
+
+    test('_onDiscoveryFailed 停止扫描反馈并提示手动降级', async () => {
+        win.BK.LanSyncPanel.show();
+        await nextTick();
+        assert.strictEqual(win.BK.LanSyncPanel.getScanState().scanning, true);
+
+        win.BK.LanSyncPanel._onDiscoveryFailed(3);
+        assert.strictEqual(win.BK.LanSyncPanel.getScanState().scanning, false);
+        var toast = document.querySelector('.bk-lan-sync-toast');
+        assert.ok(toast, '发现失败应弹降级提示');
+        assert.ok(toast.textContent.indexOf('手动输入') > -1);
+        win.BK.LanSyncPanel.hide();
+    });
+
+    // ── 使用流程步骤优化回归 ───────────────────────────────────
+
+    test('浏览器版打开面板即自动生成直连二维码（无需点「创建连接」）', async () => {
+        var origAvail = win.BK.LanSync.isAvailable;
+        var origSupported = win.BK.LanSyncWebRTC.isSupported;
+        var origCreate = win.BK.LanSyncWebRTC.createOffer;
+        win.BK.LanSync.isAvailable = function () { return false; };
+        win.BK.LanSyncWebRTC.isSupported = function () { return true; };
+        win.BK.LanSyncWebRTC.createOffer = function () {
+            return Promise.resolve({ signalText: 'bk-wrtc-v1:auto-offer' });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            await nextTick();
+            assert.strictEqual(win.BK.LanSyncPanel.getState().wrtc.offerText, 'bk-wrtc-v1:auto-offer');
+            assert.ok(document.querySelector('.lan-sync-wrtc-qr'), '应直接显示直连二维码');
+            assert.ok(!document.querySelector('.lan-sync-wrtc-create'), '不应再需要创建连接按钮');
+            assert.ok(document.querySelector('.lan-sync-wrtc-scan-offer'), '另一台设备仍可直接点「扫对方的码」扫码');
+            assert.ok(document.querySelector('.lan-sync-wrtc-scan-answer'), '应保留扫应答码按钮');
+        } finally {
+            win.BK.LanSync.isAvailable = origAvail;
+            win.BK.LanSyncWebRTC.isSupported = origSupported;
+            win.BK.LanSyncWebRTC.createOffer = origCreate;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('直连已连接时一键「发送进度 / 发送全部」直接调用 push', async () => {
+        var origSupported = win.BK.LanSyncWebRTC.isSupported;
+        var origCreate = win.BK.LanSyncWebRTC.createOffer;
+        var origPush = win.BK.LanSyncWebRTC.push;
+        var capturedOpts = null;
+        var pushModes = [];
+        win.BK.LanSyncWebRTC.isSupported = function () { return true; };
+        win.BK.LanSyncWebRTC.createOffer = function (opts) {
+            capturedOpts = opts;
+            return Promise.resolve({ signalText: 'bk-wrtc-v1:offer-x' });
+        };
+        win.BK.LanSyncWebRTC.push = function (books, opts) {
+            pushModes.push(opts.mode);
+            return Promise.resolve({ sent: 2048 });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            document.querySelector('.lan-sync-wrtc-create').click();
+            await nextTick();
+            capturedOpts.onState({ status: 'open' });
+            await nextTick();
+
+            var dataBtn = document.querySelector('.lan-sync-wrtc-push[data-mode="data"]');
+            var fullBtn = document.querySelector('.lan-sync-wrtc-push[data-mode="full"]');
+            assert.ok(dataBtn && fullBtn, '已连接应提供发送进度 / 发送全部两个一键按钮');
+            dataBtn.click();
+            await nextTick();
+            fullBtn.click();
+            await nextTick();
+            assert.deepStrictEqual(pushModes, ['data', 'full'], '点击后应直接按对应模式推送，无需再弹内容选择框');
+            assert.ok(!document.getElementById('bk-lan-sync-mode-dialog'), '不应再弹内容选择弹窗');
+        } finally {
+            win.BK.LanSyncWebRTC.isSupported = origSupported;
+            win.BK.LanSyncWebRTC.createOffer = origCreate;
+            win.BK.LanSyncWebRTC.push = origPush;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('HTTPS 浏览器版隐藏无效的 HTTP 直连控件并引导扫码直连', async () => {
+        dom.reconfigure({ url: 'https://example.com/' });
+        var origAvail = win.BK.LanSync.isAvailable;
+        win.BK.LanSync.isAvailable = function () { return false; };
+        try {
+            win.BK.LanSyncPanel.show();
+            await nextTick();
+            assert.ok(!document.querySelector('.lan-sync-input-ip'), 'HTTPS 下不应显示无效的 IP 输入框');
+            assert.ok(!document.querySelector('.lan-sync-btn-scan-connect'), 'HTTPS 下不应显示无效的 HTTP 扫码按钮');
+            var text = document.getElementById('lan-sync-panel').textContent;
+            assert.ok(text.indexOf('扫码直连') > -1, '应引导使用扫码直连');
+        } finally {
+            win.BK.LanSync.isAvailable = origAvail;
+            dom.reconfigure({ url: 'http://localhost/' });
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('手动连接成功后自动进入发送内容选择', async () => {
+        var origConnect = win.BK.LanSync.connect;
+        var origPush = win.BK.LanSync.push;
+        var pushModes = [];
+        win.BK.LanSync.connect = function () { return Promise.resolve({ name: '设备G', books: [] }); };
+        win.BK.LanSync.push = function (ip, port, opts) {
+            pushModes.push({ ip: ip, port: port, mode: opts.mode });
+            return Promise.resolve({ success: 1, failed: 0 });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            document.querySelector('.lan-sync-input-ip').value = '192.168.1.30';
+            document.querySelector('.lan-sync-btn-connect').click();
+            await nextTick();
+            var dlg = document.getElementById('bk-lan-sync-mode-dialog');
+            assert.ok(dlg, '连接成功后应自动弹出发送内容选择');
+            dlg.querySelector('.lan-sync-mode-btn[data-mode="data"]').click();
+            await nextTick();
+            assert.strictEqual(pushModes.length, 1, '选择内容后应直接进入推送');
+            assert.strictEqual(pushModes[0].ip, '192.168.1.30');
+        } finally {
+            win.BK.LanSync.connect = origConnect;
+            win.BK.LanSync.push = origPush;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
+
+    test('HTTP 扫码连接成功后自动进入发送内容选择', async () => {
+        var origScan = win.BK.LanSyncWebRTCUI.scanQR;
+        var origParse = win.BK.LanSyncQR.parseConnectionString;
+        var origConnect = win.BK.LanSync.connect;
+        win.BK.LanSync.connect = function () { return Promise.resolve({ name: '设备H', books: [] }); };
+        win.BK.LanSyncQR.parseConnectionString = function () { return { ip: '192.168.1.44', port: 18080 }; };
+        win.BK.LanSyncWebRTCUI.scanQR = function (onOk) {
+            onOk('bk-sync://192.168.1.44:18080');
+            return Promise.resolve({ stop: function () {} });
+        };
+        try {
+            win.BK.LanSyncPanel.show();
+            document.querySelector('.lan-sync-btn-scan-connect').click();
+            await nextTick();
+            assert.ok(document.getElementById('bk-lan-sync-mode-dialog'), '扫码连接成功后应自动弹出发送内容选择');
+        } finally {
+            win.BK.LanSyncWebRTCUI.scanQR = origScan;
+            win.BK.LanSyncQR.parseConnectionString = origParse;
+            win.BK.LanSync.connect = origConnect;
+            win.BK.LanSyncPanel.hide();
+        }
+    });
 });

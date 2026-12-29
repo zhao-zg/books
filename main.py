@@ -253,6 +253,19 @@ def generate_remote_config(config: dict, output_dir: str = 'output'):
     encoded['usageStats'] = _deep(
         usage_stats_remote_config(normalize_usage_stats_config(config)))
 
+    # 开发版通道地址配置：进入 _deep 的 base64 通道（配合 CI 混淆），不在明文 JS 中暴露
+    try:
+        _root = os.path.dirname(os.path.abspath(__file__))
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        from scripts.dev_channel import dev_channel_config_enc
+        _dev_enc = dev_channel_config_enc('books', remote_servers.get('github_mirrors', []))
+        # remote-config 运行时会对 _c 中所有字符串做一次 _d(base64) 解码，这里再包一层 base64，
+        # 使运行时 BK_SERVERS.devCfg 恰好还原为加密串（BASE64(RC4(JSON))）
+        encoded['devCfg'] = base64.b64encode(_dev_enc.encode('ascii')).decode('ascii')
+    except Exception as e:
+        print(f"⚠ 开发版通道配置生成失败（已跳过）: {e}")
+
     # 下载竞速测速配置（数值/字符串，不编码，直接透传）
     st_cfg = config.get('speedtest', {})
     if st_cfg:

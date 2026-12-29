@@ -397,4 +397,24 @@ describe('lan-sync.js', () => {
         assert.strictEqual(result.cancelled, true, '应携带 cancelled 标记供发送方识别');
         assert.ok(result.errors.indexOf('接收被拒绝') > -1);
     });
+
+    test('connect 对 IPv6 地址自动加方括号生成合法 URL', async () => {
+        await win.BK.LanSync.connect('fd00::1', 18080);
+        assert.strictEqual(win._fetchCalls[0].url, 'http://[fd00::1]:18080/info');
+    });
+
+    test('pull/push 同样支持 IPv6 地址', async () => {
+        await win.BK.LanSync.pull('fd00::1', 18080, { mode: 'data' });
+        var pullUrl = win._fetchCalls[win._fetchCalls.length - 1].url;
+        assert.ok(pullUrl.indexOf('http://[fd00::1]:18080/download') === 0, '下载 URL 应带方括号');
+
+        await win.BK.LanSync.push('fd00::1', 18080, { mode: 'data' });
+        var uploadCall = win._fetchCalls.find(function (c) { return c.url.indexOf('/upload') > -1; });
+        assert.strictEqual(uploadCall.url, 'http://[fd00::1]:18080/upload');
+    });
+
+    test('formatHost 去掉地址中的 zone 标记', () => {
+        assert.strictEqual(win.BK.LanSync.formatHost('fe80::1%wlan0'), '[fe80::1]');
+        assert.strictEqual(win.BK.LanSync.formatHost('192.168.1.5'), '192.168.1.5');
+    });
 });

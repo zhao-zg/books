@@ -10,6 +10,7 @@ import fi.iki.elonen.NanoHTTPD;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.List;
@@ -42,7 +43,7 @@ public class LanSyncPlugin extends Plugin {
     private static final String TAG = "LanSyncPlugin";
     private static final int DEFAULT_PORT = 18080;
     private static final int MAX_IDLE_MINUTES = 10;
-    private static final int JS_TIMEOUT_SECONDS = 30;
+    private static final int JS_TIMEOUT_SECONDS = 90;
     private static final int MAX_BODY_SIZE = 50 * 1024 * 1024; // 50MB
 
     private SyncServer server;
@@ -55,9 +56,14 @@ public class LanSyncPlugin extends Plugin {
     // NSD 注册监听器
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdRegistrationListener;
-    // NSD 发现监听器（H3：APK↔APK 自动发现）
+    // NSD 发现监听器（APK↔APK 自动发现）
     private NsdManager.DiscoveryListener nsdDiscoveryListener;
     private static final String NSD_SERVICE_TYPE = "_bk-sync._tcp.";
+
+    // NSD 状态锁：discover/stop 可能来自不同线程（Capacitor 任务线程、NSD 回调线程）
+    private final Object nsdLock = new Object();
+    private boolean discoveryStopping = false;
+    private boolean pendingDiscoveryStart = false;
 
     // 组播锁：多数 Android 设备默认过滤组播包，NSD/mDNS 发现必须持有 MulticastLock 才能收到应答
     private WifiManager.MulticastLock multicastLock;
@@ -170,9 +176,10 @@ public class LanSyncPlugin extends Plugin {
         String requestId = call.getString("requestId", "");
         String data = call.getString("data", "");
 
-        pendingResults.put(requestId, data);
+        // 只有仍在等待的请求才接收结果；超时后才到的结果直接丢弃（避免 pendingResults 残留）
         CountDownLatch latch = pendingLatches.get(requestId);
         if (latch != null) {
+            pendingResults.put(requestId, data == null ? "" : data);
             latch.countDown();
         }
         call.resolve();
@@ -207,32 +214,66 @@ public class LanSyncPlugin extends Plugin {
         }
     }
 
-    /** 启动 NSD 发现（内部方法，供 discover() 与注册回调复用；幂等，重复调用会先停旧的） */
+    /** 启动 NSD 发现（内部方法，供 discover() 与注册回调复用；幂等，已有发现在跑时不重复启停） */
     private void startDiscoveryInternal() {
-        if (nsdManager == null) {
-            nsdManager = (NsdManager) getContext().getSystemService(Context.NSD_SERVICE);
+        NsdManager manager;
+        synchronized (nsdLock) {
+            if (nsdManager == null) {
+                nsdManager = (NsdManager) getContext().getSystemService(Context.NSD_SERVICE);
+            }
+            manager = nsdManager;
+            if (manager == null) {
+                throw new IllegalStateException("NSD service unavailable");
+            }
+            if (nsdDiscoveryListener != null) {
+                // 已有发现注册在身：重复 discover 只记录意图，不做 stop+start
+                // （Android NsdManager 对同类型发现频繁启停会触发 FAILURE_ALREADY_ACTIVE 而静默失败）
+                if (discoveryStopping) pendingDiscoveryStart = true;
+                return;
+            }
         }
-        if (nsdManager == null) {
-            throw new IllegalStateException("NSD service unavailable");
-        }
-
-        // 先停止旧的发现（内部会释放组播锁）
-        stopDiscoveryInternal();
 
         // 组播锁：声明了 CHANGE_WIFI_MULTICAST_STATE 权限但未持锁时，
         // mDNS 组播应答会被系统 WiFi 驱动丢弃，表现为“搜不到设备”。
-        // 必须在 stopDiscoveryInternal() 之后获取，否则刚拿到的锁会被其释放。
         acquireMulticastLock();
 
-        nsdDiscoveryListener = new NsdManager.DiscoveryListener() {
+        final NsdManager mgr = manager;
+        final NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override
             public void onStartDiscoveryFailed(String serviceType, int errorCode) {
                 Log.e(TAG, "NSD discovery start failed: " + errorCode);
+                boolean wasCurrent;
+                synchronized (nsdLock) {
+                    wasCurrent = (nsdDiscoveryListener == this);
+                    if (wasCurrent) nsdDiscoveryListener = null;
+                    discoveryStopping = false;
+                    pendingDiscoveryStart = false;
+                }
+                if (wasCurrent) {
+                    try { mgr.stopServiceDiscovery(this); } catch (Exception ignore) {}
+                    releaseMulticastLock();
+                    notifyDiscoveryFailed(errorCode);
+                }
             }
 
             @Override
             public void onStopDiscoveryFailed(String serviceType, int errorCode) {
                 Log.e(TAG, "NSD discovery stop failed: " + errorCode);
+                boolean restart;
+                synchronized (nsdLock) {
+                    if (nsdDiscoveryListener == this) nsdDiscoveryListener = null;
+                    discoveryStopping = false;
+                    restart = pendingDiscoveryStart;
+                    pendingDiscoveryStart = false;
+                }
+                releaseMulticastLock();
+                if (restart) {
+                    try {
+                        startDiscoveryInternal();
+                    } catch (Exception e) {
+                        Log.e(TAG, "NSD restart after stop-failed error: " + e.getMessage());
+                    }
+                }
             }
 
             @Override
@@ -243,6 +284,21 @@ public class LanSyncPlugin extends Plugin {
             @Override
             public void onDiscoveryStopped(String serviceType) {
                 Log.d(TAG, "NSD discovery stopped: " + serviceType);
+                boolean restart;
+                synchronized (nsdLock) {
+                    if (nsdDiscoveryListener == this) nsdDiscoveryListener = null;
+                    discoveryStopping = false;
+                    restart = pendingDiscoveryStart;
+                    pendingDiscoveryStart = false;
+                }
+                releaseMulticastLock();
+                if (restart) {
+                    try {
+                        startDiscoveryInternal();
+                    } catch (Exception e) {
+                        Log.e(TAG, "NSD restart error: " + e.getMessage());
+                    }
+                }
             }
 
             @Override
@@ -265,7 +321,8 @@ public class LanSyncPlugin extends Plugin {
             public void onServiceLost(NsdServiceInfo serviceInfo) {
                 Log.d(TAG, "NSD service lost: " + serviceInfo.getServiceName());
                 // 从前端设备列表移除下线设备
-                String js = "window.BK.LanSyncPanel&&window.BK.LanSyncPanel.removeDevice&&window.BK.LanSyncPanel.removeDevice(null,'" + escapeJson(serviceInfo.getServiceName()) + "')";
+                String js = "window.BK&&window.BK.LanSyncPanel&&window.BK.LanSyncPanel.removeDevice&&" +
+                    "window.BK.LanSyncPanel.removeDevice(null,'" + escapeJsString(serviceInfo.getServiceName()) + "')";
                 try {
                     bridge.eval(js, null);
                 } catch (Exception e) {
@@ -274,7 +331,27 @@ public class LanSyncPlugin extends Plugin {
             }
         };
 
-        nsdManager.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, nsdDiscoveryListener);
+        synchronized (nsdLock) {
+            // 并发竞态：另一个线程刚启动了发现
+            if (nsdDiscoveryListener != null) return;
+            nsdDiscoveryListener = listener;
+        }
+        try {
+            manager.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (Exception e) {
+            synchronized (nsdLock) {
+                if (nsdDiscoveryListener == listener) nsdDiscoveryListener = null;
+            }
+            releaseMulticastLock();
+            Log.e(TAG, "discoverServices error: " + e.getMessage());
+            throw e;
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        stopServerInternal();
+        super.handleOnDestroy();
     }
 
     /**
@@ -324,10 +401,28 @@ public class LanSyncPlugin extends Plugin {
         String name = info.getServiceName();
         int port = info.getPort();
         String host = info.getHost() != null ? info.getHost().getHostAddress() : "";
+        // 某些实现返回 "192.168.1.5%wlan0" 或带前导 "/"：去掉 scope 标记
+        if (host.indexOf('%') > -1) host = host.substring(0, host.indexOf('%'));
+        if (host.startsWith("/")) host = host.substring(1);
+        if (host.isEmpty()) return;
 
         String json = "{\"name\":\"" + escapeJson(name) + "\",\"ip\":\"" + escapeJson(host)
             + "\",\"port\":" + port + "}";
-        String js = "window.BK.LanSync._onDeviceFound('" + json.replace("'", "\\'") + "')";
+        // JS 字符串字面量里反斜杠必须先于单引号转义，否则 JSON.parse 会丢转义
+        String jsLiteral = json.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r");
+        String js = "window.BK&&window.BK.LanSync&&window.BK.LanSync._onDeviceFound&&" +
+            "window.BK.LanSync._onDeviceFound('" + jsLiteral + "')";
+        try {
+            bridge.eval(js, null);
+        } catch (Exception e) {
+            Log.e(TAG, "evaluateJs failed: " + e.getMessage());
+        }
+    }
+
+    /** 通知前端：NSD 发现启动失败（停止扫描反馈并提示降级方式） */
+    private void notifyDiscoveryFailed(int errorCode) {
+        String js = "window.BK&&window.BK.LanSyncPanel&&window.BK.LanSyncPanel._onDiscoveryFailed&&" +
+            "window.BK.LanSyncPanel._onDiscoveryFailed(" + errorCode + ")";
         try {
             bridge.eval(js, null);
         } catch (Exception e) {
@@ -364,27 +459,72 @@ public class LanSyncPlugin extends Plugin {
         multicastLock = null;
     }
 
-    @PluginMethod
-    public void stopDiscover(PluginCall call) {
-        stopDiscoveryInternal();
-        call.resolve();
-    }
-
+    /**
+     * 停止 NSD 发现。stopServiceDiscovery 是异步回调，期间不允许立即重新 discover
+     * （会 FAILURE_ALREADY_ACTIVE）；若期间有启动请求，等 onDiscoveryStopped 后再启动。
+     */
     private void stopDiscoveryInternal() {
-        if (nsdManager != null && nsdDiscoveryListener != null) {
-            try {
-                nsdManager.stopServiceDiscovery(nsdDiscoveryListener);
-            } catch (Exception e) {
-                Log.e(TAG, "NSD stop discovery error: " + e.getMessage());
+        NsdManager manager;
+        NsdManager.DiscoveryListener listener;
+        boolean shouldStop = false;
+        synchronized (nsdLock) {
+            pendingDiscoveryStart = false;
+            manager = nsdManager;
+            listener = nsdDiscoveryListener;
+            if (listener == null) {
+                discoveryStopping = false;
+            } else if (!discoveryStopping) {
+                discoveryStopping = true;
+                shouldStop = true;
             }
-            nsdDiscoveryListener = null;
         }
         synchronized (resolveQueue) {
             resolveQueue.clear();
             resolving = false;
         }
         activeResolveListener = null;
-        releaseMulticastLock();
+
+        if (shouldStop && manager != null) {
+            final NsdManager.DiscoveryListener stoppingListener = listener;
+            try {
+                manager.stopServiceDiscovery(stoppingListener);
+            } catch (Exception e) {
+                Log.e(TAG, "NSD stop discovery error: " + e.getMessage());
+                synchronized (nsdLock) {
+                    if (nsdDiscoveryListener == stoppingListener) nsdDiscoveryListener = null;
+                    discoveryStopping = false;
+                }
+                releaseMulticastLock();
+                return;
+            }
+            // 兜底：个别机型 stopServiceDiscovery 不回调 onDiscoveryStopped，避免状态永久卡在 stopping
+            try {
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean restart = false;
+                        synchronized (nsdLock) {
+                            if (discoveryStopping && nsdDiscoveryListener == stoppingListener) {
+                                nsdDiscoveryListener = null;
+                                discoveryStopping = false;
+                                restart = pendingDiscoveryStart;
+                                pendingDiscoveryStart = false;
+                            }
+                        }
+                        if (restart) {
+                            releaseMulticastLock();
+                            try {
+                                startDiscoveryInternal();
+                            } catch (Exception ex) {
+                                Log.e(TAG, "NSD restart (timeout fallback) error: " + ex.getMessage());
+                            }
+                        }
+                    }
+                }, 2000);
+            } catch (Exception ignore) {}
+        } else if (listener == null) {
+            releaseMulticastLock();
+        }
     }
 
     // ── NSD 内部 ──────────────────────────────────────────────────────────
@@ -404,8 +544,10 @@ public class LanSyncPlugin extends Plugin {
     private void registerNsdInternal() {
         if (server == null) return;
         try {
-            if (nsdManager == null) {
-                nsdManager = (NsdManager) getContext().getSystemService(Context.NSD_SERVICE);
+            synchronized (nsdLock) {
+                if (nsdManager == null) {
+                    nsdManager = (NsdManager) getContext().getSystemService(Context.NSD_SERVICE);
+                }
             }
             if (nsdManager == null) return;
 
@@ -551,6 +693,13 @@ public class LanSyncPlugin extends Plugin {
                 safeMode, safeBooks, requestId
             );
             String base64 = callJsAndWait("download", requestId, js);
+            if (base64 == null || base64.startsWith("{")) {
+                // JS 层打包失败（如书架为空）会返回 {"error":...} JSON；不能当 base64 解码
+                Response r = newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json",
+                    base64 != null && base64.startsWith("{") ? base64 : "{\"error\":\"empty_download\"}");
+                addCorsHeaders(r);
+                return r;
+            }
 
             byte[] zipBytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP);
             InputStream is = new ByteArrayInputStream(zipBytes);
@@ -561,8 +710,11 @@ public class LanSyncPlugin extends Plugin {
 
         private Response handleUpload(IHTTPSession session) throws Exception {
             // 读取请求体
-            int contentLength = Integer.parseInt(
-                session.getHeaders().getOrDefault("content-length", "0"));
+            int contentLength = 0;
+            try {
+                contentLength = Integer.parseInt(
+                    session.getHeaders().getOrDefault("content-length", "0").trim());
+            } catch (Exception ignore) {}
             if (contentLength > MAX_BODY_SIZE) {
                 Response r = newFixedLengthResponse(Response.Status.PAYLOAD_TOO_LARGE, "application/json",
                     "{\"error\":\"body_too_large\"}");
@@ -591,6 +743,7 @@ public class LanSyncPlugin extends Plugin {
             // 读取临时文件为 byte[]
             java.nio.file.Path tmpPath = java.nio.file.Paths.get(tmpFilePath);
             byte[] zipBytes = java.nio.file.Files.readAllBytes(tmpPath);
+            try { java.nio.file.Files.deleteIfExists(tmpPath); } catch (Exception ignore) {}
 
             // 对端设备名：客户端 multipart 附带 name 字段（配对码废除后用于接收确认框展示）
             String senderName = session.getParms().get("name");
@@ -601,7 +754,7 @@ public class LanSyncPlugin extends Plugin {
             String requestId = UUID.randomUUID().toString();
             String js = String.format(
                 "window.BK.LanSync._handleUpload('%s','%s','%s')",
-                base64, requestId, senderName.replace("'", "\\'")
+                base64, requestId, escapeJsString(senderName)
             );
             String resultJson = callJsAndWait("upload", requestId, js);
 
@@ -643,25 +796,45 @@ public class LanSyncPlugin extends Plugin {
 
     private static String getLocalIpAddress() {
         // InetAddress.getLocalHost() 在 Android 上返回 127.0.0.1/localhost，
-        // 必须遍历网卡接口取 WiFi/以太网的 site-local IPv4，否则二维码里是 127.0.0.1 根本不可连
+        // 必须遍历网卡接口取 WiFi/以太网的 site-local IPv4，否则二维码里是 127.0.0.1 根本不可连。
+        // 注意：移动数据网（rmnet 等）的 10.x 地址也属于 site-local，多网卡时可能排在 wlan0 前，
+        // 必须优先选择 WiFi/以太网接口，否则二维码/本机地址显示的是另一台设备根本连不上的蜂窝 IP。
+        String wifiIp = null;
+        String otherIp = null;
+        String cellularIp = null;
         try {
             java.util.Enumeration<java.net.NetworkInterface> nis =
                 java.net.NetworkInterface.getNetworkInterfaces();
             while (nis != null && nis.hasMoreElements()) {
                 java.net.NetworkInterface ni = nis.nextElement();
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(java.util.Locale.US);
+                boolean cellular = name.startsWith("rmnet") || name.startsWith("ccmni")
+                    || name.startsWith("pdp") || name.startsWith("wwan") || name.startsWith("dun");
+                boolean wifiLike = name.startsWith("wlan") || name.startsWith("wl")
+                    || name.startsWith("eth") || name.startsWith("en") || name.startsWith("ap")
+                    || name.startsWith("swlan");
                 java.util.Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
-                    if (!addr.isLoopbackAddress() && addr instanceof java.net.Inet4Address
-                        && addr.isSiteLocalAddress()) {
-                        return addr.getHostAddress();
+                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address)) continue;
+                    if (!addr.isSiteLocalAddress()) continue;
+                    String ip = addr.getHostAddress();
+                    if (wifiLike && wifiIp == null) {
+                        wifiIp = ip;
+                    } else if (!cellular && otherIp == null) {
+                        otherIp = ip;
+                    } else if (cellularIp == null) {
+                        cellularIp = ip;
                     }
                 }
             }
         } catch (Exception e) {
             Log.e(TAG, "getLocalIpAddress error: " + e.getMessage());
         }
+        if (wifiIp != null) return wifiIp;
+        if (otherIp != null) return otherIp;
+        if (cellularIp != null) return cellularIp;
         try {
             return InetAddress.getLocalHost().getHostAddress();
         } catch (Exception e) {
@@ -671,12 +844,43 @@ public class LanSyncPlugin extends Plugin {
 
     private static boolean isPrivateIp(String host) {
         if (host == null) return false;
+        if (host.startsWith("/")) host = host.substring(1);
         try {
             InetAddress addr = InetAddress.getByName(host);
-            return addr.isSiteLocalAddress() || addr.isLoopbackAddress();
+            if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress()) return true;
+            byte[] b = addr.getAddress();
+            if (b.length == 4) {
+                int b0 = b[0] & 0xff, b1 = b[1] & 0xff;
+                return b0 == 10 || (b0 == 192 && b1 == 168) || (b0 == 172 && (b1 & 0xf0) == 16)
+                    || (b0 == 169 && b1 == 254);
+            }
+            if (b.length == 16) {
+                // fc00::/7 唯一本地地址（ULA）
+                if ((b[0] & 0xfe) == 0xfc) return true;
+                // IPv4-mapped IPv6（::ffff:a.b.c.d）
+                boolean prefixOk = true;
+                for (int i = 0; i < 10; i++) {
+                    if (b[i] != 0) { prefixOk = false; break; }
+                }
+                if (prefixOk && (b[10] & 0xff) == 0xff && (b[11] & 0xff) == 0xff) {
+                    int b0 = b[12] & 0xff, b1 = b[13] & 0xff;
+                    return b0 == 10 || b0 == 127 || (b0 == 192 && b1 == 168)
+                        || (b0 == 172 && (b1 & 0xf0) == 16) || (b0 == 169 && b1 == 254);
+                }
+            }
         } catch (Exception e) {
             return false;
         }
+        return false;
+    }
+
+    /** 转义进 JS 单引号字符串字面量（反斜杠必须先转义） */
+    private static String escapeJsString(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r");
     }
 
     private static String escapeJson(String s) {

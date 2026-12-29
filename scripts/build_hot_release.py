@@ -11,6 +11,8 @@
 用法：
   python scripts/build_hot_release.py            # 构建清单（main.py 末尾自动调用）
   python scripts/build_hot_release.py --prune-apk # 裁剪 output/（仅保留热更文件），用于 cap sync
+  python scripts/build_hot_release.py --dev --run-number 45 --commit b4f032c9 [--stage-dir devsite]
+      # 开发版热更清单：channel=dev，版本 X.Y.(1000+run)-dev.<run>.<commit8>；可同时整理发布目录
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ import shutil
 import sys
 import time
 from typing import Any, Dict, Iterable, List, Optional, Set
+
+try:
+    from .dev_version import dev_base_line, make_dev_version
+except ImportError:  # 以脚本方式运行或在测试中直接导入 scripts 目录
+    from dev_version import dev_base_line, make_dev_version
 
 SCHEMA_RELEASE = 1
 SCHEMA_MANIFEST = 1
@@ -234,6 +241,8 @@ def bump_version(project_root: str, ns: str, kind: str = 'hot') -> Dict[str, Any
     old = read_project_version(project_root, ns)
     major, minor, patch = parse_version(old)
     if kind == 'hot':
+        if patch + 1 >= 1000:
+            raise ValueError('热更号 patch 已达到开发版号段（>=1000），禁止继续热更；请改用包更（apk）提升基础线')
         new = '%d.%d.%d' % (major, minor, patch + 1)
     else:
         new = '%d.%d.0' % (major, minor + 1)
@@ -385,14 +394,75 @@ def collect_hot_files(project_root: str, ns: str, output_root: Optional[str] = N
     return files
 
 
+_DEV_HOT_CONFIG_RE = re.compile(r'(window\.__CX_HOT__\s*=\s*)(\{.*?\})(;)', re.S)
+
+
+def _patch_dev_hot_config(output_root: str, ns: str, dev_version: str, dev_meta: Dict[str, Any]) -> None:
+    """开发版构建：把 output/index.html 注入的 __CX_HOT__ 改写为开发版身份（只改产物，不回写仓库）。
+
+    正式版 index.html 由 main.py 的 inject_hot_config 注入 `window.__CX_HOT__ = {...};`；
+    开发版清单版本必须与页面内配置一致，否则热更后的页面仍以正式版版本号启动。
+    """
+    index_path = os.path.join(output_root, 'index.html')
+    if not os.path.isfile(index_path):
+        raise FileNotFoundError('开发版构建缺少 output/index.html: %s' % index_path)
+    with open(index_path, 'r', encoding='utf-8') as f:
+        html = f.read()
+    matches = _DEV_HOT_CONFIG_RE.findall(html)
+    if len(matches) != 1:
+        raise RuntimeError('未找到唯一的 window.__CX_HOT__ 注入，无法生成开发版热更清单（找到 %d 处）' % len(matches))
+    prefix, body, suffix = matches[0]
+    try:
+        cfg = json.loads(body)
+    except Exception as e:
+        raise RuntimeError('window.__CX_HOT__ 配置解析失败: %s' % e)
+    if not isinstance(cfg, dict):
+        raise RuntimeError('window.__CX_HOT__ 配置格式无效')
+    if cfg.get('app') != ns:
+        raise RuntimeError('window.__CX_HOT__ app 不匹配: %r != %s' % (cfg.get('app'), ns))
+    if str(cfg.get('channel') or '') == 'dev':
+        raise RuntimeError('output/index.html 已经是开发版配置，不能重复生成开发版清单')
+    cfg['version'] = dev_version
+    cfg['baseLine'] = dev_base_line(dev_version)
+    cfg['channel'] = 'dev'
+    cfg['devBuildId'] = dev_meta['buildId']
+    cfg['devCommit'] = dev_meta['commit']
+    cfg['devBuiltAt'] = dev_meta['builtAt']
+    new_body = json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))
+    html = html.replace(prefix + body + suffix, prefix + new_body + suffix, 1)
+    with open(index_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+
+
 def build_hot_release(
     project_root: str,
     ns: str,
     output_root: Optional[str] = None,
     version: Optional[str] = None,
+    dev: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     output = output_root or os.path.join(project_root, 'output')
     current = version or read_project_version(project_root, ns)
+    dev_meta: Optional[Dict[str, Any]] = None
+    if dev:
+        if not isinstance(dev, dict):
+            raise ValueError('dev 参数必须是字典')
+        if version:
+            raise ValueError('开发版清单不能同时指定 version 覆盖（开发版版本由 base 版本 + run + commit 计算）')
+        if dev.get('run_number') is None or not dev.get('commit'):
+            raise ValueError('开发版清单需要 run_number 与 commit')
+        built_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        dev_name = make_dev_version(current, dev.get('run_number'), dev.get('commit'))
+        commit_clean = str(dev.get('commit')).strip().lower()[:8]
+        dev_meta = {
+            'version': dev_name,
+            'baseLine': dev_base_line(dev_name),
+            'buildId': int(str(dev.get('run_number')).strip()),
+            'commit': commit_clean,
+            'builtAt': built_at,
+        }
+        _patch_dev_hot_config(output, ns, dev_name, dev_meta)
+        current = dev_name
     line = base_line(current)
     files = collect_hot_files(project_root, ns, output)
     manifest = {
@@ -411,13 +481,17 @@ def build_hot_release(
         'app': ns,
         'version': current,
         'baseLine': line,
-        'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'builtAt': dev_meta['builtAt'] if dev_meta else time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'manifest': {
             'file': manifest_rel,
             'sha256': hashlib.sha256(manifest_bytes).hexdigest(),
             'size': len(manifest_bytes),
         },
     }
+    if dev_meta:
+        release['channel'] = 'dev'
+        release['buildId'] = dev_meta['buildId']
+        release['commit'] = dev_meta['commit']
     release_path = os.path.join(output, 'hot', 'release.json')
     _write_bytes(release_path, _json_bytes(release))
     compat = write_legacy_app_compat(output)
@@ -425,6 +499,8 @@ def build_hot_release(
         'app': ns,
         'version': current,
         'baseLine': line,
+        'channel': 'dev' if dev_meta else 'stable',
+        'dev': dev_meta,
         'manifestPath': manifest_path,
         'releasePath': release_path,
         'fileCount': len(files),
@@ -432,6 +508,64 @@ def build_hot_release(
         'release': release,
         'legacyCompat': compat,
     }
+
+
+def _safe_manifest_rel(rel: Any) -> str:
+    p = str(rel or '').replace('\\', '/')
+    if not p or p.startswith('/') or ':' in p:
+        raise ValueError('清单路径无效: %r' % (rel,))
+    for seg in p.split('/'):
+        if seg in ('', '.', '..'):
+            raise ValueError('清单路径无效: %r' % (rel,))
+    return p
+
+
+def stage_dev_publish(
+    project_root: str,
+    ns: str,
+    output_root: Optional[str] = None,
+    dest_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """把开发版热更文件整理到独立发布目录（只含清单文件 + hot/manifest.json + hot/release.json）。
+
+    dev-web 工作流只需把该目录发布到 dev-site 分支，分支保持最小且与清单严格一致。
+    """
+    if not dest_dir:
+        raise ValueError('缺少发布目录')
+    output = output_root or os.path.join(project_root, 'output')
+    manifest_path = os.path.join(output, 'hot', 'manifest.json')
+    release_path = os.path.join(output, 'hot', 'release.json')
+    manifest = _read_json(manifest_path)
+    release = _read_json(release_path)
+    if release.get('channel') != 'dev':
+        raise ValueError('只有开发版清单（channel=dev）才能发布到 dev-site')
+    if manifest.get('version') != release.get('version') or manifest.get('app') != ns:
+        raise ValueError('清单与 release.json 不一致')
+    dest_abs = os.path.abspath(dest_dir)
+    out_abs = os.path.abspath(output)
+    if dest_abs == out_abs or dest_abs.startswith(out_abs + os.sep) or out_abs.startswith(dest_abs + os.sep):
+        raise ValueError('发布目录不能与 output 目录重叠: %s' % dest_dir)
+    if os.path.isdir(dest_abs):
+        shutil.rmtree(dest_abs)
+    os.makedirs(dest_abs, exist_ok=True)
+    copied = 0
+    total = 0
+    for item in manifest.get('files') or []:
+        rel = _safe_manifest_rel(item.get('path'))
+        src = os.path.join(output, *rel.split('/'))
+        if not os.path.isfile(src):
+            raise FileNotFoundError('清单文件缺失: %s' % rel)
+        dst = os.path.join(dest_abs, *rel.split('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        copied += 1
+        total += os.path.getsize(dst)
+    for hot_name in ('manifest.json', 'release.json'):
+        src = os.path.join(output, 'hot', hot_name)
+        dst = os.path.join(dest_abs, 'hot', hot_name)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+    return {'dest': dest_abs, 'version': release.get('version'), 'fileCount': copied, 'totalSize': total}
 
 
 def cleanup_legacy_output(project_root: str, output_root: Optional[str] = None) -> List[str]:
@@ -546,6 +680,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument('--verify', action='store_true', help='校验 output/hot/manifest.json 与当前 output 文件一致')
     parser.add_argument('--output', default=None, help='output 目录（默认 <project>/output）')
     parser.add_argument('--project', default=None, help='工程根目录（默认脚本上级目录）')
+    parser.add_argument('--dev', action='store_true', help='生成开发版热更清单（channel=dev）')
+    parser.add_argument('--run-number', default=None, help='GitHub Actions run_number（--dev 必填）')
+    parser.add_argument('--commit', default=None, help='短 commit（--dev 必填，7-40 位十六进制）')
+    parser.add_argument('--stage-dir', default=None, help='配合 --dev：把开发版发布文件整理到该目录')
     args = parser.parse_args(argv)
 
     project = os.path.abspath(args.project or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -554,6 +692,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         print('未知应用目录: %s（可用 --app 指定）' % ns, file=sys.stderr)
         return 2
     output = os.path.abspath(args.output) if args.output else os.path.join(project, 'output')
+    if args.dev:
+        if args.verify or args.prune_apk:
+            print('--dev 不能与 --verify / --prune-apk 同时使用', file=sys.stderr)
+            return 2
+        if args.run_number is None or not args.commit:
+            print('--dev 需要同时提供 --run-number 与 --commit', file=sys.stderr)
+            return 2
+        cleanup_legacy_output(project, output)
+        try:
+            result = build_hot_release(project, ns, output, dev={'run_number': args.run_number, 'commit': args.commit})
+            staged = stage_dev_publish(project, ns, output, args.stage_dir) if args.stage_dir else None
+        except Exception as e:
+            print('开发版热更清单生成失败: %s' % e, file=sys.stderr)
+            return 1
+        print('开发版热更清单生成完成: %s %s (%s) files=%d total=%.2fMB' % (
+            ns, result['version'], result.get('channel'), result['fileCount'], result['totalSize'] / (1024 * 1024),
+        ))
+        if staged:
+            print('开发版发布目录已就绪: %s files=%d total=%.2fMB' % (
+                staged['dest'], staged['fileCount'], staged['totalSize'] / (1024 * 1024),
+            ))
+        return 0
     if args.prune_apk:
         removed = prune_output_for_apk(project, ns, output)
         print('APK 裁剪完成: %s（删除 %d 项）' % (ns, len(removed)))

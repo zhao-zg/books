@@ -97,4 +97,104 @@ describe('lan-sync-webrtc.js', () => {
     test('close 在无连接时安全调用', () => {
         assert.doesNotThrow(() => win.BK.LanSyncWebRTC.close());
     });
+
+    // ── 局域网同步实际可用性修复的回归测试 ───────────────────────────
+
+    function makeFakeDC() {
+        return {
+            readyState: 'open',
+            binaryType: 'blob',
+            bufferedAmount: 0,
+            close: function () {},
+            send: function () {},
+            onopen: null, onclose: null, onerror: null, onmessage: null
+        };
+    }
+    function FakePC(dc) {
+        var self = this;
+        this.iceGatheringState = 'complete';
+        this.localDescription = null;
+        this.createDataChannel = function () { return dc; };
+        this.createOffer = function () { return Promise.resolve({ type: 'offer', sdp: 'v=0' }); };
+        this.setLocalDescription = function (desc) { self.localDescription = desc; return Promise.resolve(); };
+        this.setRemoteDescription = function () { return Promise.resolve(); };
+        this.addEventListener = function () {};
+        this.removeEventListener = function () {};
+        this.close = function () {};
+    }
+    function installFakeRTC(dc) {
+        win.RTCPeerConnection = function () { return new FakePC(dc); };
+        win.RTCSessionDescription = function () {};
+        win.RTCDataChannel = function () {};
+    }
+    function uninstallFakeRTC() {
+        delete win.RTCPeerConnection;
+        delete win.RTCSessionDescription;
+        delete win.RTCDataChannel;
+    }
+
+    test('createOffer 将 DataChannel binaryType 置为 arraybuffer', async () => {
+        var dc = makeFakeDC();
+        installFakeRTC(dc);
+        try {
+            await win.BK.LanSyncWebRTC.createOffer({});
+            assert.strictEqual(dc.binaryType, 'arraybuffer', '二进制帧必须按 ArrayBuffer 同步接收');
+        } finally {
+            win.BK.LanSyncWebRTC.close();
+            uninstallFakeRTC();
+        }
+    });
+
+    test('接收二进制分片按顺序拼接，超长尾块不会越界', async () => {
+        var dc = makeFakeDC();
+        installFakeRTC(dc);
+        var received = null;
+        try {
+            await win.BK.LanSyncWebRTC.createOffer({ onFile: function (buf) { received = buf; } });
+            dc.onmessage({ data: JSON.stringify({ type: 'file-start', name: 'sync.zip', size: 4 }) });
+            dc.onmessage({ data: new Uint8Array([1, 2]).buffer });
+            dc.onmessage({ data: new Uint8Array([3, 4, 9, 9]).buffer });
+            assert.ok(received, '应触发文件完成回调');
+            assert.deepStrictEqual(Array.from(new Uint8Array(received)), [1, 2, 3, 4]);
+        } finally {
+            win.BK.LanSyncWebRTC.close();
+            uninstallFakeRTC();
+        }
+    });
+
+    test('push 分片发送（≤32KB）并等待发送缓冲回落（背压）', async () => {
+        var dc = makeFakeDC();
+        installFakeRTC(dc);
+        var bytes = new Uint8Array(100 * 1024);
+        for (var i = 0; i < bytes.length; i++) bytes[i] = i & 0xff;
+        var control = [];
+        var binary = [];
+        dc.send = function (data) {
+            if (typeof data === 'string') { control.push(data); return; }
+            binary.push(data);
+            dc.bufferedAmount = 600 * 1024; // 超过高水位：必须等待回落
+            setTimeout(function () { dc.bufferedAmount = 0; }, 3);
+        };
+        try {
+            await win.BK.LanSyncWebRTC.createOffer({});
+            win.BK.SyncCore = { generateZipBytes: function () { return Promise.resolve(bytes); } };
+            var result = await win.BK.LanSyncWebRTC.push([], { mode: 'data' });
+            assert.strictEqual(result.sent, bytes.length);
+            assert.ok(control.some(function (c) { return JSON.parse(c).type === 'file-start'; }),
+                '应先发 file-start 控制消息');
+            var total = 0;
+            var merged = new Uint8Array(bytes.length);
+            binary.forEach(function (b) {
+                assert.ok(b.byteLength <= 32 * 1024, '单片不超过 32KB');
+                merged.set(b, total);
+                total += b.byteLength;
+            });
+            assert.strictEqual(total, bytes.length, '分片总和应等于原数据长度');
+            assert.deepStrictEqual(Array.from(merged.slice(0, 4)), [0, 1, 2, 3]);
+        } finally {
+            win.BK.LanSyncWebRTC.close();
+            uninstallFakeRTC();
+            delete win.BK.SyncCore;
+        }
+    });
 });

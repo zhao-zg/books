@@ -224,3 +224,137 @@
             );
         }
     };
+
+    // ==================== 开发版 APK（GitHub 直链 + 镜像，跳过正式站 CF 镜像） ====================
+    function _devDownloadSources(url, mirrors) {
+        var list = [];
+        function add(u) { if (u && list.indexOf(u) === -1) list.push(u); }
+        add(url);
+        (mirrors || []).forEach(function(m) {
+            var mm = String(m || '');
+            if (!mm) return;
+            if (!/\/$/.test(mm)) mm += '/';
+            add(mm + url);
+        });
+        return list;
+    }
+
+    async function _devRankSources(sources) {
+        var CapacitorHttp = getCapacitorHttp();
+        if (!CapacitorHttp || sources.length <= 1) return sources.slice();
+        var results = await Promise.all(sources.map(function(u, i) {
+            var st = Date.now();
+            return new Promise(function(resolve) {
+                var timer = setTimeout(function() { resolve({ i: i, ok: false, ms: Infinity }); }, 5000);
+                CapacitorHttp.get({ url: u, headers: { 'Range': 'bytes=0-102399' }, connectTimeout: 5000, readTimeout: 5000 })
+                    .then(function(resp) { clearTimeout(timer); resolve({ i: i, ok: !!resp && (resp.status === 200 || resp.status === 206), ms: Date.now() - st }); })
+                    .catch(function() { clearTimeout(timer); resolve({ i: i, ok: false, ms: Infinity }); });
+            });
+        }));
+        var ok = results.filter(function(r) { return r.ok; }).sort(function(a, b) { return a.ms - b.ms; });
+        var okSet = {};
+        ok.forEach(function(r) { okSet[r.i] = true; });
+        var ranked = ok.map(function(r) { return sources[r.i]; });
+        sources.forEach(function(u, i) { if (!okSet[i]) ranked.push(u); });
+        return ranked;
+    }
+
+    async function _devSha256Hex(blob) {
+        var bytes;
+        try {
+            bytes = new Uint8Array(await blob.arrayBuffer());
+        } catch (e) { return ''; }
+        try {
+            if (window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === 'function') {
+                var buf = await window.crypto.subtle.digest('SHA-256', bytes);
+                var arr = new Uint8Array(buf), hex = '';
+                for (var i = 0; i < arr.length; i++) { var h = arr[i].toString(16); hex += h.length === 1 ? '0' + h : h; }
+                return hex;
+            }
+        } catch (e) {}
+        try {
+            if (window.CXHotUpdate && window.CXHotUpdate._internal && typeof window.CXHotUpdate._internal.sha256Hex === 'function') {
+                return await window.CXHotUpdate._internal.sha256Hex(bytes);
+            }
+            if (window.CXHotUpdate && window.CXHotUpdate._internal && typeof window.CXHotUpdate._internal.sha256Pure === 'function') {
+                return window.CXHotUpdate._internal.sha256Pure(bytes);
+            }
+        } catch (e) {}
+        return '';
+    }
+
+    AppUpdate.downloadDevApk = async function(meta, opts) {
+        opts = opts || {};
+        if (!meta || !opts.url) { alert('开发版安装包地址无效'); return; }
+        var mirrors = opts.mirrors || ((window.BK_SERVERS && window.BK_SERVERS.githubMirrors) || (window.CX_SERVERS && window.CX_SERVERS.githubMirrors) || []);
+        if (!window.Capacitor || !window.Capacitor.Plugins) {
+            var link = document.createElement('a');
+            link.href = opts.url;
+            link.download = meta.file || opts.url.split('/').pop();
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            setTimeout(function() { document.body.removeChild(link); }, 100);
+            return;
+        }
+        var Filesystem = window.Capacitor.Plugins.Filesystem;
+        if (!Filesystem) { alert('Filesystem 插件未加载'); return; }
+        var filename = meta.file || opts.url.split('/').pop();
+        var saveAttempts = [
+            { dir: 'EXTERNAL', path: 'Download/' + filename, name: 'Download 目录' },
+            { dir: 'CACHE', path: 'downloads/' + filename, name: '缓存目录' },
+            { dir: 'DATA', path: 'downloads/' + filename, name: '数据目录' }
+        ];
+        showApkDownloadProgress('正在选择下载线路...', 5, 0, 0);
+        try {
+            var sources = await _devRankSources(_devDownloadSources(opts.url, mirrors));
+            var blob = null, lastErr = null;
+            for (var i = 0; i < sources.length; i++) {
+                try {
+                    updateApkDownloadProgress(i > 0 ? ('镜像下载失败，切换线路（' + (i + 1) + '/' + sources.length + '）...') : '正在下载开发版安装包...', 10, 0, 0);
+                    blob = await downloadFile(sources[i], function(message, progress, speed, downloaded) {
+                        updateApkDownloadProgress(message, Math.min(79, 10 + Math.round((progress || 0) * 0.69)), speed, downloaded);
+                    });
+                    if (!blob) throw new Error('下载结果为空');
+                    if (meta.size && blob.size !== meta.size) throw new Error('APK 大小不匹配: 已下载 ' + blob.size + ' 字节, 期望 ' + meta.size + ' 字节');
+                    if (meta.sha256) {
+                        var actualSha = await _devSha256Hex(blob);
+                        if (!actualSha || actualSha !== String(meta.sha256).toLowerCase()) throw new Error('APK 校验失败（sha256 不匹配）');
+                    }
+                    lastErr = null;
+                    break;
+                } catch (e) {
+                    lastErr = e;
+                    blob = null;
+                    console.warn('[开发版APK下载] 线路失败:', sources[i], e && e.message ? e.message : e);
+                }
+            }
+            if (!blob) throw (lastErr || new Error('所有下载线路都失败'));
+            updateApkDownloadProgress('下载完成，正在保存...', 80, 0, blob.size);
+            var base64 = await blobToBase64(blob, function(progress) {
+                updateApkDownloadProgress('正在处理文件 (' + progress + '%)...', 80 + Math.round(progress * 0.1), 0, blob.size);
+            });
+            updateApkDownloadProgress('正在保存到本地...', 90, 0, blob.size);
+            var fileUri = null, savedDir = null;
+            for (var s = 0; s < saveAttempts.length; s++) {
+                try {
+                    fileUri = await saveToFilesystem(saveAttempts[s].path, base64, saveAttempts[s].dir);
+                    savedDir = saveAttempts[s].name;
+                    break;
+                } catch (e) {
+                    if (s === saveAttempts.length - 1) throw new Error('无法保存文件: ' + e.message);
+                }
+            }
+            if (!fileUri) throw new Error('文件保存失败');
+            await this._installApk(fileUri, savedDir, filename, blob, function(message, progress, speed, downloaded) {
+                updateApkDownloadProgress(message, progress, speed, downloaded);
+            });
+            updateApkDownloadProgress('完成', 100, 0, blob.size);
+            setTimeout(function() { closeApkDownloadProgress(); }, 500);
+        } catch (error) {
+            closeApkDownloadProgress();
+            console.error('[开发版APK下载] 失败:', error);
+            alert('开发版安装包下载失败\n\n' + (error && error.message ? error.message : '未知错误'));
+        }
+    };
+

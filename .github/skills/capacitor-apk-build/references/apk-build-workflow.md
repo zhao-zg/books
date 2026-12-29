@@ -83,8 +83,8 @@ jobs:
     - name: Configure Android version
       run: |
         VERSION=${{ env.VERSION }}
-        IFS='.' read -ra PARTS <<< "$VERSION"
-        VERSION_CODE=$((${PARTS[0]} * 10000 + ${PARTS[1]:-0} * 100 + ${PARTS[2]:-0}))
+        # 新公式 major*1000000 + minor*10000 + patch（正式与开发版共用）
+        VERSION_CODE=$(python3 scripts/version_code.py "$VERSION")
 
         python3 << 'EOF'
         import re, sys

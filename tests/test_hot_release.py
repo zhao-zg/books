@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """热更发布脚本（build_hot_release.py / bump_version.py）单元测试。"""
 
+import base64
 import hashlib
 import json
 import os
@@ -15,6 +16,9 @@ if os.path.join(ROOT, 'scripts') not in sys.path:
 
 import build_hot_release as bhr  # noqa: E402
 import release_kind as rk  # noqa: E402
+import dev_version as dv  # noqa: E402
+import dev_channel as dch  # noqa: E402
+import version_code as vc  # noqa: E402
 
 
 def _write(path, content=b'x'):
@@ -348,6 +352,190 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(result['fileCount'], 2)
         _, manifest, _ = self._manifest(root, 'books', out)
         self.assertEqual([item['path'] for item in manifest['files']], ['index.html', 'js/app.js'])
+
+
+class DevVersionTests(unittest.TestCase):
+    def test_version_code_formula(self):
+        self.assertEqual(vc.version_code_for('1.7.1'), 1070001)
+        self.assertEqual(vc.version_code_for('1.7.1045-dev.45.b4f032c9'), 1071045)
+        self.assertEqual(vc.version_code_for('1.8.0'), 1080000)
+        self.assertEqual(vc.version_code_for('0.7.0'), 70000)
+        self.assertEqual(vc.version_code_for('1.10.3'), 1100003)
+        self.assertGreater(vc.version_code_for('1.7.1045-dev.45.b4f032c9'), vc.version_code_for('1.7.1'))
+        self.assertGreater(vc.version_code_for('1.8.0'), vc.version_code_for('1.7.1045-dev.45.b4f032c9'))
+        self.assertGreater(vc.version_code_for('1.7.1'), 10701, '新公式应大于旧公式已安装包')
+        for bad in ('1.7', 'abc', '1.7.10000', ''):
+            with self.assertRaises(ValueError):
+                vc.version_code_for(bad)
+
+    def test_dev_version(self):
+        self.assertEqual(dv.make_dev_version('1.7.1', 45, 'b4f032c9'), '1.7.1045-dev.45.b4f032c9')
+        self.assertEqual(dv.make_dev_version('1.7.1', '45', 'B4F032C9ABCDEF'), '1.7.1045-dev.45.b4f032c9')
+        self.assertEqual(dv.dev_base_line('1.7.1045-dev.45.b4f032c9'), '1.7')
+        for args in [
+            ('1.7.1', 0, 'b4f032c9'),
+            ('1.7.1', 9000, 'b4f032c9'),
+            ('1.7.1', 45, 'abc'),
+            ('1.7.1000', 45, 'b4f032c9'),
+            ('1.7', 45, 'b4f032c9'),
+        ]:
+            with self.assertRaises(ValueError):
+                dv.make_dev_version(*args)
+
+    def test_bump_blocked_in_dev_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_json(os.path.join(tmp, 'package.json'), {'name': 'sg', 'version': '0.6.999'})
+            with self.assertRaises(ValueError):
+                bhr.bump_version(tmp, 'sg', 'hot')
+            r = bhr.bump_version(tmp, 'sg', 'apk')
+            self.assertEqual(r['new'], '0.7.0')
+
+
+class DevManifestTests(unittest.TestCase):
+    def _make_sg_project(self, tmp, version='0.6.7'):
+        _write_json(os.path.join(tmp, 'package.json'), {'name': 'sg', 'version': version})
+        out = os.path.join(tmp, 'output')
+        hot_cfg = {'app': 'sg', 'version': version, 'baseLine': '0.6', 'autoCheckDefault': True, 'releasePath': 'hot/release.json'}
+        index = ('<!doctype html><html><head><script>window.__CX_HOT__ = %s;</script></head><body>sg</body></html>'
+                 % json.dumps(hot_cfg, ensure_ascii=False))
+        _write(os.path.join(out, 'index.html'), index)
+        _write(os.path.join(out, 'js', 'app.js'), 'console.log(1);')
+        _write(os.path.join(out, 'extra.bin'), b'not-in-manifest')
+        _write_json(os.path.join(out, 'version.json'), {'version': version})
+        return out
+
+    def test_dev_manifest_rewrites_version_and_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._make_sg_project(tmp)
+            r = bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': 'b4f032c9'})
+            self.assertEqual(r['channel'], 'dev')
+            self.assertEqual(r['version'], '0.6.1045-dev.45.b4f032c9')
+            self.assertEqual(r['baseLine'], '0.6')
+            # 仓库版本文件不被改写
+            with open(os.path.join(tmp, 'package.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['version'], '0.6.7')
+            with open(os.path.join(out, 'hot', 'release.json'), encoding='utf-8') as f:
+                rel = json.load(f)
+            self.assertEqual(rel['channel'], 'dev')
+            self.assertEqual(rel['buildId'], 45)
+            self.assertEqual(rel['commit'], 'b4f032c9')
+            self.assertEqual(rel['version'], '0.6.1045-dev.45.b4f032c9')
+            self.assertEqual(rel['baseLine'], '0.6')
+            with open(os.path.join(out, 'hot', 'manifest.json'), 'rb') as f:
+                mbytes = f.read()
+            self.assertEqual(hashlib.sha256(mbytes).hexdigest(), rel['manifest']['sha256'])
+            self.assertEqual(len(mbytes), rel['manifest']['size'])
+            manifest = json.loads(mbytes.decode('utf-8'))
+            self.assertEqual(manifest['version'], '0.6.1045-dev.45.b4f032c9')
+            paths = [i['path'] for i in manifest['files']]
+            self.assertIn('index.html', paths)
+            self.assertNotIn('version.json', paths)
+            with open(os.path.join(out, 'index.html'), encoding='utf-8') as f:
+                html = f.read()
+            self.assertIn('"channel":"dev"', html)
+            self.assertIn('"version":"0.6.1045-dev.45.b4f032c9"', html)
+            self.assertIn('"devBuildId":45', html)
+            self.assertIn('"devCommit":"b4f032c9"', html)
+            # 二次开发版构建应拒绝（index.html 已是开发版配置）
+            with self.assertRaises(RuntimeError):
+                bhr.build_hot_release(tmp, 'sg', dev={'run_number': 46, 'commit': 'c0ffee12'})
+
+    def test_dev_manifest_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._make_sg_project(tmp)
+            with self.assertRaises(ValueError):
+                bhr.build_hot_release(tmp, 'sg', dev={'run_number': 0, 'commit': 'b4f032c9'})
+            with self.assertRaises(ValueError):
+                bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': ''})
+            # 缺少 __CX_HOT__ 注入时失败
+            _write(os.path.join(out, 'index.html'), '<html><body>no config</body></html>')
+            with self.assertRaises(RuntimeError):
+                bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': 'b4f032c9'})
+
+    def test_release_stable_has_no_channel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._make_sg_project(tmp)
+            r = bhr.build_hot_release(tmp, 'sg')
+            self.assertEqual(r['channel'], 'stable')
+            self.assertNotIn('channel', r['release'])
+            self.assertNotIn('buildId', r['release'])
+
+    def test_stage_dev_publish_only_manifest_files_and_hot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._make_sg_project(tmp)
+            bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': 'b4f032c9'})
+            dest = os.path.join(tmp, 'devsite')
+            staged = bhr.stage_dev_publish(tmp, 'sg', dest_dir=dest)
+            self.assertEqual(staged['version'], '0.6.1045-dev.45.b4f032c9')
+            self.assertTrue(os.path.isfile(os.path.join(dest, 'index.html')))
+            self.assertTrue(os.path.isfile(os.path.join(dest, 'js', 'app.js')))
+            self.assertTrue(os.path.isfile(os.path.join(dest, 'hot', 'manifest.json')))
+            self.assertTrue(os.path.isfile(os.path.join(dest, 'hot', 'release.json')))
+            self.assertFalse(os.path.exists(os.path.join(dest, 'version.json')))
+            # 发布目录不能与 output 重叠
+            with self.assertRaises(ValueError):
+                bhr.stage_dev_publish(tmp, 'sg', dest_dir=os.path.join(out, 'nested'))
+            with self.assertRaises(ValueError):
+                bhr.stage_dev_publish(tmp, 'sg', dest_dir=tmp)
+        # 正式清单不能发布到 dev-site
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_sg_project(tmp)
+            bhr.build_hot_release(tmp, 'sg')
+            with self.assertRaises(ValueError):
+                bhr.stage_dev_publish(tmp, 'sg', dest_dir=os.path.join(tmp, 'devsite'))
+
+    def test_cli_dev_and_stage_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._make_sg_project(tmp)
+            dest = os.path.join(tmp, 'devsite')
+            rc = bhr.main([
+                '--app', 'sg', '--project', tmp, '--output', out,
+                '--dev', '--run-number', '45', '--commit', 'b4f032c9', '--stage-dir', dest,
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.isfile(os.path.join(dest, 'hot', 'release.json')))
+            # 缺少参数返回 2
+            self.assertEqual(bhr.main(['--app', 'sg', '--project', tmp, '--output', out, '--dev']), 2)
+
+
+class DevChannelTests(unittest.TestCase):
+    def test_config_urls_and_mirrors(self):
+        cfg = dch.dev_channel_config('cx', ['https://gh-proxy.com', 'https://gh-proxy.com/', 'https://ghproxy.net/', 'not-a-url', ''])
+        self.assertEqual(cfg['repo'], 'zhao-zg/cx')
+        self.assertEqual(cfg['apk'], 'TeHui-dev.apk')
+        self.assertEqual(cfg['mirrors'], ['https://gh-proxy.com/', 'https://ghproxy.net/'])
+        self.assertEqual(cfg['hotBaseUrls'][0], 'https://raw.githubusercontent.com/zhao-zg/cx/dev-site/')
+        self.assertIn('https://gh-proxy.com/https://raw.githubusercontent.com/zhao-zg/cx/dev-site/', cfg['hotBaseUrls'])
+        self.assertEqual(cfg['apkMetaUrls'][0], 'https://github.com/zhao-zg/cx/releases/download/dev/dev-apk.json')
+        self.assertEqual(cfg['apkUrl'], 'https://github.com/zhao-zg/cx/releases/download/dev/TeHui-dev.apk')
+        self.assertIn('https://gh-proxy.com/https://github.com/zhao-zg/cx/releases/download/dev/TeHui-dev.apk', cfg['apkUrls'])
+        for app, repo, apk in [
+            ('sg', 'zhao-zg/sg', 'Hymn-dev.apk'),
+            ('bible', 'zhao-zg/bible', 'bible-dev.apk'),
+            ('cx', 'zhao-zg/cx', 'TeHui-dev.apk'),
+            ('books', 'zhao-zg/books', 'Books-dev.apk'),
+        ]:
+            c = dch.dev_channel_config(app)
+            self.assertEqual((c['repo'], c['apk']), (repo, apk))
+        with self.assertRaises(ValueError):
+            dch.dev_channel_config('nope')
+
+    def test_rc4_encrypt_roundtrip(self):
+        enc = dch.dev_channel_config_enc('cx', ['https://gh-proxy.com/'])
+        self.assertNotIn('zhao-zg', enc)
+        raw = base64.b64decode(enc)
+        self.assertNotIn(b'zhao-zg', raw, '加密后二进制不应含明文仓库名')
+        plain = dch.rc4_crypt(raw, dch.DEV_CFG_KEY.encode('utf-8')).decode('utf-8')
+        cfg = json.loads(plain)
+        self.assertEqual(cfg['repo'], 'zhao-zg/cx')
+        self.assertEqual(cfg['mirrors'], ['https://gh-proxy.com/'])
+        wrong = dch.rc4_crypt(raw, b'wrong-key').decode('utf-8', 'ignore')
+        self.assertFalse(wrong.startswith('{'))
+        # 固定夹具（JS 单测 TEST_DEVCFG_SG_ENC 同值）：防止 Python/JS 两端 RC4 算法或口令漂移
+        self.assertEqual(
+            dch.dev_channel_config_enc('sg', []),
+            'MJbjLG929APl//BmSIeHAA/CPPlagqyCspPI9O1dAwyb8cDZR1FYd07KZxa6ZEOdtBF3OGpkUZ2d3O6wOREw3pNexmd1VQ0lx1ZWYoHmZFO3Hso2R9cmXZ6rO7IeCrQKxLRqgO01IXK90ALLbfms616VdGZ2qxPzg/vKd5xYlf9PE1/PZQ92MW8IJVqV2GRwXdQBDBpusvHZAjUDO0sP7HlfrTZ+BMbWuD4yf52ZcwUaW0sHc8v25LITIMmmCpHIFNIpIDtECS9qLdZNoj4VOkiINaY7OJ/jZHazecv+RY1n4ruPRKiDT62/YoAahQXHp8ITOjiEIUr9HOoAc218gf3nmkn1OXgdZqmh6uVEKFnVjUduD7FUPeniC/4jpIBKygHYewUNTlJEH7C5zowGcYQLVT2yTfHDlU2oMnOz9TteWnameyVyIPAm2cq29J6jMGz3r1LUPE7p/3KRqCfITz0ZFLKxPHbQ3K9JmQy7wflZm8ZUuzv4yjJKPlU14bRuqRlyyNmueAf22duCBOw='
+        )
 
 
 if __name__ == '__main__':

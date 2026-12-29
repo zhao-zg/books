@@ -28,9 +28,8 @@
 Android requires an integer `versionCode`:
 
 ```bash
-# From semantic version "1.2.3" → versionCode 10203
-IFS='.' read -ra PARTS <<< "$VERSION"
-VERSION_CODE=$((${PARTS[0]} * 10000 + ${PARTS[1]:-0} * 100 + ${PARTS[2]:-0}))
+# From semantic version "1.2.3" → versionCode 1020003（新公式：major*1000000 + minor*10000 + patch）
+VERSION_CODE=$(python3 scripts/version_code.py "$VERSION")
 ```
 
 ## Workflow Trigger Chain

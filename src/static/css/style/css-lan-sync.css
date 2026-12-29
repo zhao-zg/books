@@ -53,8 +53,12 @@
 }
 
 /* 配对码输入弹窗（BK.openDialog 承载） */
+/* 确认/选择弹窗（BK.openDialog 承载）：遮罩内独立卡片 */
 .lan-sync-code-dialog {
     display: flex; flex-direction: column; gap: 12px;
+    background: var(--card-bg, #FFFFFF); border-radius: 14px; padding: 18px 16px;
+    width: min(320px, calc(100vw - 48px)); box-sizing: border-box;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, .18);
 }
 .lan-sync-code-dialog-title { font-size: 16px; font-weight: 600; color: var(--text, #3A3835); }
 .lan-sync-code-dialog-desc { font-size: 13px; color: var(--text-muted, #999); }
@@ -114,7 +118,6 @@
 /* 分区 */
 .lan-sync-section { margin-bottom: 24px; }
 .lan-sync-section-title { font-size: 13px; color: var(--text-muted, #666); margin-bottom: 8px; font-weight: 600; }
-.lan-sync-section-hideable { display: none; }
 
 /* 手动连接：窄屏自动换行（flex 子项 min-width:0 允许收缩，防横向溢出） */
 .lan-sync-manual { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

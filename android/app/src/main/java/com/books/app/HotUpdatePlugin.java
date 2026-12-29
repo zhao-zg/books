@@ -168,6 +168,11 @@ public class HotUpdatePlugin extends Plugin {
             ret.put("pendingVersion", st.pendingVersion);
             ret.put("bootPending", st.bootPending);
             ret.put("attempts", st.attempts);
+            try {
+                android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+                long code = (android.os.Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : (long) pi.versionCode;
+                ret.put("apkVersionCode", code);
+            } catch (Exception ignored) {}
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("读取热更状态失败: " + e.getMessage());

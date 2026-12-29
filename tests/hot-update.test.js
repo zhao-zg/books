@@ -5,7 +5,63 @@ const assert = require('node:assert');
 
 const MODULE_PATH = require.resolve('../src/static/js/shared/hot-update.js');
 
+const TEST_DEV_APPS = {
+  sg: { repo: 'zhao-zg/sg', branch: 'dev-site', tag: 'dev', apk: 'Hymn-dev.apk' },
+  bible: { repo: 'zhao-zg/bible', branch: 'dev-site', tag: 'dev', apk: 'bible-dev.apk' },
+  cx: { repo: 'zhao-zg/cx', branch: 'dev-site', tag: 'dev', apk: 'TeHui-dev.apk' },
+  books: { repo: 'zhao-zg/books', branch: 'dev-site', tag: 'dev', apk: 'Books-dev.apk' }
+};
+
+// 模拟构建期 Python dev_channel_config 生成的开发版地址配置（仅测试辅助，不进入源码）
+function buildTestDevConfig(app, mirrors) {
+  const base = TEST_DEV_APPS[app];
+  if (!base) return null;
+  const ms = (mirrors || []).map((m) => String(m || '').trim()).filter(Boolean).map((m) => (m.endsWith('/') ? m : m + '/'));
+  const raw = 'https://raw.githubusercontent.com/' + base.repo + '/' + base.branch + '/';
+  const gh = 'https://github.com/' + base.repo + '/releases/download/' + base.tag + '/';
+  const meta = gh + 'dev-apk.json';
+  const apk = gh + base.apk;
+  return {
+    repo: base.repo, branch: base.branch, tag: base.tag, apk: base.apk, mirrors: ms,
+    hotBaseUrls: [raw].concat(ms.map((m) => m + raw)),
+    apkMetaUrls: [meta].concat(ms.map((m) => m + meta)),
+    apkUrls: [apk].concat(ms.map((m) => m + apk)),
+    apkUrl: apk
+  };
+}
+
+function testRc4Bytes(data, key) {
+  const s = new Array(256);
+  for (let i = 0; i < 256; i++) s[i] = i;
+  let j = 0;
+  for (let k = 0; k < 256; k++) {
+    j = (j + s[k] + key[k % key.length]) & 255;
+    const t = s[k]; s[k] = s[j]; s[j] = t;
+  }
+  const out = Buffer.alloc(data.length);
+  let a = 0; j = 0;
+  for (let n = 0; n < data.length; n++) {
+    a = (a + 1) & 255;
+    j = (j + s[a]) & 255;
+    const t = s[a]; s[a] = s[j]; s[j] = t;
+    out[n] = data[n] ^ s[(s[a] + s[j]) & 255];
+  }
+  return out;
+}
+
+function encryptDevCfg(obj) {
+  const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+  const cipher = testRc4Bytes(payload, Buffer.from('tg-dev-cfg-20261228-k9', 'utf8'));
+  return cipher.toString('base64');
+}
+
+// 由 Python scripts/dev_channel.py 对 sg（无镜像）实际生成，用于校验 Python↔JS RC4 加解密一致
+const TEST_DEVCFG_SG_ENC = 'MJbjLG929APl//BmSIeHAA/CPPlagqyCspPI9O1dAwyb8cDZR1FYd07KZxa6ZEOdtBF3OGpkUZ2d3O6wOREw3pNexmd1VQ0lx1ZWYoHmZFO3Hso2R9cmXZ6rO7IeCrQKxLRqgO01IXK90ALLbfms616VdGZ2qxPzg/vKd5xYlf9PE1/PZQ92MW8IJVqV2GRwXdQBDBpusvHZAjUDO0sP7HlfrTZ+BMbWuD4yf52ZcwUaW0sHc8v25LITIMmmCpHIFNIpIDtECS9qLdZNoj4VOkiINaY7OJ/jZHazecv+RY1n4ruPRKiDT62/YoAahQXHp8ITOjiEIUr9HOoAc218gf3nmkn1OXgdZqmh6uVEKFnVjUduD7FUPeniC/4jpIBKygHYewUNTlJEH7C5zowGcYQLVT2yTfHDlU2oMnOz9TteWnameyVyIPAm2cq29J6jMGz3r1LUPE7p/3KRqCfITz0ZFLKxPHbQ3K9JmQy7wflZm8ZUuzv4yjJKPlU14bRuqRlyyNmueAf22duCBOw=';
+
 function loadModule(cfg, storage) {
+  const input = Object.assign({}, cfg || {});
+  const noInjectedDev = input.noInjectedDev === true;
+  delete input.noInjectedDev;
   delete require.cache[MODULE_PATH];
   global.__CX_HOT__ = Object.assign({
     app: 'sg',
@@ -13,13 +69,23 @@ function loadModule(cfg, storage) {
     baseLine: '0.6',
     platform: 'web',
     autoCheckDefault: true
-  }, cfg || {});
+  }, input);
   global.localStorage = storage || {
     _data: {},
     getItem(k) { return Object.prototype.hasOwnProperty.call(this._data, k) ? this._data[k] : null; },
     setItem(k, v) { this._data[k] = String(v); },
     removeItem(k) { delete this._data[k]; }
   };
+  if (!noInjectedDev) {
+    const existing = (global.CX_SERVERS && typeof global.CX_SERVERS === 'object') ? global.CX_SERVERS : {};
+    const dev = buildTestDevConfig(global.__CX_HOT__.app, Array.isArray(existing.githubMirrors) ? existing.githubMirrors : []);
+    if (dev) {
+      // 与构建产物一致：devCfg = BASE64(RC4(JSON))，不把明文地址散落在页面其它地方
+      global.CX_SERVERS = Object.assign({}, existing, {
+        devCfg: encryptDevCfg(dev)
+      });
+    }
+  }
   require(MODULE_PATH);
   return global.CXHotUpdate;
 }
@@ -1783,5 +1849,764 @@ test('新基础包首启检查：PWA 不触发该逻辑（仅原生端）', asyn
   } finally {
     global.fetch = origFetch;
     delete global.CX;
+  }
+});
+
+// ===========================================================================
+// 开发版通道（GitHub 打包开发版：热更 + 安装包，隐藏入口：连点标题 10 下）
+// ===========================================================================
+
+function devReleaseFixture(overrides) {
+  const html = '<html>dev</html>';
+  const manifest = {
+    schema: 1, app: 'sg', version: '0.6.1045-dev.45.b4f032c9',
+    files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
+  };
+  const manifestText = JSON.stringify(manifest);
+  const release = Object.assign({
+    schema: 1, app: 'sg', channel: 'dev', version: '0.6.1045-dev.45.b4f032c9', baseLine: '0.6',
+    buildId: 45, commit: 'b4f032c9', builtAt: '2026-12-28T08:00:00Z',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  }, overrides || {});
+  const releaseText = JSON.stringify(release);
+  const apkMeta = {
+    schema: 1, app: 'sg', channel: 'dev', version: '0.6.1045-dev.45.b4f032c9',
+    versionCode: 601045, baseLine: '0.6', buildId: 45, commit: 'b4f032c9',
+    builtAt: '2026-12-28T08:10:00Z', file: 'Hymn-dev.apk', size: 123456, sha256: 'a'.repeat(64)
+  };
+  return {
+    html, manifest, manifestText, release, releaseText,
+    apkMeta, apkMetaText: JSON.stringify(apkMeta)
+  };
+}
+
+function devFetchMock(fx, extra) {
+  const fetched = [];
+  global.fetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (extra && typeof extra.onUrl === 'function') {
+      const r = extra.onUrl(u);
+      if (r) return r;
+    }
+    if (u.includes('raw.githubusercontent.com/zhao-zg/sg/dev-site/hot/release.json')) {
+      return { ok: true, status: 200, text: async () => fx.releaseText };
+    }
+    if (u.includes('dev-site/hot/manifest.json')) {
+      return { ok: true, status: 200, text: async () => fx.manifestText };
+    }
+    if (u.includes('dev-site/index.html')) {
+      const buf = Buffer.from(fx.html, 'utf8');
+      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'text/html' } };
+    }
+    if (u.includes('/releases/download/dev/dev-apk.json')) {
+      return { ok: true, status: 200, text: async () => fx.apkMetaText };
+    }
+    return { ok: false, status: 404 };
+  };
+  return fetched;
+}
+
+function makeNativePluginMock(state, calls) {
+  const st = Object.assign({
+    baseVersion: '0.6.7', baseLine: '0.6', activeVersion: '0.6.7', previousVersion: '',
+    pendingVersion: '', bootPending: false, fromBaseSupported: true, apkVersionCode: 60701
+  }, state || {});
+  const push = (name, args) => { if (calls) calls.push([name, args]); };
+  return {
+    _state: st,
+    getInfo: async () => Object.assign({}, st),
+    readLocalManifest: async () => ({
+      manifest: JSON.stringify({
+        schema: 1, app: 'sg', version: st.baseVersion,
+        files: [{ path: 'index.html', sha256: sha('<html>old</html>'), size: Buffer.byteLength('<html>old</html>') }]
+      })
+    }),
+    beginStage: async (a) => { push('beginStage', a); return {}; },
+    writeStageFile: async (a) => { push('writeStageFile', { path: a.path, version: a.version }); return {}; },
+    commit: async (a) => { push('commit', a); st.pendingVersion = a.version; return {}; },
+    activate: async (a) => { push('activate', a); st.activeVersion = a.version; st.pendingVersion = ''; return {}; },
+    discardStage: async (a) => { push('discardStage', a); return {}; },
+    markBootOk: async () => ({}),
+    cleanup: async () => ({}),
+    rollback: async () => ({})
+  };
+}
+
+function makeWaitFor() {
+  return function waitFor(fn, ms) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      (function tick() {
+        let v = false;
+        try { v = !!fn(); } catch (e) {}
+        if (v) return resolve();
+        if (Date.now() - t0 > (ms || 2000)) return reject(new Error('waitFor timeout'));
+        setTimeout(tick, 10);
+      })();
+    });
+  };
+}
+
+test('开发通道配置：地址加密写入 devCfg（RC4+BASE64）并由客户端解密，源码不含明文地址', () => {
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+
+  // 1) 未注入 devCfg 时不兜底任何地址；源码不含四端仓库地址与 APK 文件名（地址只在加密 devCfg 中）
+  const bare = loadModule({ app: 'cx', version: '1.7.1', baseLine: '1.7', platform: 'android', noInjectedDev: true });
+  assert.strictEqual(bare._internal.devChannelConfig(), null, '未注入 devCfg 时不得从代码中兜底出地址');
+  const src = require('node:fs').readFileSync(MODULE_PATH, 'utf8');
+  assert.ok(!/raw\.githubusercontent\.com|github\.com/.test(src), '源码不得含 GitHub 地址拼装/地址模板');
+  assert.ok(!/github\.com\/zhao-zg/.test(src), '源码不得含开发版 Release 地址');
+  assert.ok(!/TeHui-dev\.apk|Hymn-dev\.apk|bible-dev\.apk|Books-dev\.apk/.test(src), '源码不得含各端开发 APK 文件名');
+  assert.ok(/DEV_CFG_KEY/.test(src), '应通过口令加密 devCfg');
+
+  // 2) Python 构建产物夹具（RC4(JSON, DEV_CFG_KEY) + BASE64）能被 JS 正确解密，验证 Python↔JS 加解密一致
+  global.CX_SERVERS = { devCfg: TEST_DEVCFG_SG_ENC };
+  const hs = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', noInjectedDev: true });
+  const cs = hs._internal.devChannelConfig();
+  assert.strictEqual(cs.repo, 'zhao-zg/sg');
+  assert.strictEqual(cs.apkName, 'Hymn-dev.apk');
+  assert.strictEqual(cs.hotBaseUrls[0], 'https://raw.githubusercontent.com/zhao-zg/sg/dev-site/');
+  assert.strictEqual(cs.apkUrl, 'https://github.com/zhao-zg/sg/releases/download/dev/Hymn-dev.apk');
+  assert.ok(!JSON.stringify(cs).includes('\ufffd'), '解密后中文/URL 不应乱码');
+  assert.strictEqual(Buffer.from(TEST_DEVCFG_SG_ENC, 'base64').toString('utf8').includes('zhao-zg'), false, '明文 BASE64 中不含仓库地址（确为加密）');
+
+  // 3) CX_SERVERS.devCfg：加密形态（支持镜像前缀）
+  const mirrors = ['https://gh-proxy.com/', 'https://ghproxy.net'];
+  const devObj = buildTestDevConfig('cx', mirrors);
+  global.CX_SERVERS = { githubMirrors: mirrors, devCfg: encryptDevCfg(devObj) };
+  const hot = loadModule({ app: 'cx', version: '1.7.1', baseLine: '1.7', platform: 'android', noInjectedDev: true });
+  const cfg = hot._internal.devChannelConfig();
+  assert.strictEqual(cfg.repo, 'zhao-zg/cx');
+  assert.strictEqual(cfg.branch, 'dev-site');
+  assert.strictEqual(cfg.apkName, 'TeHui-dev.apk');
+  assert.strictEqual(cfg.hotBaseUrls[0], 'https://raw.githubusercontent.com/zhao-zg/cx/dev-site/');
+  assert.ok(cfg.hotBaseUrls.includes('https://gh-proxy.com/https://raw.githubusercontent.com/zhao-zg/cx/dev-site/'));
+  assert.strictEqual(cfg.apkMetaUrls[0], 'https://github.com/zhao-zg/cx/releases/download/dev/dev-apk.json');
+  assert.ok(cfg.apkMetaUrls.includes('https://gh-proxy.com/https://github.com/zhao-zg/cx/releases/download/dev/dev-apk.json'));
+  assert.strictEqual(cfg.apkUrl, 'https://github.com/zhao-zg/cx/releases/download/dev/TeHui-dev.apk');
+  assert.deepStrictEqual(cfg.mirrors, ['https://gh-proxy.com/', 'https://ghproxy.net/']);
+
+  // 4) BK_SERVERS.devCfg：books remote-config 运行时为加密字符串；同时兼容历史明文 JSON
+  delete global.CX_SERVERS;
+  const booksDev = buildTestDevConfig('books', ['https://gh-proxy.com/']);
+  global.BK_SERVERS = { devCfg: encryptDevCfg(booksDev) };
+  const hb = loadModule({ app: 'books', platform: 'web', noInjectedDev: true });
+  const cb = hb._internal.devChannelConfig();
+  assert.strictEqual(cb.repo, 'zhao-zg/books');
+  assert.strictEqual(cb.apkName, 'Books-dev.apk');
+  assert.ok(cb.apkUrls.includes('https://gh-proxy.com/https://github.com/zhao-zg/books/releases/download/dev/Books-dev.apk'));
+  global.BK_SERVERS = { devCfg: JSON.stringify(booksDev) };
+  const hb2 = loadModule({ app: 'books', platform: 'web', noInjectedDev: true });
+  assert.strictEqual(hb2._internal.devChannelConfig().apkName, 'Books-dev.apk', '兼容明文 JSON devCfg');
+
+  // 5) 四端映射（经注入加密 devCfg，不依赖 hot-update.js 源码常量）
+  delete global.BK_SERVERS;
+  for (const row of [
+    ['sg', 'zhao-zg/sg', 'Hymn-dev.apk'],
+    ['bible', 'zhao-zg/bible', 'bible-dev.apk'],
+    ['cx', 'zhao-zg/cx', 'TeHui-dev.apk'],
+    ['books', 'zhao-zg/books', 'Books-dev.apk']
+  ]) {
+    delete global.CX_SERVERS;
+    const h = loadModule({ app: row[0], platform: 'web' });
+    const c = h._internal.devChannelConfig();
+    assert.strictEqual(c.repo, row[1]);
+    assert.strictEqual(c.apkName, row[2]);
+  }
+
+  // 6) __CX_HOT__.dev 覆盖优先（测试/特殊构建）
+  delete global.CX_SERVERS;
+  const h2 = loadModule({
+    app: 'sg', platform: 'web', noInjectedDev: true,
+    dev: {
+      repo: 'me/sg', branch: 'dev-x', tag: 'devtag', apk: 'x.apk', mirrors: [],
+      hotBaseUrls: ['https://a.example/'], apkMetaUrls: ['https://b.example/meta.json'],
+      apkUrls: ['https://c.example/x.apk']
+    }
+  });
+  const c2 = h2._internal.devChannelConfig();
+  assert.strictEqual(c2.hotBaseUrls[0], 'https://a.example/');
+  assert.strictEqual(c2.apkMetaUrls[0], 'https://b.example/meta.json');
+  assert.strictEqual(c2.apkUrl, 'https://c.example/x.apk', '客户端只使用显式提供的 URL 列表，不自行拼装地址');
+  // 仅给 repo 字段不再兜底：永远不从客户端代码推导地址
+  delete global.CX_SERVERS;
+  const h3 = loadModule({ app: 'sg', platform: 'web', noInjectedDev: true, dev: { repo: 'me/sg', branch: 'dev-x', tag: 'devtag', apk: 'x.apk' } });
+  assert.strictEqual(h3._internal.devChannelConfig(), null, '缺少 URL 列表时不得由 repo 拼装地址');
+
+  // 7) devCfg 不污染正式通道 baseUrls（原生 getBaseUrls 递归收集 CX_SERVERS 时不应把加密串当 URL）
+  global.CX_SERVERS = { devCfg: encryptDevCfg(devObj) };
+  const hn = loadModule({ app: 'cx', platform: 'android', version: '1.7.1', baseLine: '1.7', noInjectedDev: true });
+  const baseUrls = hn._internal.getBaseUrls();
+  assert.deepStrictEqual(baseUrls, [], 'devCfg 不得进入正式通道 baseUrls');
+  delete global.CX_SERVERS;
+});
+
+test('开发版校验：validateDevRelease / validateDevApkMeta 拒绝缺字段与不匹配', () => {
+  const I = loadModule({ app: 'sg' })._internal;
+  const fx = devReleaseFixture();
+  const rel = JSON.parse(fx.releaseText);
+  assert.strictEqual(I.validateDevRelease(I.validateRelease(rel, 'sg')), rel);
+
+  for (const mut of [
+    { channel: undefined }, { buildId: 0 }, { buildId: '45' }, { commit: 'zz' },
+    { version: '0.7.1045-dev.45.b4f032c9', baseLine: '0.6' }
+  ]) {
+    const r = JSON.parse(fx.releaseText);
+    Object.assign(r, mut);
+    if (mut.channel === undefined) delete r.channel;
+    assert.throws(() => I.validateDevRelease(r), '应拒绝: ' + JSON.stringify(mut));
+  }
+
+  assert.strictEqual(I.validateDevApkMeta(Object.assign({}, fx.apkMeta)).versionCode, 601045);
+  for (const mut of [
+    { schema: 2 }, { app: 'cx' }, { channel: 'stable' }, { version: 'x' }, { versionCode: 0 },
+    { baseLine: '1' }, { buildId: -1 }, { commit: '12' }, { size: 0 }, { sha256: '123' }, { file: 'x.zip' }
+  ]) {
+    assert.throws(() => I.validateDevApkMeta(Object.assign({}, fx.apkMeta, mut)), '应拒绝: ' + JSON.stringify(mut));
+  }
+});
+
+test('开发版拉取：raw 失败回退镜像；全部失败给出 HTTP 404', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  const calls = [];
+  global.CX_SERVERS = { githubMirrors: ['https://gh-proxy.com/'] };
+  global.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.startsWith('https://gh-proxy.com/') && u.includes('hot/release.json')) {
+      return { ok: true, status: 200, text: async () => fx.releaseText };
+    }
+    if (u.startsWith('https://gh-proxy.com/') && u.includes('dev-apk.json')) {
+      return { ok: true, status: 200, text: async () => fx.apkMetaText };
+    }
+    return { ok: false, status: 404 };
+  };
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6' });
+    const rel = await hot._internal.fetchDevRelease();
+    assert.strictEqual(rel.release.version, '0.6.1045-dev.45.b4f032c9');
+    assert.strictEqual(rel.base, 'https://gh-proxy.com/https://raw.githubusercontent.com/zhao-zg/sg/dev-site/');
+    assert.ok(calls[0].startsWith('https://raw.githubusercontent.com/zhao-zg/sg/dev-site/hot/release.json'));
+    const meta = await hot._internal.fetchDevApkMeta();
+    assert.strictEqual(meta.meta.versionCode, 601045);
+    assert.ok(meta.url.startsWith('https://gh-proxy.com/https://github.com/zhao-zg/sg/releases/download/dev/'));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX_SERVERS;
+  }
+
+  global.fetch = async () => ({ ok: false, status: 404 });
+  try {
+    const hot2 = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', dev: { mirrors: [] } });
+    await assert.rejects(() => hot2._internal.fetchDevApkMeta(), /HTTP 404/);
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('开发版状态：解锁开关、安装记录与启动对账', () => {
+  const I = loadModule({ app: 'sg' })._internal;
+  assert.strictEqual(I.isDevUnlocked(), false);
+  I.setDevUnlocked(true);
+  assert.strictEqual(I.isDevUnlocked(), true);
+  I.setDevInstalled({ version: '0.6.1045-dev.45.b4f032c9', buildId: 45, commit: 'b4f032c9' });
+  assert.strictEqual(I.getDevInstalled().version, '0.6.1045-dev.45.b4f032c9');
+  assert.strictEqual(I.reconcileDevInstalled({ activeVersion: '0.6.7', pendingVersion: '' }), null);
+  assert.strictEqual(I.getDevInstalled(), null, 'activeVersion 不一致应清除开发版记录');
+  I.setDevInstalled({ version: '0.6.1045-dev.45.b4f032c9', buildId: 45, commit: 'b4f032c9' });
+  assert.ok(I.reconcileDevInstalled({ activeVersion: '0.6.7', pendingVersion: '0.6.1045-dev.45.b4f032c9' }), '待生效版本匹配应保留');
+  assert.ok(I.reconcileDevInstalled({ activeVersion: '0.6.1045-dev.45.b4f032c9', pendingVersion: '' }));
+  assert.strictEqual(I.isDevVersionLabel('0.6.1045-dev.45.b4f032c9'), true);
+  assert.strictEqual(I.isDevVersionLabel('0.6.7'), false);
+});
+
+test('开发版入口（jsdom）：检查更新标题连点 10 下解锁/隐藏，开发者选项原地出现', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+  const prevDoc = global.document;
+  const prevCX = global.CX;
+  const origFetch = global.fetch;
+  global.document = dom.window.document;
+  delete global.CX;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  global.fetch = async () => ({ ok: false, status: 404 });
+  function clickTitle() {
+    const el = dom.window.document.querySelector('.hot-title');
+    assert.ok(el, '应存在检查更新弹框标题');
+    el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  }
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const ind = hot._internal.showCheckingDialog('检查更新');
+    assert.ok(/检查更新/.test(dom.window.document.querySelector('.hot-title').textContent));
+    for (let i = 0; i < 9; i++) clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), false, '9 下不应解锁');
+    assert.strictEqual(dom.window.document.querySelector('.hot-dev-zone'), null);
+    clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), true, '第 10 下应解锁');
+    const zone = dom.window.document.querySelector('.hot-dev-zone');
+    assert.ok(zone && /开发者选项（GitHub 开发版）/.test(zone.textContent));
+    assert.ok(zone.querySelector('[data-dev="hot"]'));
+    assert.ok(zone.querySelector('[data-dev="hide"]'));
+    assert.strictEqual(zone.querySelector('[data-dev="apk"]'), null, 'PWA 不显示安装包开发版');
+    assert.strictEqual(dom.window.document.querySelectorAll('.hot-mask').length, 1, '解锁不应新开弹框');
+
+    for (let i = 0; i < 10; i++) clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), false, '已解锁时再连点 10 下应隐藏');
+    assert.strictEqual(dom.window.document.querySelector('.hot-dev-zone'), null);
+
+    for (let i = 0; i < 5; i++) clickTitle();
+    await new Promise((r) => setTimeout(r, 900));
+    for (let i = 0; i < 9; i++) clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), false, '间隔超过 800ms 应重置计数');
+    clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), true, '重置后重新累计 10 下应解锁');
+    ind.close();
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
+    try { dom.window.close(); } catch (e) {}
+  }
+});
+
+test('更新热更开发版（PWA）：确认→下载校验→提交→记录状态→重启生效', async () => {
+  const fx = devReleaseFixture();
+  installTestCaches(['hot-meta', 'hot-sg-0.6.7']);
+  global.location = { origin: 'https://example.com', reload() {} };
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const origFetch = global.fetch;
+  const fetched = devFetchMock(fx);
+  installDialogHost((html) => {
+    if (/发现开发版 v0\.6\.1045/.test(html)) return 'confirm';
+    if (/开发版更新完成/.test(html)) return 'confirm';
+    return null;
+  });
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    await hot._internal.writeHotMeta({
+      app: 'sg', baseVersion: '0.6.7', baseLine: '0.6',
+      activeVersion: '0.6.7', previousVersion: '', pendingVersion: ''
+    });
+    const res = await hot._internal.devCheckHotUpdate();
+    assert.strictEqual(res.status, 'restarting');
+    assert.strictEqual(res.version, fx.release.version);
+    const inst = hot._internal.getDevInstalled();
+    assert.ok(inst && inst.version === fx.release.version && inst.commit === 'b4f032c9');
+    const meta = await hot._internal.readHotMeta();
+    assert.strictEqual(meta.activeVersion, fx.release.version);
+    assert.ok(fetched.some((u) => u.includes('raw.githubusercontent.com/zhao-zg/sg/dev-site/hot/release.json')));
+    assert.ok(fetched.some((u) => u.includes('dev-site/index.html')));
+    assert.ok(!fetched.some((u) => u.includes('api.github.com')));
+    assert.ok(!fetched.some((u) => u.includes('example.com/hot/release.json')), '开发版流程不应请求正式站 release 清单');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+  }
+});
+
+test('更新热更开发版（原生）：baseLine 匹配时走插件 staging/commit/activate', async () => {
+  const fx = devReleaseFixture();
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const calls = [];
+  const plugin = makeNativePluginMock({}, calls);
+  global.Capacitor = { CapacitorHttp: { get: async () => ({ status: 200 }) }, Plugins: { HotUpdate: plugin } };
+  const origFetch = global.fetch;
+  devFetchMock(fx);
+  installDialogHost((html) => {
+    if (/发现开发版 v0\.6\.1045/.test(html)) return 'confirm';
+    if (/开发版更新完成/.test(html)) return 'confirm';
+    return null;
+  });
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const res = await hot._internal.devCheckHotUpdate();
+    assert.strictEqual(res.status, 'restarting');
+    assert.ok(calls.some((c) => c[0] === 'commit' && c[1].version === fx.release.version));
+    assert.ok(calls.some((c) => c[0] === 'activate' && c[1].version === fx.release.version));
+    assert.strictEqual(plugin._state.activeVersion, fx.release.version);
+    assert.ok(hot._internal.getDevInstalled());
+    assert.ok(calls.some((c) => c[0] === 'writeStageFile' && c[1].path === 'index.html'));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+  }
+});
+
+test('开发版热更基线守卫（原生）：基础线不一致时拒绝并提示先更新安装包开发版', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const fetched = devFetchMock(fx);
+  const plugin = makeNativePluginMock({ baseVersion: '0.7.0', baseLine: '0.7', activeVersion: '0.7.0', apkVersionCode: 70001 });
+  global.Capacitor = { Plugins: { HotUpdate: plugin } };
+  const opens = installDialogHost((html) => (/不适用于当前安装包/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.7.0', baseLine: '0.7', autoInit: false });
+    const res = await hot._internal.devCheckHotUpdate();
+    assert.strictEqual(res.status, 'base-mismatch');
+    assert.ok(opens.some((o) => /不适用于当前安装包/.test(o.html) && /更新安装包开发版/.test(o.html)));
+    assert.ok(!fetched.some((u) => u.includes('dev-site/hot/manifest.json')), '基线不匹配时不应拉取清单');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+  }
+});
+
+test('更新热更开发版（原生）：已装有同一开发版时报“已是最新”，不进入下载', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  devFetchMock(fx);
+  const plugin = makeNativePluginMock({ activeVersion: fx.release.version });
+  global.Capacitor = { Plugins: { HotUpdate: plugin } };
+  const opens = installDialogHost((html) => (/开发版已是最新/.test(html) ? 'close' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    hot._internal.setDevInstalled({ version: fx.release.version, buildId: 45, commit: 'b4f032c9' });
+    const res = await hot._internal.devCheckHotUpdate();
+    assert.strictEqual(res.status, 'up-to-date');
+    assert.ok(opens.some((o) => /开发版已是最新/.test(o.html)));
+    assert.ok(!opens.some((o) => /发现开发版 v/.test(o.html)));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+  }
+});
+
+test('安装包开发版（原生）：拉元信息→版本号比较→确认→调用 AppUpdate.downloadDevApk', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  global.CX_SERVERS = { githubMirrors: ['https://gh-proxy.com/'] };
+  devFetchMock(fx);
+  const plugin = makeNativePluginMock({ apkVersionCode: 60701 });
+  global.Capacitor = {
+    Plugins: {
+      App: { getInfo: async () => ({ version: '0.6.7', build: 60701 }) },
+      HotUpdate: plugin
+    }
+  };
+  const downloads = [];
+  global.AppUpdate = { downloadDevApk(meta, opts) { downloads.push({ meta, opts }); } };
+  const opens = installDialogHost((html) => (/发现开发版安装包/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const res = await hot._internal.devInstallApk();
+    assert.strictEqual(res.status, 'started');
+    assert.strictEqual(downloads.length, 1);
+    assert.strictEqual(downloads[0].meta.versionCode, 601045);
+    assert.strictEqual(downloads[0].opts.url, 'https://github.com/zhao-zg/sg/releases/download/dev/Hymn-dev.apk');
+    assert.deepStrictEqual(downloads[0].opts.mirrors, ['https://gh-proxy.com/']);
+    assert.ok(opens.some((o) => /发现开发版安装包 v0\.6\.1045/.test(o.html) && /下载并安装/.test(o.html)));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+    delete global.AppUpdate;
+    delete global.CX_SERVERS;
+  }
+});
+
+test('安装包开发版（原生）：版本号不高于本机时拒绝覆盖安装', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  devFetchMock(fx);
+  const newerDev = '0.6.2000-dev.99.deadbeef';
+  const plugin = makeNativePluginMock({ baseVersion: newerDev, apkVersionCode: 602000 });
+  global.Capacitor = {
+    Plugins: {
+      App: { getInfo: async () => ({ version: newerDev, build: 602000 }) },
+      HotUpdate: plugin
+    }
+  };
+  let downloads = 0;
+  global.AppUpdate = { downloadDevApk() { downloads++; } };
+  const opens = installDialogHost((html) => (/无法安装开发版安装包/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: newerDev, baseLine: '0.6', autoInit: false });
+    const res = await hot._internal.devInstallApk();
+    assert.strictEqual(res.status, 'cannot-install');
+    assert.strictEqual(downloads, 0);
+    assert.ok(opens.some((o) => /无法安装开发版安装包/.test(o.html) && /不允许降级/.test(o.html)));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+    delete global.AppUpdate;
+  }
+});
+
+test('安装包开发版（原生）：同一开发版安装包可“重新下载安装”', async () => {
+  const fx = devReleaseFixture();
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  devFetchMock(fx);
+  const plugin = makeNativePluginMock({ baseVersion: fx.release.version, activeVersion: fx.release.version, apkVersionCode: 601045 });
+  global.Capacitor = {
+    Plugins: {
+      App: { getInfo: async () => ({ version: fx.release.version, build: 601045 }) },
+      HotUpdate: plugin
+    }
+  };
+  const downloads = [];
+  global.AppUpdate = { downloadDevApk(meta, opts) { downloads.push(meta); } };
+  installDialogHost((html) => (/开发版安装包已是最新/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: fx.release.version, baseLine: '0.6', autoInit: false });
+    const res = await hot._internal.devInstallApk();
+    assert.strictEqual(res.status, 'started');
+    assert.strictEqual(downloads.length, 1, '确认重新下载后只应一次调用下载，不再二次确认');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+    delete global.AppUpdate;
+  }
+});
+
+test('安装包开发版（PWA）：不支持并提示使用热更开发版', async () => {
+  const origFetch = global.fetch;
+  global.fetch = origFetch;
+  const opens = installDialogHost((html) => (/暂不支持/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    const res = await hot._internal.devInstallApk();
+    assert.strictEqual(res.status, 'unsupported');
+    assert.ok(opens.some((o) => /暂不支持/.test(o.html) && /热更开发版/.test(o.html)));
+  } finally {
+    delete global.CX;
+  }
+});
+
+test('恢复正式版（PWA）：确认→重新下载正式版→清理开发版状态', async () => {
+  const devVer = '0.6.1045-dev.45.b4f032c9';
+  const stableHtml = '<html>stable</html>';
+  const stableManifest = {
+    schema: 1, app: 'sg', version: '0.6.7',
+    files: [{ path: 'index.html', sha256: sha(stableHtml), size: Buffer.byteLength(stableHtml) }]
+  };
+  const stableManifestText = JSON.stringify(stableManifest);
+  const stableRelease = {
+    schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: sha(stableManifestText), size: Buffer.byteLength(stableManifestText) }
+  };
+  installTestCaches(['hot-meta', 'hot-sg-' + devVer]);
+  global.location = { origin: 'https://example.com', reload() {} };
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('example.com/hot/release.json')) return { ok: true, status: 200, text: async () => JSON.stringify(stableRelease) };
+    if (u.includes('example.com/hot/manifest.json')) return { ok: true, status: 200, text: async () => stableManifestText };
+    if (u.includes('example.com/index.html')) {
+      const buf = Buffer.from(stableHtml, 'utf8');
+      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'text/html' } };
+    }
+    return { ok: false, status: 404 };
+  };
+  const opens = installDialogHost((html) => (/恢复正式版/.test(html) && /当前开发版热更/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    await hot._internal.writeHotMeta({
+      app: 'sg', baseVersion: '0.6.7', baseLine: '0.6',
+      activeVersion: devVer, previousVersion: '', pendingVersion: ''
+    });
+    // 不写本地安装记录：仅凭 state.activeVersion 为开发版也应能恢复正式版
+    assert.strictEqual(hot._internal.getDevInstalled(), null);
+    const res = await hot._internal.devRestoreStable();
+    assert.strictEqual(res.status, 'restarting');
+    assert.strictEqual(res.version, '0.6.7');
+    assert.strictEqual(hot._internal.getDevInstalled(), null, '恢复正式版成功后应清除开发版记录');
+    const meta = await hot._internal.readHotMeta();
+    assert.strictEqual(meta.activeVersion, '0.6.7');
+    assert.ok(opens.some((o) => /当前开发版热更：v0\.6\.1045-dev\.45\.b4f032c9/.test(o.html)));
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+  }
+});
+
+test('开发者选项区（jsdom）：结果弹框底部出现，点“更新热更开发版”走完开发版热更', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+  const prevDoc = global.document;
+  const prevCX = global.CX;
+  global.document = dom.window.document;
+  delete global.CX;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const fx = devReleaseFixture();
+  const devVer = fx.release.version;
+  installTestCaches(['hot-meta', 'hot-sg-0.6.7']);
+  global.location = { origin: 'https://example.com', reload() {} };
+  const stableRelease = {
+    schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: '0'.repeat(64), size: 0 }
+  };
+  const origFetch = global.fetch;
+  const fetched = [];
+  global.fetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u.startsWith('https://example.com/hot/release.json')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(stableRelease) };
+    }
+    if (u.includes('dev-site/hot/release.json')) return { ok: true, status: 200, text: async () => fx.releaseText };
+    if (u.includes('dev-site/hot/manifest.json')) return { ok: true, status: 200, text: async () => fx.manifestText };
+    if (u.includes('dev-site/index.html')) {
+      const buf = Buffer.from(fx.html, 'utf8');
+      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'text/html' } };
+    }
+    return { ok: false, status: 404 };
+  };
+  const waitFor = makeWaitFor();
+  const doc = dom.window.document;
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
+    hot._internal.setDevUnlocked(true);
+    const p = hot.checkForUpdates({ manual: true });
+    await waitFor(() => doc.querySelector('.hot-mask') && /当前已是最新版本/.test(doc.querySelector('.hot-mask').textContent), 1500);
+    await waitFor(() => doc.querySelector('.hot-dev-zone') && /热更开发版：v0\.6\.1045-dev\.45\.b4f032c9/.test(doc.querySelector('.hot-dev-zone').textContent), 1500);
+    const zone = doc.querySelector('.hot-dev-zone');
+    assert.ok(zone.querySelector('[data-dev="hot"]'));
+    assert.strictEqual(zone.querySelector('[data-dev="apk"]'), null, 'PWA 不显示安装包开发版按钮');
+    const maskBefore = doc.querySelector('.hot-mask');
+    zone.querySelector('[data-dev="hot"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const checkRes = await p;
+    assert.strictEqual(checkRes.status, 'up-to-date');
+    await waitFor(() => doc.querySelector('.hot-mask') && /发现开发版 v0\.6\.1045-dev\.45\.b4f032c9/.test(doc.querySelector('.hot-mask').textContent), 2000);
+    const confirmMask = doc.querySelector('.hot-mask');
+    assert.notStrictEqual(confirmMask, maskBefore, '检查结果弹框已关闭，开发版确认框为新弹框');
+    assert.strictEqual(confirmMask.querySelector('.hot-dev-zone'), null, '开发流程弹框内不再显示开发者选项区');
+    confirmMask.querySelector('button[data-hot="confirm"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await waitFor(() => doc.querySelector('.hot-mask') && /开发版更新完成/.test(doc.querySelector('.hot-mask').textContent), 2000);
+    doc.querySelector('.hot-mask button[data-hot="confirm"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await waitFor(() => {
+      const inst = hot._internal.getDevInstalled();
+      return inst && inst.version === devVer;
+    }, 2000);
+    await new Promise((r) => setTimeout(r, 120));
+    const meta = await hot._internal.readHotMeta();
+    assert.strictEqual(meta.activeVersion, devVer);
+    assert.ok(fetched.some((u) => u.includes('dev-site/hot/manifest.json')));
+    assert.ok(!fetched.some((u) => u.includes('api.github.com')));
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
+    try { dom.window.close(); } catch (e) {}
+  }
+});
+
+test('CX 宿主弹框（jsdom）：cx-dialog 标题连点 10 下就地展开开发者选项区，可隐藏', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+  const prevDoc = global.document;
+  const prevCX = global.CX;
+  const origFetch = global.fetch;
+  global.document = dom.window.document;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  global.fetch = async () => ({ ok: false, status: 404 });
+  global.CX = {
+    backStack: { push() {}, pop() {} },
+    lockOverlayScroll() { return function () {}; },
+    openDialog(o) {
+      const mask = dom.window.document.createElement('div');
+      mask.className = 'cx-dialog-mask';
+      mask.innerHTML = o.html || '';
+      dom.window.document.body.appendChild(mask);
+      return { mask, close() { if (mask.parentNode) mask.parentNode.removeChild(mask); if (o.onClose) o.onClose(); } };
+    }
+  };
+  const doc = dom.window.document;
+  function clickTitle() {
+    const el = doc.querySelector('.cx-dialog-title');
+    assert.ok(el, 'CX 宿主弹框应包含 cx-dialog-title');
+    el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  }
+  try {
+    const hot = loadModule({ app: 'cx', platform: 'web', version: '1.7.1', baseLine: '1.7', autoInit: false });
+    const ind = hot._internal.showCheckingDialog('检查更新');
+    for (let i = 0; i < 9; i++) clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), false);
+    assert.strictEqual(doc.querySelector('.cx-dialog .hot-dev-zone'), null);
+    clickTitle();
+    assert.strictEqual(hot._internal.isDevUnlocked(), true);
+    const zone = doc.querySelector('.cx-dialog .hot-dev-zone');
+    assert.ok(zone && /开发者选项（GitHub 开发版）/.test(zone.textContent));
+    assert.ok(zone.querySelector('[data-dev="hide"]'));
+    zone.querySelector('[data-dev="hide"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.strictEqual(hot._internal.isDevUnlocked(), false, '隐藏按钮应收起开发选项');
+    assert.strictEqual(doc.querySelector('.cx-dialog .hot-dev-zone'), null);
+    ind.close();
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
+    try { dom.window.close(); } catch (e) {}
+  }
+});
+
+test('恢复正式版（原生）：确认后从基准包重建并切回正式版（skipConfirm 复用重新热更）', async () => {
+  const devVer = '0.6.1045-dev.45.b4f032c9';
+  const stableHtml = '<html>stable</html>';
+  const stableManifest = {
+    schema: 1, app: 'sg', version: '0.6.7',
+    files: [{ path: 'index.html', sha256: sha(stableHtml), size: Buffer.byteLength(stableHtml) }]
+  };
+  const stableManifestText = JSON.stringify(stableManifest);
+  const stableRelease = {
+    schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
+    manifest: { file: 'hot/manifest.json', sha256: sha(stableManifestText), size: Buffer.byteLength(stableManifestText) }
+  };
+  const origFetch = global.fetch;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const calls = [];
+  const plugin = makeNativePluginMock({ activeVersion: devVer, previousVersion: '', pendingVersion: '' }, calls);
+  plugin._state.baseVersion = '0.6.7';
+  global.Capacitor = { Plugins: { HotUpdate: plugin } };
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('https://example.com/hot/release.json')) return { ok: true, status: 200, text: async () => JSON.stringify(stableRelease) };
+    if (u.includes('https://example.com/hot/manifest.json')) return { ok: true, status: 200, text: async () => stableManifestText };
+    if (u.includes('https://example.com/index.html')) {
+      const buf = Buffer.from(stableHtml, 'utf8');
+      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'text/html' } };
+    }
+    return { ok: false, status: 404 };
+  };
+  const opens = installDialogHost((html) => (/当前开发版热更/.test(html) ? 'confirm' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.6.7', baseLine: '0.6', autoInit: false, baseUrl: 'https://example.com/' });
+    hot._internal.setDevInstalled({ version: devVer, buildId: 45, commit: 'b4f032c9' });
+    const res = await hot._internal.devRestoreStable();
+    assert.strictEqual(res.status, 'restarting');
+    assert.strictEqual(res.version, '0.6.7');
+    assert.strictEqual(hot._internal.getDevInstalled(), null);
+    const commitCall = calls.find((c) => c[0] === 'commit');
+    assert.ok(commitCall && commitCall[1].fromBase === true, '恢复正式版应走 fromBase 重建');
+    assert.ok(calls.some((c) => c[0] === 'activate' && c[1].version === '0.6.7'));
+    assert.ok(opens.some((o) => /当前开发版热更：v0\.6\.1045-dev\.45\.b4f032c9/.test(o.html) && /恢复正式版/.test(o.html)));
+    assert.ok(!opens.some((o) => /开始重新热更/.test(o.html)), '应使用“恢复正式版”确认框，不再弹通用的重新热更确认');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
   }
 });

@@ -15,7 +15,7 @@
    *   - PWA 端没有安装包概念，统一按版本号大小决定是否热更（不受 minBase 影响）。
    */
 
-  var VERSION = '2.0.0';
+  var VERSION = '2.1.0';
   var DEFAULT_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
   var FETCH_TIMEOUT = 8000;
   var LS_AUTO = 'hot_auto_check_update';
@@ -31,6 +31,12 @@
   var CHANGELOG_HISTORY_PAGE = 5;
   var _changelogCache = {};
 
+  // 开发版通道（GitHub 打包开发版）：独立数据源，不参与自动检查与正式通道判定
+  var LS_DEV_UNLOCKED = 'hot_dev_unlocked';
+  var LS_DEV_INSTALLED = 'hot_dev_installed';
+  var DEV_TAP_COUNT = 10;
+  var DEV_TAP_GAP_MS = 800;
+  var DEV_RELEASE_PATH = 'hot/release.json';
   // 旧设置键兼容（仅用于首次迁移读取）
   var LEGACY_AUTO_KEYS = ['cx_auto_check_update', 'bk_auto_check_update'];
 
@@ -494,7 +500,15 @@
       '.hot-toast{position:fixed;top:0;left:0;right:0;z-index:9999;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;background:var(--brand,#3D8A5A);color:#fff;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.15);}',
       '.hot-toast-text{flex:1;font-weight:500;line-height:1.4;}',
       '.hot-toast-action{background:rgba(255,255,255,.25);border:none;color:#fff;font-size:12px;font-weight:600;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;}',
-      '.hot-toast-close{background:none;border:none;color:rgba(255,255,255,.85);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px;}'
+      '.hot-toast-close{background:none;border:none;color:rgba(255,255,255,.85);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px;}',
+      '.hot-dev-tap-target{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;}',
+      '.hot-dev-zone{margin-top:12px;padding-top:10px;border-top:1px dashed var(--border,#e5e5e5);font-size:12px;color:var(--text-muted,#666);}',
+      '.hot-dev-head{font-weight:600;color:var(--text,#222);margin-bottom:6px;font-size:13px;}',
+      '.hot-dev-line{margin:2px 0;line-height:1.5;word-break:break-all;}',
+      '.hot-dev-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}',
+      '.hot-dev-btn{min-height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--border,#ddd);background:transparent;color:var(--text,#222);font-size:12px;cursor:pointer;}',
+      '.hot-dev-btn:disabled{opacity:.5;cursor:default;}',
+      '.hot-dev-btn.ghost{color:var(--text-muted,#888);}'
     ].join('');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -674,6 +688,7 @@
       var decided = false;
       var clCfg = o.changelog || null;
       overlay.mask.innerHTML = buildActionDialogHtml(o, prefix);
+      setupDialogDevHooks(overlay, prefix, o);
       var histOverlay = null;
       var clView = null;
       function closeHistory() {
@@ -1793,7 +1808,7 @@
     if (typeof document === 'undefined' && !getDialogHost()) {
       return { close: function () {}, isOpen: function () { return false; } };
     }
-    var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" style="position:relative;">' +
+    var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true" data-hot-checking="1" style="position:relative;">' +
       '<button class="hot-dialog-x" data-hot="close" type="button" aria-label="关闭">×</button>' +
       '<div class="' + cls.title + '">' + escHtml(title || '检查更新') + '</div>' +
       '<div class="' + cls.desc + '">正在检查更新…</div>' +
@@ -1809,6 +1824,7 @@
         if (h) { try { h(); } catch (e) {} }
       }
     }, prefix);
+    setupDialogDevHooks(overlay, prefix);
     var checkClick = function (e) {
       var btn = findAction(e.target);
       if (btn && btn.getAttribute('data-hot') === 'close') {
@@ -1910,6 +1926,810 @@
     } catch (e) {}
   }
 
+  // ---------------------------------------------------------------------------
+  // 开发版通道（GitHub 打包开发版：热更 + 安装包）
+  // 入口：检查更新弹框标题连点 10 下解锁“开发者选项”区；不参与自动检查与正式通道判定
+  // ---------------------------------------------------------------------------
+
+  var devTapState = { count: 0, lastAt: 0, timer: null };
+  var devFlowDepth = 0;
+
+  function dedupeUrls(list) {
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var u = String(list[i] || '');
+      if (!u || seen[u]) continue;
+      seen[u] = true;
+      out.push(u);
+    }
+    return out;
+  }
+
+  function getGithubMirrors() {
+    var out = [];
+    try {
+      var a = global.CX_SERVERS && global.CX_SERVERS.githubMirrors;
+      var b = global.BK_SERVERS && global.BK_SERVERS.githubMirrors;
+      var src = (a && a.length) ? a : (b || []);
+      for (var i = 0; i < src.length; i++) {
+        var m = ensureTrailingSlash(src[i]);
+        if (m) out.push(m);
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  // devCfg 的 RC4 加密口令：必须与 scripts/dev_channel.py 的 DEV_CFG_KEY 保持一致
+  var DEV_CFG_KEY = 'tg-dev-cfg-20261228-k9';
+
+  function decodeBase64Bytes(b64) {
+    try {
+      var bin = (typeof global.atob === 'function') ? global.atob(String(b64)) : '';
+      if (!bin) return null;
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    } catch (e) { return null; }
+  }
+
+  function bytesToText(bytes) {
+    try {
+      if (!bytes || !bytes.length) return '';
+      if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(bytes);
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return decodeURIComponent(escape(bin));
+    } catch (e) { return ''; }
+  }
+
+  function decodeBase64Text(b64) {
+    return bytesToText(decodeBase64Bytes(b64));
+  }
+
+  function rc4Bytes(data, key) {
+    var bytes = (data instanceof Uint8Array) ? data : new Uint8Array(data || []);
+    var keyBytes = (key instanceof Uint8Array) ? key : utf8Bytes(String(key || ''));
+    if (!keyBytes.length) return new Uint8Array(0);
+    var s = new Uint8Array(256);
+    for (var i = 0; i < 256; i++) s[i] = i;
+    var j = 0;
+    for (var k = 0; k < 256; k++) {
+      j = (j + s[k] + keyBytes[k % keyBytes.length]) & 255;
+      var tmp = s[k]; s[k] = s[j]; s[j] = tmp;
+    }
+    var out = new Uint8Array(bytes.length);
+    var a = 0; j = 0;
+    for (var n = 0; n < bytes.length; n++) {
+      a = (a + 1) & 255;
+      j = (j + s[a]) & 255;
+      var t = s[a]; s[a] = s[j]; s[j] = t;
+      out[n] = bytes[n] ^ s[(s[a] + s[j]) & 255];
+    }
+    return out;
+  }
+
+  // 开发版地址集合由构建期加密后写入 remote-config：CX_SERVERS.devCfg / BK_SERVERS.devCfg
+  // 新格式：BASE64(RC4(JSON, DEV_CFG_KEY))；兼容历史明文 JSON 与未加密 BASE64(JSON)
+  function decodeDevCfgString(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return '';
+    if (text.charAt(0) === '{') return text;
+    var bytes = decodeBase64Bytes(text);
+    if (!bytes) return '';
+    var dec = bytesToText(rc4Bytes(bytes, utf8Bytes(DEV_CFG_KEY)));
+    if (dec && dec.charAt(0) === '{') return dec;
+    var plain = bytesToText(bytes);
+    if (plain && plain.charAt(0) === '{') return plain;
+    return '';
+  }
+
+  function readInjectedDevConfig() {
+    try {
+      var holders = [global.CX_SERVERS, global.BK_SERVERS];
+      for (var i = 0; i < holders.length; i++) {
+        var h = holders[i];
+        if (!h || typeof h !== 'object' || typeof h.devCfg !== 'string' || !h.devCfg) continue;
+        var text = decodeDevCfgString(h.devCfg);
+        if (!text) continue;
+        var obj = JSON.parse(text);
+        if (obj && typeof obj === 'object') return obj;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function devChannelConfig() {
+    var override = (CFG.dev && typeof CFG.dev === 'object') ? CFG.dev : {};
+    var injected = readInjectedDevConfig() || {};
+    var repo = String(override.repo || injected.repo || '');
+    var branch = String(override.branch || injected.branch || 'dev-site');
+    var tag = String(override.tag || injected.tag || 'dev');
+    var apkName = String(override.apk || injected.apk || '');
+    var mirrors = [];
+    if (Array.isArray(override.mirrors)) mirrors = override.mirrors.slice();
+    else if (Array.isArray(injected.mirrors)) mirrors = injected.mirrors.slice();
+    else mirrors = getGithubMirrors();
+    var hotBaseUrls = [];
+    var apkMetaUrls = [];
+    var apkUrls = [];
+    var hotSource = (Array.isArray(override.hotBaseUrls) && override.hotBaseUrls.length) ? override.hotBaseUrls
+      : (Array.isArray(injected.hotBaseUrls) ? injected.hotBaseUrls : []);
+    var metaSource = (Array.isArray(override.apkMetaUrls) && override.apkMetaUrls.length) ? override.apkMetaUrls
+      : (Array.isArray(injected.apkMetaUrls) ? injected.apkMetaUrls : []);
+    var apkSource = (Array.isArray(override.apkUrls) && override.apkUrls.length) ? override.apkUrls
+      : (Array.isArray(injected.apkUrls) ? injected.apkUrls : []);
+    for (var a = 0; a < hotSource.length; a++) { var hu = ensureTrailingSlash(hotSource[a]); if (hu) hotBaseUrls.push(hu); }
+    for (var b = 0; b < metaSource.length; b++) { var mu = String(metaSource[b] || ''); if (mu) apkMetaUrls.push(mu); }
+    for (var c = 0; c < apkSource.length; c++) { var au = String(apkSource[c] || ''); if (au) apkUrls.push(au); }
+    if (override.apkUrl) apkUrls = [String(override.apkUrl)].concat(apkUrls);
+    if (!apkUrls.length && injected.apkUrl) apkUrls = [String(injected.apkUrl)];
+    // 地址不再在客户端拼装：全部来自 remote-config 的加密 devCfg（或 __CX_HOT__.dev 显式提供的完整 URL 列表）
+    hotBaseUrls = dedupeUrls(hotBaseUrls);
+    apkMetaUrls = dedupeUrls(apkMetaUrls);
+    apkUrls = dedupeUrls(apkUrls);
+    if (!hotBaseUrls.length && !apkUrls.length) return null;
+    return {
+      repo: repo,
+      branch: branch,
+      tag: tag,
+      apkName: apkName,
+      mirrors: mirrors,
+      hotBaseUrls: hotBaseUrls,
+      apkMetaUrls: apkMetaUrls,
+      apkUrls: apkUrls,
+      apkUrl: apkUrls[0] || ''
+    };
+  }
+
+  function validateDevRelease(rel) {
+    if (rel.channel !== 'dev') throw new Error('不是开发版清单（缺少 channel:dev）');
+    if (typeof rel.buildId !== 'number' || !isFinite(rel.buildId) || rel.buildId <= 0 || Math.floor(rel.buildId) !== rel.buildId) {
+      throw new Error('开发版 release.json buildId 无效');
+    }
+    if (typeof rel.commit !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(rel.commit)) {
+      throw new Error('开发版 release.json commit 无效');
+    }
+    if (baseLineOf(rel.version) !== rel.baseLine) {
+      throw new Error('开发版 release.json 版本与 baseLine 不一致');
+    }
+    return rel;
+  }
+
+  async function fetchDevRelease(signal, opts) {
+    opts = opts || {};
+    var cfg = opts.cfg || devChannelConfig();
+    if (!cfg || !cfg.hotBaseUrls.length) throw new Error('开发通道未配置');
+    var lastErr = null;
+    for (var i = 0; i < cfg.hotBaseUrls.length; i++) {
+      var base = cfg.hotBaseUrls[i];
+      try {
+        var url = joinUrl(base, DEV_RELEASE_PATH) + '?t=' + Date.now();
+        var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, signal);
+        if (!res || !res.ok) throw new Error('开发版 release.json 请求失败: HTTP ' + (res ? res.status : '?'));
+        var text = await res.text();
+        var json = null;
+        try { json = JSON.parse(text); } catch (e) { throw new Error('开发版 release.json 解析失败'); }
+        validateRelease(json, APP);
+        validateDevRelease(json);
+        return { release: json, base: base };
+      } catch (e) {
+        if (isCancelError(e)) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('没有可用的开发版地址');
+  }
+
+  function validateDevApkMeta(meta) {
+    if (!meta || typeof meta !== 'object') throw new Error('dev-apk.json 格式无效');
+    if (meta.schema !== 1) throw new Error('dev-apk.json schema 不支持: ' + meta.schema);
+    if (meta.app !== APP) throw new Error('dev-apk.json app 不匹配: ' + meta.app);
+    if (meta.channel !== 'dev') throw new Error('dev-apk.json channel 无效');
+    if (!parseSemver(meta.version)) throw new Error('dev-apk.json version 无效: ' + meta.version);
+    if (typeof meta.versionCode !== 'number' || !isFinite(meta.versionCode) || meta.versionCode <= 0 || Math.floor(meta.versionCode) !== meta.versionCode) {
+      throw new Error('dev-apk.json versionCode 无效');
+    }
+    if (typeof meta.baseLine !== 'string' || !/^\d+\.\d+$/.test(meta.baseLine)) throw new Error('dev-apk.json baseLine 无效');
+    if (typeof meta.buildId !== 'number' || !isFinite(meta.buildId) || meta.buildId <= 0 || Math.floor(meta.buildId) !== meta.buildId) {
+      throw new Error('dev-apk.json buildId 无效');
+    }
+    if (typeof meta.commit !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(meta.commit)) throw new Error('dev-apk.json commit 无效');
+    if (typeof meta.size !== 'number' || !isFinite(meta.size) || meta.size <= 0) throw new Error('dev-apk.json size 无效');
+    if (typeof meta.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(meta.sha256)) throw new Error('dev-apk.json sha256 无效');
+    if (meta.file !== undefined && meta.file !== null) {
+      if (typeof meta.file !== 'string' || !/\.apk$/i.test(meta.file)) throw new Error('dev-apk.json file 无效');
+    }
+    return meta;
+  }
+
+  async function fetchDevApkMeta(signal) {
+    var cfg = devChannelConfig();
+    if (!cfg || !cfg.apkMetaUrls.length) throw new Error('开发通道未配置安装包地址');
+    var lastErr = null;
+    for (var i = 0; i < cfg.apkMetaUrls.length; i++) {
+      var raw = cfg.apkMetaUrls[i];
+      try {
+        var url = raw + (raw.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+        var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, signal);
+        if (!res || !res.ok) throw new Error('dev-apk.json 请求失败: HTTP ' + (res ? res.status : '?'));
+        var text = await res.text();
+        var json = null;
+        try { json = JSON.parse(text); } catch (e) { throw new Error('dev-apk.json 解析失败'); }
+        validateDevApkMeta(json);
+        return { meta: json, url: raw };
+      } catch (e) {
+        if (isCancelError(e)) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('没有可用的开发版安装包地址');
+  }
+
+  function isDevUnlocked() { return readLS(LS_DEV_UNLOCKED) === '1'; }
+
+  function setDevUnlocked(on) {
+    writeLS(LS_DEV_UNLOCKED, on ? '1' : '0');
+    return !!on;
+  }
+
+  function getDevInstalled() {
+    var raw = readLS(LS_DEV_INSTALLED);
+    if (!raw) return null;
+    try {
+      var o = JSON.parse(raw);
+      return (o && typeof o === 'object' && typeof o.version === 'string' && o.version) ? o : null;
+    } catch (e) { return null; }
+  }
+
+  function setDevInstalled(info) {
+    if (!info || !info.version) { clearDevInstalled(); return; }
+    try { writeLS(LS_DEV_INSTALLED, JSON.stringify(info)); } catch (e) {}
+  }
+
+  function clearDevInstalled() { removeLS(LS_DEV_INSTALLED); }
+
+  function reconcileDevInstalled(state) {
+    var inst = getDevInstalled();
+    if (!inst) return null;
+    var active = state && state.activeVersion ? String(state.activeVersion) : '';
+    var pending = state && state.pendingVersion ? String(state.pendingVersion) : '';
+    if (active !== inst.version && pending !== inst.version) {
+      clearDevInstalled();
+      return null;
+    }
+    return inst;
+  }
+
+  function isDevVersionLabel(v) {
+    return typeof v === 'string' && /-dev(?:[.\-+]|$)/.test(v);
+  }
+
+  function formatDevTime(iso) {
+    var t = String(iso || '');
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(t);
+    return m ? (m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ' UTC') : (t || '未知时间');
+  }
+
+  async function getInstalledApkInfo() {
+    var version = '', code = 0;
+    try {
+      var C = global.Capacitor;
+      if (C && C.Plugins) {
+        if (C.Plugins.App && typeof C.Plugins.App.getInfo === 'function') {
+          var ai = await C.Plugins.App.getInfo();
+          if (ai) { version = ai.version || ''; code = parseInt(ai.build, 10) || 0; }
+        }
+        var hp = getHotPlugin();
+        if (hp && typeof hp.getInfo === 'function') {
+          var hi = await hp.getInfo();
+          if (hi) {
+            if (hi.baseVersion) version = hi.baseVersion;
+            if (hi.apkVersionCode) code = parseInt(hi.apkVersionCode, 10) || code;
+          }
+        }
+      }
+    } catch (e) {}
+    if (!version) version = BUILD_VERSION;
+    return { version: version, versionCode: code, isDev: isDevVersionLabel(version) };
+  }
+
+  // ── 隐藏入口：检查更新弹框标题连点 10 下（连续间隔 ≤ 800ms） ──
+
+  function bindDevTitleTap(titleEl, mask, prefix) {
+    if (!titleEl || typeof titleEl.addEventListener !== 'function') return;
+    if (titleEl.__hotDevTapBound) return;
+    titleEl.__hotDevTapBound = true;
+    try { if (titleEl.classList && titleEl.classList.add) titleEl.classList.add('hot-dev-tap-target'); } catch (e) {}
+    titleEl.addEventListener('click', function () {
+      var now = Date.now();
+      if (devTapState.lastAt && (now - devTapState.lastAt) > DEV_TAP_GAP_MS) devTapState.count = 0;
+      devTapState.count += 1;
+      devTapState.lastAt = now;
+      if (devTapState.timer) clearTimeout(devTapState.timer);
+      devTapState.timer = setTimeout(function () {
+        devTapState.count = 0;
+        devTapState.lastAt = 0;
+        devTapState.timer = null;
+      }, DEV_TAP_GAP_MS + 40);
+      if (devTapState.count < DEV_TAP_COUNT) return;
+      devTapState.count = 0;
+      devTapState.lastAt = 0;
+      if (devTapState.timer) { clearTimeout(devTapState.timer); devTapState.timer = null; }
+      var turningOn = !isDevUnlocked();
+      setDevUnlocked(turningOn);
+      try {
+        if (global.navigator && typeof global.navigator.vibrate === 'function') global.navigator.vibrate(15);
+      } catch (e) {}
+      if (turningOn) {
+        if (mask) renderDevZone(mask, prefix);
+      } else {
+        removeDevZones();
+      }
+    });
+  }
+
+  function setupDialogDevHooks(overlay, prefix, o) {
+    if (!overlay || !overlay.mask || typeof overlay.mask.querySelector !== 'function') return;
+    prefix = prefix || detectDialogPrefix();
+    var cls = dialogClassNames(prefix);
+    var titleEl = overlay.mask.querySelector('.' + cls.title);
+    if (titleEl) bindDevTitleTap(titleEl, overlay.mask, prefix);
+    if (isDevUnlocked() && devFlowDepth <= 0 && !(o && o.hideDevZone)) {
+      renderDevZone(overlay.mask, prefix);
+    }
+  }
+
+  function devDialogRoot(mask, prefix) {
+    if (!mask || typeof mask.querySelector !== 'function') return null;
+    var cls = dialogClassNames(prefix || detectDialogPrefix());
+    return mask.querySelector('.' + cls.dialog);
+  }
+
+  function removeDevZones() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    try {
+      var list = document.querySelectorAll('.hot-dev-zone');
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].parentNode) list[i].parentNode.removeChild(list[i]);
+      }
+    } catch (e) {}
+  }
+
+  function removeDevZoneFromMask(mask, prefix) {
+    var root = devDialogRoot(mask, prefix);
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    try {
+      var zones = root.querySelectorAll('.hot-dev-zone');
+      for (var i = 0; i < zones.length; i++) {
+        if (zones[i].parentNode) zones[i].parentNode.removeChild(zones[i]);
+      }
+    } catch (e) {}
+  }
+
+  function devZoneHtml() {
+    var native = isNativePlatform();
+    var apkBtn = native ? '<button class="hot-dev-btn" data-dev="apk" type="button">更新安装包开发版</button>' : '';
+    return '<div class="hot-dev-head">开发者选项（GitHub 开发版）</div>' +
+      '<div class="hot-dev-line" data-dev-line="hot">热更开发版：获取中…</div>' +
+      (native ? '<div class="hot-dev-line" data-dev-line="apk">安装包开发版：获取中…</div>' : '') +
+      '<div class="hot-dev-line" data-dev-line="state"></div>' +
+      '<div class="hot-dev-actions">' +
+      '<button class="hot-dev-btn" data-dev="hot" type="button">更新热更开发版</button>' +
+      apkBtn +
+      '<button class="hot-dev-btn" data-dev="restore" type="button" style="display:none;">恢复正式版</button>' +
+      '<button class="hot-dev-btn ghost" data-dev="hide" type="button">隐藏开发选项</button>' +
+      '</div>';
+  }
+
+  function setDevLine(zone, key, text) {
+    var el = zone && typeof zone.querySelector === 'function' ? zone.querySelector('[data-dev-line="' + key + '"]') : null;
+    if (el) el.textContent = text;
+  }
+
+  function refreshDevZone(zone, prefix) {
+    var data = zone._hotDevData = { release: null, base: null, apkMeta: null, state: null, error: null, apkError: null };
+    var pState;
+    try { pState = getAdapter().getState(); } catch (e) { pState = Promise.resolve(null); }
+    Promise.resolve(pState).then(function (state) {
+      data.state = state || null;
+      reconcileDevInstalled(state);
+      var inst = getDevInstalled();
+      var activeDev = (state && isDevVersionLabel(state.activeVersion)) ? String(state.activeVersion) : '';
+      var line;
+      if (inst) line = '当前：开发版 v' + inst.version + '（' + inst.commit + '）';
+      else if (activeDev) line = '当前：开发版 v' + activeDev;
+      else line = '当前：正式版 v' + ((state && state.activeVersion) || BUILD_VERSION);
+      if (state && isDevVersionLabel(state.baseVersion)) line += ' · 安装包：开发版 v' + state.baseVersion;
+      setDevLine(zone, 'state', line);
+      var restoreBtn = zone && typeof zone.querySelector === 'function' ? zone.querySelector('[data-dev="restore"]') : null;
+      if (restoreBtn) restoreBtn.style.display = (inst || activeDev) ? '' : 'none';
+    }).catch(function () {});
+    var pRelease = fetchDevRelease(null).then(function (r) {
+      data.release = r.release; data.base = r.base; return r;
+    }, function (e) { data.error = e; return null; });
+    var pApk = isNativePlatform()
+      ? fetchDevApkMeta(null).then(function (m) { data.apkMeta = m.meta; return m; }, function (e) { data.apkError = e; return null; })
+      : Promise.resolve(null);
+    Promise.all([pRelease, pApk]).then(function () {
+      if (zone.isConnected === false || !zone.parentNode) return;
+      if (data.release) {
+        setDevLine(zone, 'hot', '热更开发版：v' + data.release.version + ' · ' + data.release.commit + ' · ' + formatDevTime(data.release.builtAt));
+      } else {
+        setDevLine(zone, 'hot', '热更开发版：获取失败' + (data.error && data.error.message ? '（' + data.error.message + '）' : ''));
+      }
+      if (isNativePlatform()) {
+        if (data.apkMeta) {
+          setDevLine(zone, 'apk', '安装包开发版：v' + data.apkMeta.version + ' · ' + formatBytes(data.apkMeta.size) + ' · ' + data.apkMeta.commit);
+        } else {
+          var em = data.apkError && data.apkError.message ? data.apkError.message : '';
+          setDevLine(zone, 'apk', /HTTP 404/.test(em)
+            ? '安装包开发版：尚未构建（请在 GitHub Actions 运行 dev-build）'
+            : ('安装包开发版：获取失败' + (em ? '（' + em + '）' : '')));
+        }
+      }
+    });
+  }
+
+  function renderDevZone(mask, prefix) {
+    if (typeof document === 'undefined') return;
+    if (!isDevUnlocked()) return;
+    if (!mask || typeof mask.querySelector !== 'function') return;
+    prefix = prefix || detectDialogPrefix();
+    var root = devDialogRoot(mask, prefix);
+    if (!root) return;
+    var zone = root.querySelector('[data-hot-dev-zone]');
+    if (!zone) {
+      try {
+        zone = document.createElement('div');
+        zone.className = 'hot-dev-zone';
+        zone.setAttribute('data-hot-dev-zone', '');
+        zone.innerHTML = devZoneHtml();
+        root.appendChild(zone);
+      } catch (e) { return; }
+      zone.addEventListener('click', function (e) {
+        var el = e.target;
+        while (el && el !== zone && !(el.getAttribute && el.getAttribute('data-dev'))) el = el.parentNode;
+        if (!el || el === zone) return;
+        if (e.stopPropagation) e.stopPropagation();
+        devZoneAction(mask, prefix, el.getAttribute('data-dev'));
+      });
+    }
+    refreshDevZone(zone, prefix);
+  }
+
+  function waitForMaskGone(mask) {
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish() { if (done) return; done = true; resolve(); }
+      if (!mask || mask.isConnected === false || mask.parentNode === null) { finish(); return; }
+      var t0 = Date.now();
+      (function check() {
+        if (done) return;
+        if (!mask || mask.isConnected === false || mask.parentNode === null) return finish();
+        if (Date.now() - t0 >= 250) return finish();
+        setTimeout(check, 15);
+      })();
+    });
+  }
+
+  function devZoneAction(mask, prefix, action) {
+    if (!action) return;
+    if (action === 'hide') {
+      setDevUnlocked(false);
+      removeDevZoneFromMask(mask, prefix);
+      return;
+    }
+    if (currentOperation) return;
+    var root = devDialogRoot(mask, prefix);
+    // 检查中弹框：正式检查还没给出结果，禁止从开发区并发发起更新
+    if (activeTask && root && root.getAttribute && root.getAttribute('data-hot-checking') === '1') return;
+    var closeBtn = mask && typeof mask.querySelector === 'function' ? mask.querySelector('[data-hot="close"]') : null;
+    var gone = waitForMaskGone(mask);
+    if (closeBtn && typeof closeBtn.click === 'function') {
+      try { closeBtn.click(); } catch (e) {}
+    }
+    gone.then(function () {
+      if (action === 'hot') return devCheckHotUpdate();
+      if (action === 'apk') return devInstallApk();
+      if (action === 'restore') return devRestoreStable();
+    }).catch(function () {});
+  }
+
+  function beginDevTask(fn) {
+    if (currentOperation) return Promise.resolve({ status: 'busy' });
+    if (activeTask) {
+      var pending = activeTask;
+      return Promise.resolve(pending).catch(function () {}).then(function () {
+        return beginDevTask(fn);
+      });
+    }
+    activeTaskIsManual = false;
+    var task = (async function () {
+      devFlowDepth++;
+      try {
+        return await fn();
+      } catch (e) {
+        return { status: 'error', error: e && e.message ? e.message : String(e) };
+      } finally {
+        devFlowDepth--;
+      }
+    })();
+    activeTask = task;
+    return task.finally(function () {
+      if (activeTask === task) {
+        activeTask = null;
+        activeTaskIsManual = false;
+      }
+    });
+  }
+
+  async function devErrorDialog(title, err) {
+    var msg = err && err.message ? err.message : String(err);
+    try {
+      await showActionDialog({ title: title, desc: msg, confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok' });
+    } catch (e) {}
+    return { status: 'error', error: msg };
+  }
+
+  async function doDevCheckHotUpdate(opts) {
+    opts = opts || {};
+    var cfg = devChannelConfig();
+    if (!cfg) return devErrorDialog('开发通道未配置', new Error('当前应用没有开发版通道配置'));
+    var state = null;
+    try { state = await getAdapter().getState(); } catch (e) { state = null; }
+    reconcileDevInstalled(state);
+
+    // 1) 获取开发版 release.json（带可取消进度层）
+    var fetched = null;
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var overlay = (typeof document !== 'undefined') ? showProgressOverlay('检查开发版', '正在获取开发版信息…') : null;
+    var cancelled = false;
+    if (overlay) overlay.onCancel(function () { cancelled = true; try { if (ctrl) ctrl.abort(); } catch (e) {} });
+    try {
+      fetched = await fetchDevRelease(ctrl ? ctrl.signal : null, { cfg: cfg });
+    } catch (e) {
+      if (overlay) { try { overlay.close(); } catch (e2) {} }
+      if (cancelled || isCancelError(e)) return { status: 'cancelled' };
+      var msg = e && e.message ? e.message : String(e);
+      if (/request failed|获取失败|超时|Failed to fetch/i.test(msg)) {
+        return devErrorDialog('获取开发版失败', new Error('无法获取开发版信息（' + msg + '）。\n请确认 GitHub 可访问后重试。'));
+      }
+      return devErrorDialog('获取开发版失败', e);
+    }
+    if (overlay) { try { overlay.close(); } catch (e) {} }
+    if (cancelled) return { status: 'cancelled' };
+
+    var rel = fetched.release;
+    var base = fetched.base;
+    if (isNativePlatform()) {
+      var localBase = String((state && state.baseLine) || BASE_LINE || '');
+      if (rel.baseLine !== localBase) {
+        await showActionDialog({
+          title: '开发版热更不适用于当前安装包',
+          desc: '开发版热更基于 ' + rel.baseLine + ' 基线，当前安装包为 ' + localBase + ' 基线。\n请先点击「更新安装包开发版」。',
+          confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+        });
+        return { status: 'base-mismatch', release: rel };
+      }
+    }
+
+    var ap = getAdapter();
+    var inst = getDevInstalled();
+    var curVersion = inst ? inst.version : (isDevVersionLabel(state && state.activeVersion) ? String(state.activeVersion) : '');
+    var cmp = curVersion ? compareSemver(rel.version, curVersion) : 1;
+    if (cmp <= 0 && !opts.force) {
+      if (cmp === 0) {
+        var again = await showActionDialog({
+          title: '开发版已是最新',
+          desc: '当前开发版：v' + curVersion + '\n最新开发版：v' + rel.version + '（' + rel.commit + '）',
+          cancelText: '取消', cancelValue: 'cancel',
+          confirmText: '重新下载开发版', confirmValue: 'reinstall'
+        });
+        if (again !== 'reinstall') return { status: 'up-to-date', version: rel.version };
+        var re = await reapplyUpdate(base, rel, state || {}, {
+          skipConfirm: true,
+          progressTitle: '正在重新下载开发版 v' + rel.version
+        });
+        if (re && (re.status === 'restarting' || re.status === 'done')) {
+          setDevInstalled({
+            version: rel.version, buildId: rel.buildId, commit: rel.commit, builtAt: rel.builtAt,
+            prevVersion: (state && state.activeVersion) || '', appliedAt: Date.now()
+          });
+          return { status: 'restarting', version: rel.version, release: rel };
+        }
+        return re || { status: 'error', error: '重新下载失败' };
+      }
+      await showActionDialog({
+        title: '开发版已是最新',
+        desc: '当前开发版 v' + curVersion + ' 高于远端开发版 v' + rel.version + '，开发通道不降级。',
+        confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+      });
+      return { status: 'up-to-date', version: curVersion };
+    }
+
+    // 2) 拉清单计算差异并确认
+    var manifest = null;
+    try {
+      manifest = await fetchManifest(rel, base, null);
+    } catch (e) {
+      if (isCancelError(e)) return { status: 'cancelled' };
+      return devErrorDialog('获取开发版清单失败', e);
+    }
+    var localManifest = null;
+    try { localManifest = await ap.readLocalManifest(); } catch (e) { localManifest = null; }
+    if (localManifest && localManifest.version !== (state && state.activeVersion)) localManifest = null;
+    var diff = computeDiff(localManifest, manifest, state && state.activeVersion);
+    var decision = await showActionDialog({
+      title: '发现开发版 v' + rel.version,
+      desc: 'commit ' + rel.commit + ' · 构建 ' + formatDevTime(rel.builtAt) + '\n当前：v' + ((state && state.activeVersion) || BUILD_VERSION) +
+        '\n预计下载：' + formatBytes(diff.totalBytes) + '（' + diff.changed.length + ' 个文件）' +
+        '\n更新后重启生效；可在开发选项中“恢复正式版”。',
+      cancelText: '取消', cancelValue: 'cancel',
+      confirmText: '立即更新', confirmValue: 'update'
+    });
+    if (decision !== 'update') return { status: 'cancelled' };
+
+    var result = await performUpdate(base, rel, manifest, diff, state || {}, {
+      progressTitle: '正在更新到开发版 v' + rel.version
+    });
+    if (result.status === 'done') {
+      setDevInstalled({
+        version: rel.version, buildId: rel.buildId, commit: rel.commit, builtAt: rel.builtAt,
+        prevVersion: (state && state.activeVersion) || '', appliedAt: Date.now()
+      });
+      var restart = await showActionDialog({
+        title: '开发版更新完成',
+        desc: '开发版 v' + rel.version + ' 已下载完成，\n重启应用后生效。',
+        cancelText: '稍后重启', cancelValue: 'later',
+        confirmText: '立即重启', confirmValue: 'restart'
+      });
+      if (restart === 'restart') {
+        try { await ap.activate(rel.version); } catch (e) { return devErrorDialog('重启失败', e); }
+        return { status: 'restarting', version: rel.version, release: rel };
+      }
+      return { status: 'updated', restartDeferred: true, version: rel.version, release: rel };
+    }
+    if (result.status === 'cancelled') return { status: 'cancelled' };
+    return devErrorDialog('开发版更新失败', new Error(result.error || '未知错误'));
+  }
+
+  function devCheckHotUpdate(opts) {
+    return beginDevTask(function () { return doDevCheckHotUpdate(opts); });
+  }
+
+  async function doDevInstallApk() {
+    if (!isNativePlatform()) {
+      await showActionDialog({
+        title: '暂不支持', desc: 'PWA 不支持安装包更新，请使用「更新热更开发版」。',
+        confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+      });
+      return { status: 'unsupported' };
+    }
+    var cfg = devChannelConfig();
+    if (!cfg || !cfg.apkName) return devErrorDialog('开发通道未配置', new Error('缺少安装包地址配置'));
+    var fetched = null;
+    try {
+      var overlay = (typeof document !== 'undefined') ? showProgressOverlay('检查开发版安装包', '正在获取安装包信息…') : null;
+      try {
+        fetched = await fetchDevApkMeta(null);
+      } finally {
+        if (overlay) { try { overlay.close(); } catch (e) {} }
+      }
+    } catch (e) {
+      var em = e && e.message ? e.message : String(e);
+      if (/HTTP 404/.test(em)) {
+        await showActionDialog({
+          title: '尚未构建开发版安装包',
+          desc: 'GitHub Actions 尚未产出 dev-apk.json。\n请在仓库 Actions 中手动运行 dev-build，并选择包含 apk 的构建类型（both / apk）。',
+          confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+        });
+      } else {
+        return devErrorDialog('获取开发版安装包失败', e);
+      }
+      return { status: 'error', error: em };
+    }
+    var meta = fetched.meta;
+    var inst = await getInstalledApkInfo();
+    var reinstalling = false;
+    if (inst.versionCode > 0 && meta.versionCode <= inst.versionCode) {
+      if (meta.versionCode === inst.versionCode && inst.isDev) {
+        var again = await showActionDialog({
+          title: '开发版安装包已是最新',
+          desc: '当前安装包：v' + inst.version + '\n开发版安装包：v' + meta.version + '（' + meta.commit + '）',
+          cancelText: '取消', cancelValue: 'cancel',
+          confirmText: '重新下载安装', confirmValue: 'reinstall'
+        });
+        if (again !== 'reinstall') return { status: 'up-to-date', version: meta.version };
+        reinstalling = true;
+      } else {
+        await showActionDialog({
+          title: '无法安装开发版安装包',
+          desc: '开发版安装包版本号（' + meta.versionCode + '）不高于当前安装包（' + inst.versionCode + '，v' + inst.version + '）。\nAndroid 不允许降级安装；如需回到正式安装包，请卸载后安装正式版，或等待下一基础线正式包。',
+          confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+        });
+        return { status: 'cannot-install', meta: meta, current: inst };
+      }
+    }
+    if (!reinstalling) {
+      var decision = await showActionDialog({
+        title: '发现开发版安装包 v' + meta.version,
+        desc: 'commit ' + meta.commit + ' · ' + formatDevTime(meta.builtAt) +
+          '\n大小：' + formatBytes(meta.size) +
+          '\n当前安装包：v' + inst.version + (inst.versionCode > 0 ? '（' + inst.versionCode + '）' : '') +
+          '\n将覆盖安装并保留应用数据。',
+        cancelText: '取消', cancelValue: 'cancel',
+        confirmText: '下载并安装', confirmValue: 'install'
+      });
+      if (decision !== 'install') return { status: 'cancelled' };
+    }
+    var AU = global.AppUpdate;
+    var mirrors = (cfg.mirrors || []).slice();
+    if (AU && typeof AU.downloadDevApk === 'function') {
+      try { AU.downloadDevApk(meta, { mirrors: mirrors, url: cfg.apkUrl }); } catch (e) { return devErrorDialog('下载开发版安装包失败', e); }
+      return { status: 'started', version: meta.version, meta: meta };
+    }
+    if (AU && typeof AU.downloadApkWithUI === 'function') {
+      AU.downloadApkWithUI(cfg.apkUrl, meta.size, { dev: true, mirrors: mirrors, expectedSha256: meta.sha256, filename: meta.file || cfg.apkName });
+      return { status: 'started', version: meta.version, meta: meta };
+    }
+    if (typeof global.open === 'function') {
+      try { global.open(cfg.apkUrl); } catch (e) {}
+    }
+    return devErrorDialog('无法自动下载', new Error('AppUpdate 模块不可用，请手动下载：' + cfg.apkUrl));
+  }
+
+  function devInstallApk() {
+    return beginDevTask(function () { return doDevInstallApk(); });
+  }
+
+  async function doDevRestoreStable() {
+    var ap = getAdapter();
+    var state = null;
+    try { state = await ap.getState(); } catch (e) { state = null; }
+    var inst = reconcileDevInstalled(state);
+    var activeDev = (state && isDevVersionLabel(state.activeVersion)) ? String(state.activeVersion) : '';
+    if (!inst && !activeDev) {
+      await showActionDialog({
+        title: '恢复正式版',
+        desc: '当前不是开发版热更状态（没有可回退的开发版热更记录）。',
+        confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+      });
+      return { status: 'noop' };
+    }
+    var devVersion = inst ? inst.version : activeDev;
+    var devCommit = inst ? (inst.commit || '') : '';
+    var choice = await showActionDialog({
+      title: '恢复正式版',
+      desc: '当前开发版热更：v' + devVersion + (devCommit ? '（' + devCommit + '）' : '') + '\n将重新' + (isNativePlatform() ? '热更' : '下载') +
+        '并切换到正式版本，完成后应用重启。' +
+        (isNativePlatform() ? '\n若当前安装的是开发版 APK，此操作只恢复 Web 内容，不会卸载安装包。' : '\n下载期间现有缓存保持可用。'),
+      cancelText: '取消', cancelValue: 'cancel',
+      confirmText: '恢复正式版', confirmValue: 'restore'
+    });
+    if (choice !== 'restore') return { status: 'cancelled' };
+    try {
+      var baseUrls = getBaseUrls();
+      if (!baseUrls.length) throw new Error('没有可用的正式站点地址');
+      var fetched = await fetchRelease(baseUrls, null);
+      var res = await reapplyUpdate(fetched.base, fetched.release, state || {}, {
+        skipConfirm: true,
+        progressTitle: '正在恢复正式版 v' + fetched.release.version
+      });
+      if (res && (res.status === 'restarting' || res.status === 'done')) {
+        clearDevInstalled();
+      }
+      return res || { status: 'error', error: '恢复正式版失败' };
+    } catch (e) {
+      if (isCancelError(e)) return { status: 'cancelled' };
+      return devErrorDialog('恢复正式版失败', e);
+    }
+  }
+
+  function devRestoreStable() {
+    return beginDevTask(function () { return doDevRestoreStable(); });
+  }
+
   async function fetchVersionMeta(base, signal) {
     try {
       var url = joinUrl(base, 'version.json') + '?t=' + Date.now();
@@ -2002,42 +2822,47 @@
         return failDialog('重新下载失败', '读取基准包清单失败（基准版本 ' + baseVersion + '）');
       }
       var baseDiff = computeDiff(baseManifest, manifest, baseVersion);
-      var confirmNative = await showActionDialog({
-        title: '重新热更',
-        desc: '将以基准包 v' + baseVersion + ' 为基础重新下载并重建 v' + release.version + '。\n预计下载：' +
-          formatBytes(baseDiff.totalBytes) + '（' + baseDiff.changed.length + ' 个文件）\n完成后应用将自动重启。',
-        cancelText: '取消',
-        cancelValue: 'cancel',
-        confirmText: '开始重新热更',
-        confirmValue: 'go'
-      });
-      if (confirmNative !== 'go') return { status: 'cancelled' };
+      if (!opts.skipConfirm) {
+        var confirmNative = await showActionDialog({
+          title: opts.confirmTitle || '重新热更',
+          desc: '将以基准包 v' + baseVersion + ' 为基础重新下载并重建 v' + release.version + '。\n预计下载：' +
+            formatBytes(baseDiff.totalBytes) + '（' + baseDiff.changed.length + ' 个文件）\n完成后应用将自动重启。',
+          cancelText: '取消',
+          cancelValue: 'cancel',
+          confirmText: opts.confirmText || '开始重新热更',
+          confirmValue: 'go'
+        });
+        if (confirmNative !== 'go') return { status: 'cancelled' };
+      }
       setStatus('正在重新热更…');
       var nativeResult = await performUpdate(base, release, manifest, baseDiff, { activeVersion: baseVersion }, {
         fromBase: true,
-        progressTitle: '正在从基准包 v' + baseVersion + ' 重新热更到 v' + release.version
+        progressTitle: opts.progressTitle || ('正在从基准包 v' + baseVersion + ' 重新热更到 v' + release.version)
       });
       return finishReapply(nativeResult, ap, release, setStatus, failDialog);
     }
     // PWA：全量重新下载到独立暂存桶
     var fullDiff = computeDiff(null, manifest, state && state.activeVersion);
-    var confirmPwa = await showActionDialog({
-      title: '重新下载',
-      desc: '将重新下载 v' + release.version + ' 的全部文件，完成后自动刷新。\n预计下载：' +
-        formatBytes(fullDiff.totalBytes) + '（' + fullDiff.changed.length + ' 个文件）\n下载期间现有缓存保持可用；完成后清理旧的热更缓存。\n选“彻底重装”会额外清空全部缓存（含离线/数据缓存）。',
-      cancelText: '取消',
-      cancelValue: 'cancel',
-      extraText: '彻底重装',
-      extraValue: 'full',
-      confirmText: '重新下载',
-      confirmValue: 'normal'
-    });
-    if (confirmPwa !== 'normal' && confirmPwa !== 'full') return { status: 'cancelled' };
+    var confirmPwa = 'normal';
+    if (!opts.skipConfirm) {
+      confirmPwa = await showActionDialog({
+        title: '重新下载',
+        desc: '将重新下载 v' + release.version + ' 的全部文件，完成后自动刷新。\n预计下载：' +
+          formatBytes(fullDiff.totalBytes) + '（' + fullDiff.changed.length + ' 个文件）\n下载期间现有缓存保持可用；完成后清理旧的热更缓存。\n选“彻底重装”会额外清空全部缓存（含离线/数据缓存）。',
+        cancelText: '取消',
+        cancelValue: 'cancel',
+        extraText: '彻底重装',
+        extraValue: 'full',
+        confirmText: '重新下载',
+        confirmValue: 'normal'
+      });
+      if (confirmPwa !== 'normal' && confirmPwa !== 'full') return { status: 'cancelled' };
+    }
     var full = confirmPwa === 'full';
     setStatus(full ? '正在彻底重装…' : '正在重新下载…');
     var pwaResult = await performUpdate(base, release, manifest, fullDiff, { activeVersion: state && state.activeVersion }, {
       reinstall: true,
-      progressTitle: '正在重新下载 v' + release.version
+      progressTitle: opts.progressTitle || ('正在重新下载 v' + release.version)
     });
     if (pwaResult && pwaResult.status === 'done') {
       // 新版本桶已切换并校验完成，再清理旧缓存；清理失败不影响新版本
@@ -2139,6 +2964,7 @@
 
         var ap = getAdapter();
         var state = await ap.getState();
+        reconcileDevInstalled(state);
         var kind = classifyVersion(remoteVersion, state, release);
 
         if (!manual && startupPrompt) {
@@ -2526,6 +3352,18 @@
     },
     applyAutoCheckSetting: applyAutoCheckSetting,
     cancel: cancel,
+    dev: {
+      isUnlocked: isDevUnlocked,
+      setUnlocked: function (on) { return setDevUnlocked(!!on); },
+      getInstalled: getDevInstalled,
+      clearInstalled: clearDevInstalled,
+      config: devChannelConfig,
+      fetchRelease: fetchDevRelease,
+      fetchApkMeta: fetchDevApkMeta,
+      checkHotUpdate: devCheckHotUpdate,
+      installApk: devInstallApk,
+      restoreStable: devRestoreStable
+    },
     // 兼容旧调用；新代码请使用 checkForUpdates
     refreshContent: function () { return checkForUpdates({ manual: true }); },
     checkShell: function () { return checkForUpdates({ manual: true }); },
@@ -2563,6 +3401,7 @@
       getAdapter: getAdapter,
       isNativePlatform: isNativePlatform,
       showActionDialog: showActionDialog,
+      showCheckingDialog: showCheckingDialog,
       showProgressOverlay: showProgressOverlay,
       openDialogHtml: openDialogHtml,
       performUpdate: performUpdate,
@@ -2573,6 +3412,30 @@
       selectChangelogView: selectChangelogView,
       renderChangelogVersions: renderChangelogVersions,
       getDialogHost: getDialogHost,
+      decodeBase64Text: decodeBase64Text,
+      decodeDevCfgString: decodeDevCfgString,
+      rc4Bytes: rc4Bytes,
+      DEV_CFG_KEY: DEV_CFG_KEY,
+      readInjectedDevConfig: readInjectedDevConfig,
+      devChannelConfig: devChannelConfig,
+      validateDevRelease: validateDevRelease,
+      validateDevApkMeta: validateDevApkMeta,
+      fetchDevRelease: fetchDevRelease,
+      fetchDevApkMeta: fetchDevApkMeta,
+      isDevUnlocked: isDevUnlocked,
+      setDevUnlocked: setDevUnlocked,
+      getDevInstalled: getDevInstalled,
+      setDevInstalled: setDevInstalled,
+      clearDevInstalled: clearDevInstalled,
+      reconcileDevInstalled: reconcileDevInstalled,
+      isDevVersionLabel: isDevVersionLabel,
+      bindDevTitleTap: bindDevTitleTap,
+      renderDevZone: renderDevZone,
+      setupDialogDevHooks: setupDialogDevHooks,
+      devCheckHotUpdate: devCheckHotUpdate,
+      devInstallApk: devInstallApk,
+      devRestoreStable: devRestoreStable,
+      getInstalledApkInfo: getInstalledApkInfo,
       checkForUpdates: checkForUpdates,
       cancel: cancel,
       init: init,

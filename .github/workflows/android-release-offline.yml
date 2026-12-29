@@ -5,6 +5,17 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      dev_build:
+        description: '打包开发版安装包（发布到 dev 预发布，不部署正式站/不创建正式 Release）'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      dev_build:
+        description: '打包开发版安装包'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -45,9 +56,16 @@ jobs:
       
     - name: 提取并配置版本号
       run: |
-        VERSION=${GITHUB_REF#refs/tags/v}
-        if [ -z "$VERSION" ]; then
-          VERSION="0.1.0"
+        if [ "${{ inputs.dev_build }}" = "true" ]; then
+          # 开发版：基于当前仓库正式版本号 + run_number + commit 计算（不改写仓库版本文件）
+          BASE_VERSION=$(python3 -c "import json; print(json.load(open('app_config.json', encoding='utf-8'))['version'])")
+          VERSION=$(python3 scripts/dev_version.py "$BASE_VERSION" "${{ github.run_number }}" "${GITHUB_SHA:0:8}")
+          echo "=== 开发版构建: $VERSION（基础版本 $BASE_VERSION）==="
+        else
+          VERSION=${GITHUB_REF#refs/tags/v}
+          if [ -z "$VERSION" ]; then
+            VERSION="0.1.0"
+          fi
         fi
         
         echo "VERSION=$VERSION" >> $GITHUB_ENV
@@ -499,11 +517,10 @@ jobs:
         echo "=== 配置 Android 版本信息 ==="
         
         # 使用环境变量中的 VERSION
-        VERSION=${{ env.VERSION }}
+        VERSION="${{ env.VERSION }}"
         
-        # 计算 versionCode
-        IFS='.' read -ra PARTS <<< "$VERSION"
-        VERSION_CODE=$((${PARTS[0]} * 10000 + ${PARTS[1]:-0} * 100 + ${PARTS[2]:-0}))
+        # 计算 versionCode（新公式 major*1000000 + minor*10000 + patch；开发版 patch 落在 1000..9999 号段）
+        VERSION_CODE=$(python3 scripts/version_code.py "$VERSION")
         
         # 创建 variables.gradle
         cat > android/variables.gradle << 'EOF'
@@ -773,7 +790,10 @@ jobs:
         
     - name: 验证和重命名 APK
       run: |
-        VERSION=${GITHUB_REF#refs/tags/v}
+        VERSION="${{ env.VERSION }}"
+        if [ -z "$VERSION" ]; then
+          VERSION=${GITHUB_REF#refs/tags/v}
+        fi
         if [ -z "$VERSION" ]; then
           VERSION=$(date +%Y%m%d-%H%M%S)
         fi
@@ -803,6 +823,53 @@ jobs:
         path: Books-*.apk
         retention-days: 1
     
+    - name: 发布开发版安装包到 dev 预发布
+      if: ${{ inputs.dev_build }}
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        VERSION=$(python3 -c "import json; print(json.load(open('app_config.json', encoding='utf-8'))['version'])")
+        SRC="Books-v${VERSION}.apk"
+        DEV_APK="Books-dev.apk"
+        if [ ! -f "$SRC" ]; then
+          echo "❌ 未找到开发版 APK: $SRC"
+          ls -lh Books-*.apk || true
+          exit 1
+        fi
+        cp "$SRC" "$DEV_APK"
+        SIZE=$(stat -c%s "$DEV_APK")
+        SHA=$(sha256sum "$DEV_APK" | awk '{print $1}')
+        VERSION_CODE=$(python3 scripts/version_code.py "$VERSION")
+        python3 - "$DEV_APK" "$VERSION" "$VERSION_CODE" "$SIZE" "$SHA" <<'PY'
+        import json, os, sys, time
+        apk, version, vcode, size, sha = sys.argv[1:6]
+        base_line = '.'.join(version.split('.')[:2])
+        data = {
+            'schema': 1,
+            'app': 'books',
+            'channel': 'dev',
+            'version': version,
+            'versionCode': int(vcode),
+            'baseLine': base_line,
+            'buildId': int(os.environ.get('GITHUB_RUN_NUMBER') or '0'),
+            'commit': (os.environ.get('GITHUB_SHA') or '')[:8],
+            'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            'file': apk,
+            'size': int(size),
+            'sha256': sha,
+        }
+        with open('dev-apk.json', 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+        print('✓ dev-apk.json 已生成:', data)
+        PY
+        if ! gh release view dev >/dev/null 2>&1; then
+          gh release create dev --prerelease --target "${{ github.event.repository.default_branch }}" --title "开发版（滚动更新）" --notes "CI 自动覆盖的滚动开发版，仅供测试；稳定版请下载正式 Release。"
+        fi
+        gh release upload dev "$DEV_APK" dev-apk.json --clobber
+        echo "✓ 已发布开发版安装包: $DEV_APK ($VERSION, versionCode=$VERSION_CODE)"
+
     - name: 复制 APK 到 output 并更新 version.json
       if: startsWith(github.ref, 'refs/tags/')
       run: |

@@ -221,6 +221,9 @@
         dc.onmessage = function (event) {
             _handleChannelMessage(event.data);
         };
+
+        // 二进制帧默认按 Blob 交付（异步读取、乱序风险）；强制 ArrayBuffer 同步接收
+        try { dc.binaryType = 'arraybuffer'; } catch (e) {}
     }
 
     /**
@@ -251,9 +254,10 @@
     var _fileExpected = 0;
 
     function _startFile(name, size) {
-        _fileBuffer = new Uint8Array(size);
         _fileReceived = 0;
-        _fileExpected = size;
+        _fileExpected = Math.max(0, size | 0);
+        if (!_fileExpected) { _fileBuffer = null; return; }
+        _fileBuffer = new Uint8Array(_fileExpected);
     }
 
     function _appendBinary(data) {
@@ -279,11 +283,18 @@
     }
 
     function _appendBytes(bytes) {
-        _fileBuffer.set(bytes, _fileReceived);
-        _fileReceived += bytes.length;
+        if (!_fileBuffer) return;
+        var remain = _fileExpected - _fileReceived;
+        if (remain <= 0) return;
+        // 防御：对端可能多发尾块，只取尚未填充的部分，避免 set 越界抛 RangeError
+        var chunk = bytes.length > remain ? bytes.subarray(0, remain) : bytes;
+        _fileBuffer.set(chunk, _fileReceived);
+        _fileReceived += chunk.length;
         if (_fileReceived >= _fileExpected) {
             var full = _fileBuffer.buffer;
             _fileBuffer = null;
+            _fileReceived = 0;
+            _fileExpected = 0;
             _notifyFile(full);
         }
     }
@@ -303,6 +314,10 @@
                 // 对端请求拉取 → 本机生成 ZIP 回传
                 _handlePullRequest(msg.mode || 'data', msg.books || []);
                 break;
+            case 'error':
+                // 对端处理失败（如 generateZipBytes 抛错）
+                _notifyState({ status: 'error', error: msg.message || '对端处理失败' });
+                break;
             default:
                 break;
         }
@@ -316,7 +331,7 @@
         // SyncCore 签名：generateZipBytes(mode, { bookIds })——mode 在前，books 为空时自动取书架全部
         win.BK.SyncCore.generateZipBytes(mode, { bookIds: books }).then(function (bytes) {
             _sendControl({ type: 'file-start', name: 'sync.zip', size: bytes.length });
-            _sendBinary(bytes);
+            return _sendBinary(bytes);
         }).catch(function (err) {
             _sendControl({ type: 'error', message: err.message || String(err) });
         });
@@ -325,18 +340,54 @@
     // ── 发送 ─────────────────────────────────────────────────────
 
     function _sendControl(msg) {
-        if (!_channel || _channel.readyState !== 'open') return;
-        _channel.send(JSON.stringify(msg));
+        if (!_channel || _channel.readyState !== 'open') return false;
+        try {
+            _channel.send(JSON.stringify(msg));
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
+    /**
+     * 分片发送二进制数据（带背压）。
+     * RTCDataChannel 缓冲是有限的：同步一次性 send 数 MB 会撑爆发送缓冲导致连接异常，
+     * 必须根据 bufferedAmount 等待缓冲回落后再继续发下一批。
+     * @param {Uint8Array} bytes
+     * @returns {Promise<void>} 全部片段写入发送缓冲后 resolve
+     */
     function _sendBinary(bytes) {
-        if (!_channel || _channel.readyState !== 'open') return;
-        // DataChannel 单帧 64KB 限制，分片发送
-        var CHUNK = 64 * 1024;
-        for (var i = 0; i < bytes.length; i += CHUNK) {
-            var end = Math.min(i + CHUNK, bytes.length);
-            _channel.send(bytes.subarray(i, end));
-        }
+        return new Promise(function (resolve, reject) {
+            if (!_channel || _channel.readyState !== 'open') {
+                reject(new Error('连接已断开'));
+                return;
+            }
+            var CHUNK = 32 * 1024;          // 单片 32KB（低于 SCTP 单帧常见上限）
+            var HIGH_WATER = 512 * 1024;    // 发送缓冲高水位
+            var offset = 0;
+            function pump() {
+                if (!_channel || _channel.readyState !== 'open') {
+                    reject(new Error('连接已断开'));
+                    return;
+                }
+                try {
+                    while (offset < bytes.length && _channel.bufferedAmount < HIGH_WATER) {
+                        var end = Math.min(offset + CHUNK, bytes.length);
+                        _channel.send(bytes.subarray(offset, end));
+                        offset = end;
+                    }
+                } catch (e) {
+                    reject(e);
+                    return;
+                }
+                if (offset >= bytes.length) {
+                    resolve();
+                    return;
+                }
+                setTimeout(pump, 20);
+            }
+            pump();
+        });
     }
 
     /**
@@ -356,8 +407,9 @@
         // SyncCore 签名：generateZipBytes(mode, { bookIds })——mode 在前，books 为空时自动取书架全部
         return win.BK.SyncCore.generateZipBytes(opts.mode || 'data', { bookIds: bookIds }).then(function (bytes) {
             _sendControl({ type: 'file-start', name: 'sync.zip', size: bytes.length });
-            _sendBinary(bytes);
-            return { sent: bytes.length };
+            return _sendBinary(bytes).then(function () {
+                return { sent: bytes.length };
+            });
         });
     }
 

@@ -1,0 +1,129 @@
+name: 开发版构建（热更 / 包更）
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '构建类型：both=热更+包更，web=仅热更开发版，apk=仅安装包开发版'
+        type: choice
+        options: [both, web, apk]
+        default: both
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dev-web:
+    name: 热更开发版（dev-site）
+    if: ${{ github.event_name == 'push' || inputs.mode != 'apk' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 安装混淆工具
+        run: |
+          npm install -g javascript-obfuscator
+
+      - name: 安装 LibreOffice
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libreoffice-writer libreoffice-core --no-install-recommends
+
+      - name: 安装 Python 依赖
+        run: pip install -r requirements.txt
+
+      - name: 安装 Node.js 依赖
+        run: npm install
+
+      - name: 生成静态文件
+        run: python main.py
+
+      - name: 混淆 JS 文件（与 deploy.yml 保持同一集合）
+        run: |
+          for f in remote-config.js webdav-presets.js theme-toggle.js; do
+            if [ -f "output/js/$f" ]; then
+              npx javascript-obfuscator "output/js/$f" \
+                --output "output/js/$f" \
+                --compact true \
+                --control-flow-flattening true \
+                --dead-code-injection true \
+                --string-array true \
+                --string-array-encoding base64 \
+                --self-defending false
+              echo "✓ $f 已混淆"
+            fi
+          done
+          for f in output/js/app-update/*.js; do
+            if [ -f "$f" ]; then
+              fname=$(basename "$f")
+              npx javascript-obfuscator "$f" \
+                --output "$f" \
+                --compact true \
+                --control-flow-flattening true \
+                --dead-code-injection true \
+                --string-array true \
+                --string-array-encoding base64 \
+                --self-defending false
+              echo "✓ app-update/$fname 已混淆"
+            fi
+          done
+          for f in remote-config.js webdav-presets.js theme-toggle.js; do
+            if [ -f "output/js/$f" ] && ! grep -q "_0x" "output/js/$f"; then
+              echo "❌ $f 混淆失败"
+              exit 1
+            fi
+          done
+          for f in output/js/app-update/*.js; do
+            if [ -f "$f" ] && ! grep -q "_0x" "$f"; then
+              echo "❌ app-update/$(basename "$f") 混淆失败"
+              exit 1
+            fi
+          done
+      - name: 生成开发版热更清单并整理发布目录
+        run: |
+          rm -f output/*.apk
+          python3 scripts/build_hot_release.py --app books --dev \
+            --run-number "${{ github.run_number }}" \
+            --commit "${GITHUB_SHA:0:8}" \
+            --stage-dir devsite
+      - name: 发布到 dev-site 分支
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./devsite
+          publish_branch: dev-site
+          force_orphan: true
+          user_name: 'github-actions[bot]'
+          user_email: 'github-actions[bot]@users.noreply.github.com'
+          commit_message: '开发版热更 ${{ github.run_number }} (${{ github.sha }})'
+
+  dev-apk:
+    name: 安装包开发版（dev 预发布）
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'web' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android-release-offline.yml
+    with:
+      dev_build: true
+    secrets: inherit
