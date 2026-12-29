@@ -223,6 +223,7 @@ A: 解压 APK 查看 `assets/output/js/app-update/` 目录下的 JS 文件，应
 
 - **热更开发版**：push 到默认分支时 `dev-build.yml` 自动构建，发布到 `dev-site` 分支（`raw.githubusercontent.com/<owner>/<repo>/dev-site/hot/release.json`，并自动回退 `config.yaml` 里的 `github_mirrors` 前缀）。版本格式 `X.Y.(1000+run_number)-dev.<run>.<sha8>`。
 - **安装包开发版**：在 GitHub Actions 手动运行 `开发版构建（热更 / 包更）`，`mode` 选 `both` 或 `apk`；它会复用现有 Android 构建工作流（`dev_build: true`），把 `<App>-dev.apk` 与 `dev-apk.json` 覆盖上传到名为 `dev` 的预发布（不是正式 Release，`releases/latest` 不受影响）。
+- **本地触发脚本**：项目根目录 `dev-build.bat`（等价于 `python scripts/dev_build.py`）——交互选择 `both / apk / web`，经 GitHub CLI（`gh`）触发 `dev-build.yml`（需先 `gh auth login`，并把改动提交推送到远端；CI 构建的是远端分支内容）。支持 `--mode apk`、`--wait`（等待构建结束）、`--download`（下载 `dev` 预发布的 `<App>-dev.apk` 与 `dev-apk.json` 到项目根目录）、`--dry-run`（只打印命令）。
 - **App 内入口**：打开「检查更新」弹框后，**连续点击弹框顶部标题文字 10 下**（每下间隔 ≤ 800ms），弹框底部出现「开发者选项（GitHub 开发版）」：可「更新热更开发版」「更新安装包开发版」（仅 APK）「恢复正式版」；再次连点 10 下或点「隐藏开发选项」可收起。解锁状态保存在本机 `hot_dev_unlocked`。
 - **版本号**：正式与开发版统一使用新 versionCode 公式 `major*1000000 + minor*10000 + patch`（见 `scripts/version_code.py`）；开发版 `patch = 1000 + run_number`。已安装的旧公式正式包可直接升级开发版；开发 APK 可被下一基础线正式包覆盖，但同基础线正式包不能降级覆盖开发 APK（需卸载或等下一基础线）。
 - **地址保护**：开发版地址集合不写在明文 JS 中；构建期由 `scripts/dev_channel.py` 生成 `devCfg`（RC4 口令加密 + BASE64）写入 `remote-config.js` 的 `CX_SERVERS.devCfg`/`BK_SERVERS.devCfg`（四端地址统一收口到 `js/remote-config.js`，构建期/CI 经 `javascript-obfuscator` 混淆），客户端 `hot-update.js` 运行时解密。
