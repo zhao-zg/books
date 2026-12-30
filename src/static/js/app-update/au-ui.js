@@ -10,6 +10,21 @@
         };
     }
     
+    // 实际运行版本：安装过热更时取热更版本（如 0.8.6），否则取安装包版本（如 0.8.0）。
+    // 包更弹窗显示「当前版本」若只取安装包 versionName，0.8.6 用户会看到 0.8.0，以为版本先退回去了
+    function preferRunningVersion(apkVersion) {
+        try {
+            if (window.CXHotUpdate && typeof window.CXHotUpdate.getState === 'function') {
+                return Promise.resolve(window.CXHotUpdate.getState()).then(function(st) {
+                    var av = (st && st.activeVersion) ? String(st.activeVersion) : '';
+                    // 只认正式版号 X.Y.Z；开发版标签（如 0.9.1045-dev.3.abc）留给开发版通道处理，避免版本比较算出乱值
+                    return /^\d+\.\d+\.\d+$/.test(av) ? av : apkVersion;
+                }).catch(function() { return apkVersion; });
+            }
+        } catch (e) {}
+        return Promise.resolve(apkVersion);
+    }
+
     function getCurrentApkVersion() {
         return new Promise(function(resolve) {
             var cachedVersion = localStorage.getItem('bk_apk_version');
@@ -18,7 +33,7 @@
                 window.Capacitor.Plugins.App.getInfo().then(function(info) {
                     if (info.version) {
                         localStorage.setItem('bk_apk_version', info.version);
-                        resolve(info.version);
+                        resolve(preferRunningVersion(info.version));
                     } else {
                         resolve(cachedVersion || '未知');
                     }

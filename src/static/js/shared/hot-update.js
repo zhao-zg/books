@@ -3047,20 +3047,24 @@
           if (vmeta && typeof vmeta.apk_size === 'number' && vmeta.apk_size > 0) {
             sizeLine = '\n安装包大小：' + formatBytes(vmeta.apk_size);
           }
+          // 「当前版本」必须取用户实际在跑的版本（热更版本），不能只取安装包版本：
+          // 0.8.6 = 安装包 0.8.0 + 第 6 次热更，若只显示 0.8.0，包更到 0.9.0 时会让人以为版本先退回去了
+          var runVersion = state.activeVersion || state.baseVersion || BUILD_VERSION;
+          var runBaseLine = state.baseLine || baseLineOf(runVersion) || BASE_LINE;
           var baseChoice = await askResult({
             title: nativeBase ? '需要更新安装包' : '需要更新应用',
             desc: nativeBase
-              ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前安装包：' + (state.baseLine || BASE_LINE) +
-                '，新版本要求：' + requiredBase + '。' + sizeLine)
-              : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前基础版本：' + (state.baseLine || BASE_LINE) +
-                '，新版本要求：' + requiredBase + '。' + sizeLine),
+              ? ('发现新版本 v' + remoteVersion + '，需要先更新 App 安装包。\n当前版本：v' + runVersion + '（安装包 ' + runBaseLine +
+                '），新版本要求：' + requiredBase + '。' + sizeLine)
+              : ('发现新版本 v' + remoteVersion + '，当前基础版本过旧，需要先更新应用。\n当前版本：v' + runVersion + '（基础版本 ' + runBaseLine +
+                '），新版本要求：' + requiredBase + '。' + sizeLine),
             cancelText: '稍后',
             confirmText: '去更新',
             confirmValue: 'update',
             cancelValue: 'later',
             changelog: {
               load: loadChangelog,
-              current: state.baseVersion || BUILD_VERSION,
+              current: runVersion,
               latest: release.version,
               inline: 'between'
             }

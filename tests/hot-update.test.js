@@ -1948,6 +1948,41 @@ function makeWaitFor() {
   };
 }
 
+test('包更弹框显示实际运行的热更版本（0.8.6），不把安装包版本 0.8.0 当成当前版本', async () => {
+  const manifestText = JSON.stringify({
+    schema: 1, app: 'sg', version: '0.9.0',
+    files: [{ path: 'index.html', sha256: sha('<html>0.9</html>'), size: Buffer.byteLength('<html>0.9</html>') }]
+  });
+  const release = {
+    schema: 1, app: 'sg', version: '0.9.0', baseLine: '0.9', minBase: '0.9',
+    manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
+  };
+  const releaseText = JSON.stringify(release);
+  const origFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('hot/release.json')) return { ok: true, status: 200, text: async () => releaseText };
+    if (u.includes('version.json')) return { ok: true, status: 200, text: async () => JSON.stringify({ version: '0.9.0', apk_version: '0.9.0', apk_size: 1234567 }) };
+    return { ok: false, status: 404 };
+  };
+  global.Capacitor = { Plugins: { HotUpdate: makeNativePluginMock({ baseVersion: '0.8.0', baseLine: '0.8', activeVersion: '0.8.6' }) } };
+  const opens = installDialogHost((html) => (/需要更新安装包/.test(html) ? 'later' : null));
+  try {
+    const hot = loadModule({ app: 'sg', platform: 'android', version: '0.8.6', baseLine: '0.8', autoInit: false, baseUrl: 'https://example.com/' });
+    const res = await hot.checkForUpdates({ manual: true, statusEl: { textContent: '' } });
+    assert.strictEqual(res.status, 'base');
+    assert.strictEqual(res.action, 'later');
+    const baseDialog = opens.find((o) => /需要更新安装包/.test(o.html));
+    assert.ok(baseDialog, '应弹出包更提示弹框');
+    assert.ok(baseDialog.html.indexOf('当前版本：v0.8.6（安装包 0.8）') >= 0, '当前版本应显示实际运行的热更版本 0.8.6');
+    assert.ok(baseDialog.html.indexOf('当前安装包：0.8') < 0, '不能只显示安装包版本，让人误以为版本先退回 0.8.0');
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
+  }
+});
+
 test('开发通道配置：地址加密写入 devCfg（RC4+BASE64）并由客户端解密，源码不含明文地址', () => {
   delete global.CX_SERVERS;
   delete global.BK_SERVERS;
