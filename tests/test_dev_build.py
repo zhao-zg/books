@@ -58,6 +58,18 @@ class DevBuildScriptTests(unittest.TestCase):
         self.assertIn('pause', bat)
         self.assertTrue((ROOT / 'scripts' / 'dev_version.py').is_file())
 
+    def test_run_capture_decodes_utf8_output(self):
+        """gh 输出是 UTF-8：Windows 中文版若用默认 GBK 解码，subprocess 读线程会抛 UnicodeDecodeError。"""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location('dev_build_mod_for_test', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        code = 'import sys; sys.stdout.buffer.write("开发版构建（热更 / 包更）\\n".encode("utf-8"))'
+        proc = mod.run_capture([sys.executable, '-c', code])
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual((proc.stdout or '').strip(), '开发版构建（热更 / 包更）')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -174,14 +174,29 @@ def check_branch_state(branch: str, yes: bool, dry: bool) -> bool:
     return True
 
 
+def run_capture(cmd, timeout=None):
+    """执行外部命令并捕获文本输出。
+
+    gh / git 的输出一律是 UTF-8，而 Windows 中文版默认用 GBK 解码子进程输出：
+    一旦输出里出现非 GBK 字节（例如工作流名「开发版构建（热更 / 包更）」、中文提交信息），
+    subprocess 的读线程就会抛 UnicodeDecodeError（异常在子线程里，主流程也拿不到输出）。
+    因此这里统一指定 encoding='utf-8' + errors='replace'。
+    """
+    kwargs = dict(
+        cwd=str(PROJECT),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding='utf-8', errors='replace',
+    )
+    if timeout is not None:
+        kwargs['timeout'] = timeout
+    return subprocess.run([str(c) for c in cmd], **kwargs)
+
+
 def gh_ready(gh: str) -> bool:
     if os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN'):
         return True
     try:
-        proc = subprocess.run(
-            [gh, 'auth', 'status'], cwd=str(PROJECT),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
+        proc = run_capture([gh, 'auth', 'status'])
     except Exception:
         return False
     return proc.returncode == 0
@@ -190,11 +205,10 @@ def gh_ready(gh: str) -> bool:
 def latest_dispatch_run(gh: str, branch: str):
     """查询本分支最近一次 workflow_dispatch 触发的 dev-build 运行（用于识别刚触发的那一次）。"""
     try:
-        proc = subprocess.run(
-            [gh, 'run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch',
-             '--branch', branch, '--limit', '5', '--json', 'databaseId,url,status,conclusion'],
-            cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30,
-        )
+        proc = run_capture([
+            gh, 'run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch',
+            '--branch', branch, '--limit', '5', '--json', 'databaseId,url,status,conclusion',
+        ], timeout=30)
     except Exception:
         return None
     if proc.returncode != 0:
@@ -217,7 +231,7 @@ def trigger(gh: str, branch: str, mode: str, dry: bool):
     before_id = before.get('databaseId') if before else None
 
     try:
-        proc = subprocess.run(cmd, cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = run_capture(cmd)
     except Exception as e:
         out('✗ 触发失败：%s' % e)
         return False, None
@@ -248,8 +262,7 @@ def wait_run(gh: str, run_id, dry: bool) -> bool:
     error_streak = 0
     while True:
         try:
-            proc = subprocess.run(cmd, cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, timeout=30)
+            proc = run_capture(cmd, timeout=30)
         except Exception:
             proc = None
         if proc is not None and proc.returncode == 0:
@@ -288,7 +301,7 @@ def download_apk(gh: str, mode: str, dry: bool) -> bool:
         out('$ ' + ' '.join(cmd))
         return True
     try:
-        proc = subprocess.run(cmd, cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = run_capture(cmd)
     except Exception as e:
         out('✗ 下载开发版 APK 失败：%s' % e)
         return False
