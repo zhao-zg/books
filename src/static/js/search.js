@@ -30,7 +30,7 @@
     _resultsEl: null,
     _countEl: null,
     _debounceTimer: null,
-    _inBackStack: false,
+    _discardBack: null,
     _lockCleanup: null,
 
     // 搜索范围：'title' 仅书名 | 'all' 书名+内容
@@ -390,8 +390,11 @@
       if (self._scope === 'all') {
         var DM = win.DataManager;
         var indexMap = DM ? DM.getContentIndexMap() : null;
+        // ★ 空对象 {} 同样视为「未就绪」：loadContentIndexes 加载期间/上次加载时为空
+        //   都会留下 {}；若把 {} 当已就绪，就会拿空 map 直接搜索并显示「未找到相关内容」。
+        var contentIndexReady = !!(indexMap && Object.keys(indexMap).length > 0);
 
-        if (!indexMap && DM) {
+        if (!contentIndexReady && DM) {
           // 内容索引尚未加载，先显示书名结果，同时触发加载
           self._isLoading = true;
           self._allResults = titleResults;
@@ -706,7 +709,9 @@
               try { win.BKShelf.add(bookId); } catch (e) {}
             }
 
+            var session = self._discardBack;
             function doNavigate() {
+              if (self._discardBack !== session || !item.isConnected) return;
               if (win.BKRouter) {
                 // 检查阅读进度，有进度则直接跳转到上次阅读的章节
                 // ★ M3修复：通过 self._getReadingProgress 封装函数获取进度，
@@ -718,7 +723,7 @@
                   win.BKRouter.navigate(url.replace(/^#\/?/, ''));
                 }
               }
-              self.close(true);
+              self.close();
             }
 
             // 检查书籍是否已下载，未下载则先自动下载
@@ -747,11 +752,6 @@
                     // ★ 守卫1：若已被后续点击覆盖（用户点了其他书下载），本书静默退出不抢跳
                     if (win.BKRenderer && win.BKRenderer.isClaimedDownloadNavigate &&
                         !win.BKRenderer.isClaimedDownloadNavigate(bookId)) return;
-                    // ★ 守卫2：搜索面板已关闭 + 书城不可见 → 用户已离开（如打开了别的书），不抢跳
-                    if ((!self._modal || self._modal.style.display === 'none')) {
-                      var homeEl = document.getElementById('homeView');
-                      if (!homeEl || homeEl.style.display === 'none') return;
-                    }
                     doNavigate();
                   }).catch(function (err) {
                     // ★ M4修复：item DOM 已脱离文档 → 跳过无意义的 UI 更新与导航
@@ -808,7 +808,9 @@
               try { win.BKShelf.add(bookId); } catch (e) {}
             }
 
+            var session = self._discardBack;
             function doNavigate() {
+              if (self._discardBack !== session || !title.isConnected) return;
               if (bookId && win.BKRouter) {
                 // 检查阅读进度，有进度则直接跳转到上次阅读的章节
                 // ★ M3修复：通过 self._getReadingProgress 封装函数获取进度，
@@ -820,7 +822,7 @@
                   win.BKRouter.navigate(bookId);
                 }
               }
-              self.close(true);
+              self.close();
             }
 
             if (DM && bookId) {
@@ -842,11 +844,6 @@
                     // ★ 守卫1：若已被后续点击覆盖，本书静默退出不抢跳
                     if (win.BKRenderer && win.BKRenderer.isClaimedDownloadNavigate &&
                         !win.BKRenderer.isClaimedDownloadNavigate(bookId)) return;
-                    // ★ 守卫2：搜索面板已关闭 + 书城不可见 → 用户已离开，不抢跳
-                    if ((!self._modal || self._modal.style.display === 'none')) {
-                      var homeEl = document.getElementById('homeView');
-                      if (!homeEl || homeEl.style.display === 'none') return;
-                    }
                     doNavigate();
                   }).catch(function (err) {
                     // ★ M4修复：title DOM 已脱离文档 → 跳过无意义的 UI 更新与导航
@@ -892,7 +889,7 @@
             if (win.BKRouter) {
               win.BKRouter.navigate(url);
             }
-            self.close(true);
+            self.close();
           });
         })(entryCards[ec]);
       }
@@ -1032,20 +1029,30 @@
 
     // ── Modal UI ────────────────────────────────────────────────────────
 
+    _showModal: function () {
+      var self = this;
+      this._modal.style.display = 'flex';
+      // DOM 复用，但每次打开都需要独立的返回条目和滚动锁。
+      if (win.BK && win.BK.backStack && !this._discardBack) {
+        this._discardBack = win.BK.backStack.push(function () { self.close(); });
+      }
+      if (win.BK && win.BK.lockOverlayScroll && !this._lockCleanup) {
+        this._lockCleanup = win.BK.lockOverlayScroll(this._modal, function () { self.close(); });
+      }
+      setTimeout(function () {
+        if (self._modal.style.display !== 'none' && self._input) self._input.focus();
+      }, 100);
+    },
+
     open: function () {
       var self = this;
       if (this._modal) {
-        this._modal.style.display = 'flex';
         // 同步搜索范围单选按钮状态
         var radios = this._modal.querySelectorAll('.bk-scope-radio');
         for (var i = 0; i < radios.length; i++) {
           radios[i].checked = (radios[i].value === this._scope);
         }
-        // reopen 时重新锁定遮罩滚动（防止触摸穿透）
-        if (win.BK && win.BK.lockOverlayScroll) {
-          this._lockCleanup = win.BK.lockOverlayScroll(this._modal, function () { self.close(); });
-        }
-        if (this._input) setTimeout(function () { self._input.focus(); }, 100);
+        this._showModal();
         return;
       }
 
@@ -1135,28 +1142,10 @@
       // 显示搜索历史（空搜索状态）
       self._renderEmpty();
 
-      setTimeout(function () { self._input.focus(); }, 100);
-
-      // 注册 backStack
-      if (win.BK && win.BK.backStack) {
-        var self2 = this;
-        // ★ push 回调内先复位 _inBackStack，再以 skipHistory=true 关闭：
-        //   系统返回键触发时 popstate 已弹出本条目并 history.back()，
-        //   回调内 close() 若再走 discard() 会二次弹栈（误弹下层条目 + 多退一步历史）。
-        win.BK.backStack.push(function () {
-          self2._inBackStack = false;
-          self2.close(true);
-        });
-        this._inBackStack = true;
-      }
-
-      // 锁定遮罩滚动
-      if (win.BK && win.BK.lockOverlayScroll) {
-        this._lockCleanup = win.BK.lockOverlayScroll(modal, function () { self.close(); });
-      }
+      this._showModal();
     },
 
-    close: function (skipHistory) {
+    close: function () {
       if (this._modal) {
         this._modal.style.display = 'none';
       }
@@ -1173,10 +1162,11 @@
         this._lockCleanup();
         this._lockCleanup = null;
       }
-      if (!skipHistory && this._inBackStack && win.BK && win.BK.backStack) {
-        win.BK.backStack.discard();
+      if (this._discardBack) {
+        // 路由已替换历史时只移除自己的回调；系统回退已弹出时为空操作。
+        this._discardBack();
+        this._discardBack = null;
       }
-      this._inBackStack = false;
     },
 
     // ── 移动端无限滚动 ─────────────────────────────────────────────

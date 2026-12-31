@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── 通用片段：底部控制栏（TTS） ──────────────────────────────────────
 
@@ -405,14 +405,7 @@
 
       // 点击弹窗外部关闭
       document.addEventListener('click', _fnPopupOutsideClickHandler);
-      // ESC 键关闭
-      document.addEventListener('keydown', _fnPopupEscHandler);
-      // 滚动关闭（阅读区域滚动时）
-      var readerEl = document.querySelector('.bk-carousel-page') || document.querySelector('.bk-reader-content') || document.querySelector('.bk-reader-body') || containerEl;
-      if (readerEl) {
-        readerEl.addEventListener('scroll', _fnPopupScrollHandler);
-      }
-      // 同时监听 window scroll 作为兜底
+      // 捕获滚动事件，切章后不持有旧阅读容器。
       window.addEventListener('scroll', _fnPopupScrollHandler, true);
     }
 
@@ -446,6 +439,9 @@
     }
 
     var maskEl = document.getElementById('bk-epub-fn-popup-mask');
+    if (!popup._discardBack && win.BK && win.BK.backStack) {
+      popup._discardBack = win.BK.backStack.push(_closeFootnotePopup);
+    }
     if (maskEl) maskEl.classList.add('bk-epub-fn-popup-mask-active');
     popup.classList.add('bk-epub-fn-popup-active');
   }
@@ -455,6 +451,7 @@
     var popup = document.getElementById('bk-epub-fn-popup');
     var mask = document.getElementById('bk-epub-fn-popup-mask');
     if (popup) {
+      if (popup._discardBack) { popup._discardBack(); popup._discardBack = null; }
       popup.classList.remove('bk-epub-fn-popup-active');
     }
     if (mask) {
@@ -476,13 +473,6 @@
     }
   }
 
-  // 脚注弹窗：ESC 键关闭
-  function _fnPopupEscHandler(e) {
-    if (e.key === 'Escape') {
-      _closeFootnotePopup();
-    }
-  }
-
   // 脚注弹窗：滚动关闭（阅读区域滚动时）
   // 注意：弹窗自身滚动（overflow-y: auto）不应触发关闭
   function _fnPopupScrollHandler(e) {
@@ -496,6 +486,7 @@
   var _lightboxLockCleanup = null;
   function _closeLightbox() {
     var overlay = document.getElementById('bk-lightbox');
+    if (overlay && overlay._discardBack) { overlay._discardBack(); overlay._discardBack = null; }
     if (overlay) overlay.classList.remove('bk-lightbox-active');
     if (_lightboxLockCleanup) { _lightboxLockCleanup(); _lightboxLockCleanup = null; }
   }
@@ -515,6 +506,8 @@
     }
     var lbImg = overlay.querySelector('.bk-lightbox-img');
     if (lbImg) { lbImg.src = src; lbImg.alt = alt; }
+    if (overlay.classList.contains('bk-lightbox-active')) return;
+    if (win.BK && win.BK.backStack) overlay._discardBack = win.BK.backStack.push(_closeLightbox);
     overlay.classList.add('bk-lightbox-active');
     // 防触摸穿透：锁定遮罩滚动
     if (win.BK && win.BK.lockOverlayScroll) {
@@ -593,9 +586,11 @@
   function _installReadingShortcuts(bookId, uniqueChapters, chapterNum) {
     _removeReadingShortcuts();
     _readingKeyHandler = function (e) {
-      // 忽略输入框内的按键
+      // Alt+方向键等交给浏览器；弹层打开时不能翻动底下的章节。
+      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
       var tag = (e.target && e.target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+      if (win.BK && win.BK.backStack && win.BK.backStack.size()) return;
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -615,15 +610,14 @@
             break;
           }
         }
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        if (win.BKRouter) win.BKRouter.navigate('');
       }
     };
     document.addEventListener('keydown', _readingKeyHandler);
   }
 
   function _removeReadingShortcuts() {
+    _closeLightbox();
+    _closeFootnotePopup();
     if (_readingKeyHandler) {
       document.removeEventListener('keydown', _readingKeyHandler);
       _readingKeyHandler = null;
@@ -660,4 +654,3 @@
     }
     _chapterLinkBookId = null;
   }
-

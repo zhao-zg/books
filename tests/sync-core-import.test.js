@@ -361,7 +361,7 @@ describe('v4 data 包导入 — 合并策略', () => {
     assert.equal(win.localStorage.getItem('bk_lastread_ts:' + bookId), '5000');
   });
 
-  test('书签按 id 去重截断 100', async () => {
+  test('书签按 id 去重、保留更新版本', async () => {
     var bookId = 'imported-bm-1';
     // 本地 50 条书签
     var localBm = [];
@@ -388,7 +388,7 @@ describe('v4 data 包导入 — 合并策略', () => {
       importStore: env.importStore, zlStore: env.zlStore, pdfStore: env.pdfStore
     });
     var merged = env.bookmarkStore();
-    // 50 local + 40 new = 90 unique（< 100 不截断）
+    // 50 local + 40 new = 90 unique
     assert.equal(merged.length, 90);
     // 导入版替换重复 id（cfi 应为 imp 版）
     var dup = merged.find(function (b) { return b.id === 'bm-local-0'; });
@@ -396,12 +396,13 @@ describe('v4 data 包导入 — 合并策略', () => {
     assert.equal(dup.cfi, 'cfi-imp-0', '导入版应替换重复 id 的内容');
   });
 
-  test('书签超 100 条截断', async () => {
+  test('书签超过 100 条保留完整并集，不得挤掉其他书', async () => {
     var bookId = 'imported-bm-trunc-1';
     var localBm = [];
     for (var i = 0; i < 60; i++) {
       localBm.push({ id: 'bm-l-' + i, bookId: bookId, timestamp: 1000 + i });
     }
+    localBm.push({ id: 'bm-earliest', bookId: 'other', timestamp: 1 });
     var importBm = [];
     for (var j = 0; j < 60; j++) {
       importBm.push({ id: 'bm-i-' + j, bookId: bookId, timestamp: 2000 + j });
@@ -415,7 +416,8 @@ describe('v4 data 包导入 — 合并策略', () => {
       importStore: env.importStore, zlStore: env.zlStore, pdfStore: env.pdfStore
     });
     var merged = env.bookmarkStore();
-    assert.equal(merged.length, 100, '应截断为 100 条');
+    assert.equal(merged.length, 121);
+    assert.equal(merged[120].id, 'bm-earliest');
   });
 
   test('chapterReads 并集', async () => {

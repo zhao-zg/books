@@ -17,7 +17,7 @@
  *     pull：发送 'pull' 请求 → 对端 generateZipBytes() → DataChannel 回传 → importFromZip()
  *
  * 关键实现点：
- *   - SDP 压缩：LZString.compressToUTF16（比 base64 更紧凑，适合二维码）
+ *   - SDP 压缩：LZString + ASCII Base64，兼容二维码字节模式及文本粘贴
  *   - 局域网无需 STUN/TURN：host candidate 直接内嵌 SDP，ICE 用 end-of-candidates
  *   - DataChannel 消息协议：控制消息 JSON 文本 / 数据消息二进制
  *
@@ -25,25 +25,29 @@
  *   - LZString (vendor/lz-string.min.js)
  *   - BK.SyncCore.generateZipBytes / importFromZip (sync-core.js)
  *
- * 挂载：window.BK.WebRTCSync
+ * 挂载：window.BK.LanSyncWebRTC 或 window.CX.sync.LanSyncWebRTC
  */
 (function (win) {
     'use strict';
 
+    var config = win.CX && win.CX.syncConfig;
+    var host = config ? (win.CX.sync = win.CX.sync || {}) : (win.BK = win.BK || {});
     var PROTOCOL = 'bk-wrtc-v1:';
+    var MAX_FILE_BYTES = 50 * 1024 * 1024;
 
     // ── 信令编码/解码（纯函数，可单测）──────────────────────────────
 
     /**
      * 生成信令文本（用于二维码 / 复制）
      * @param {Object} payload {type:'offer'|'answer', sdp:string}
-     * @returns {string} 'bkrtc-v1:' + LZString.compressToUTF16(JSON)
+     * @returns {string} 'bk-wrtc-v1:b64:' + LZString.compressToBase64(JSON)
      */
     function encodeSignal(payload) {
         var LZ = win.LZString;
         if (!LZ) throw new Error('LZString 未加载');
-        var json = JSON.stringify(payload);
-        return PROTOCOL + LZ.compressToUTF16(json);
+        var json = JSON.stringify({ type: payload.type, sdp: payload.sdp, appId: config ? config.appId : undefined });
+        // 随包 qrcode 默认每个字符只保留低 8 位，直接传 UTF16 会破坏信令。
+        return PROTOCOL + 'b64:' + LZ.compressToBase64(json);
     }
 
     /**
@@ -52,14 +56,16 @@
      * @returns {Object|null} {type, sdp} 或 null（无效）
      */
     function decodeSignal(text) {
-        if (!text || typeof text !== 'string' || text.indexOf(PROTOCOL) !== 0) return null;
+        if (!text || typeof text !== 'string' || text.length > 16384 || text.indexOf(PROTOCOL) !== 0) return null;
         var LZ = win.LZString;
         if (!LZ) return null;
         try {
-            var json = LZ.decompressFromUTF16(text.substring(PROTOCOL.length));
+            var body = text.substring(PROTOCOL.length);
+            var json = body.indexOf('b64:') === 0 ? LZ.decompressFromBase64(body.substring(4)) : LZ.decompressFromUTF16(body);
             if (!json) return null;
             var payload = JSON.parse(json);
             if (!payload || (payload.type !== 'offer' && payload.type !== 'answer')) return null;
+            if (config ? (!config.appId || config.appId !== payload.appId) : payload.appId !== undefined) return null;
             if (!payload.sdp || typeof payload.sdp !== 'string') return null;
             return { type: payload.type, sdp: payload.sdp };
         } catch (e) {
@@ -75,7 +81,7 @@
 
     function isSupported() {
         var PC = _getRTCPeerConnection();
-        return !!(PC && win.RTCSessionDescription && win.RTCDataChannel);
+        return !!(PC && win.LZString);
     }
 
     // ── 连接状态管理 ─────────────────────────────────────────────
@@ -86,6 +92,8 @@
     var _onMessageCb = null; // 收到数据回调
     var _onStateCb = null;   // 状态变更回调
     var _onFileCb = null;    // 收到 ZIP 数据回调（传输完成）
+    var _pendingConfirm = null;
+    var _sending = false;
 
     // ── 创建发起方连接（A 端）─────────────────────────────────────
 
@@ -105,8 +113,7 @@
         _onStateCb = opts.onState || null;
         _onFileCb = opts.onFile || null;
 
-        var pc = new PC({ iceServers: [] });
-        _conn = pc;
+        var pc = _newConnection(PC);
 
         var dc = pc.createDataChannel('bk-sync', { ordered: true });
         _setupChannel(dc);
@@ -144,10 +151,10 @@
         _onStateCb = opts.onState || null;
         _onFileCb = opts.onFile || null;
 
-        var pc = new PC({ iceServers: [] });
-        _conn = pc;
+        var pc = _newConnection(PC);
 
         pc.ondatachannel = function (event) {
+            if (_conn !== pc || _channel) { event.channel.close(); return; }
             _setupChannel(event.channel);
         };
 
@@ -203,6 +210,18 @@
 
     // ── DataChannel 设置 ─────────────────────────────────────────
 
+    function _newConnection(PC) {
+        var pc = new PC({ iceServers: [] });
+        _conn = pc;
+        pc.onconnectionstatechange = pc.oniceconnectionstatechange = function () {
+            if (pc === _conn && (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed')) {
+                _cleanup();
+                _notifyState({ status: 'closed', error: '无法建立直连，请确认设备在同一局域网后重试' });
+            }
+        };
+        return pc;
+    }
+
     function _setupChannel(dc) {
         _channel = dc;
 
@@ -211,6 +230,7 @@
         };
 
         dc.onclose = function () {
+            _cleanup();
             _notifyState({ status: 'closed' });
         };
 
@@ -255,8 +275,14 @@
 
     function _startFile(name, size) {
         _fileReceived = 0;
-        _fileExpected = Math.max(0, size | 0);
-        if (!_fileExpected) { _fileBuffer = null; return; }
+        if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_FILE_BYTES) {
+            _fileBuffer = null;
+            _fileExpected = 0;
+            _sendControl({ type: 'error', message: '同步包大小无效或超过 50 MB' });
+            _notifyState({ status: 'error', error: '同步包大小无效或超过 50 MB' });
+            return;
+        }
+        _fileExpected = size;
         _fileBuffer = new Uint8Array(_fileExpected);
     }
 
@@ -324,16 +350,14 @@
     }
 
     function _handlePullRequest(mode, books) {
-        if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.generateZipBytes) {
-            _sendControl({ type: 'error', message: 'generateZipBytes 未就绪' });
-            return;
-        }
-        // SyncCore 签名：generateZipBytes(mode, { bookIds })——mode 在前，books 为空时自动取书架全部
-        win.BK.SyncCore.generateZipBytes(mode, { bookIds: books }).then(function (bytes) {
-            _sendControl({ type: 'file-start', name: 'sync.zip', size: bytes.length });
-            return _sendBinary(bytes);
+        var dc = _channel;
+        mode = !config && mode === 'full' ? 'full' : 'data';
+        _confirmTransfer(mode).then(function (accepted) {
+            if (dc !== _channel) return;
+            if (!accepted) throw new Error('对方拒绝发送');
+            return push(books, { mode: mode });
         }).catch(function (err) {
-            _sendControl({ type: 'error', message: err.message || String(err) });
+            if (dc === _channel) _sendControl({ type: 'error', message: err.message || String(err) });
         });
     }
 
@@ -356,24 +380,20 @@
      * @param {Uint8Array} bytes
      * @returns {Promise<void>} 全部片段写入发送缓冲后 resolve
      */
-    function _sendBinary(bytes) {
+    function _sendBinary(dc, bytes) {
         return new Promise(function (resolve, reject) {
-            if (!_channel || _channel.readyState !== 'open') {
-                reject(new Error('连接已断开'));
-                return;
-            }
             var CHUNK = 32 * 1024;          // 单片 32KB（低于 SCTP 单帧常见上限）
             var HIGH_WATER = 512 * 1024;    // 发送缓冲高水位
             var offset = 0;
             function pump() {
-                if (!_channel || _channel.readyState !== 'open') {
+                if (dc !== _channel || dc.readyState !== 'open') {
                     reject(new Error('连接已断开'));
                     return;
                 }
                 try {
-                    while (offset < bytes.length && _channel.bufferedAmount < HIGH_WATER) {
+                    while (offset < bytes.length && dc.bufferedAmount < HIGH_WATER) {
                         var end = Math.min(offset + CHUNK, bytes.length);
-                        _channel.send(bytes.subarray(offset, end));
+                        dc.send(bytes.subarray(offset, end));
                         offset = end;
                     }
                 } catch (e) {
@@ -396,21 +416,24 @@
      * @param {Object} [opts] {mode:'data'|'full'}
      * @returns {Promise}
      */
-    function push(bookIds, opts) {
+    async function push(bookIds, opts) {
         opts = opts || {};
-        if (!_channel || _channel.readyState !== 'open') {
-            return Promise.reject(new Error('连接未建立'));
+        var dc = _channel;
+        if (!dc || dc.readyState !== 'open') throw new Error('连接未建立');
+        if (!host.SyncCore || !host.SyncCore.generateZipBytes) throw new Error('generateZipBytes 未就绪');
+        // 同一个有序通道只能串行传一个文件。打包或背压等待期间重新配对时，不得向新连接续发。
+        if (_sending) throw new Error('正在传输中，请稍候');
+        _sending = true;
+        try {
+            var bytes = await host.SyncCore.generateZipBytes(config ? 'data' : (opts.mode || 'data'), { bookIds: config ? [] : bookIds });
+            if (_channel !== dc) throw new Error('连接已断开');
+            if (!bytes || !bytes.length || bytes.length > MAX_FILE_BYTES) throw new Error('同步包大小无效或超过 50 MB');
+            if (!_sendControl({ type: 'file-start', name: 'sync.zip', size: bytes.length })) throw new Error('无法发送文件信息');
+            await _sendBinary(dc, bytes);
+            return { sent: bytes.length };
+        } finally {
+            if (_channel === dc) _sending = false;
         }
-        if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.generateZipBytes) {
-            return Promise.reject(new Error('generateZipBytes 未就绪'));
-        }
-        // SyncCore 签名：generateZipBytes(mode, { bookIds })——mode 在前，books 为空时自动取书架全部
-        return win.BK.SyncCore.generateZipBytes(opts.mode || 'data', { bookIds: bookIds }).then(function (bytes) {
-            _sendControl({ type: 'file-start', name: 'sync.zip', size: bytes.length });
-            return _sendBinary(bytes).then(function () {
-                return { sent: bytes.length };
-            });
-        });
     }
 
     /**
@@ -423,7 +446,9 @@
         if (!_channel || _channel.readyState !== 'open') {
             return Promise.reject(new Error('连接未建立'));
         }
-        _sendControl({ type: 'pull', mode: opts.mode || 'data', books: opts.books || [] });
+        if (!_sendControl({ type: 'pull', mode: config ? 'data' : (opts.mode || 'data'), books: config ? [] : (opts.books || []) })) {
+            return Promise.reject(new Error('无法发送拉取请求'));
+        }
         // 对端回传后通过 _onFileCb 回调，这里只保证请求已发出
         return Promise.resolve({ requested: true });
     }
@@ -439,41 +464,44 @@
             _onFileCb(buffer);
             return;
         }
-        // 无回调时（纯防御性兜底）：去除配对码后必须确认才导入，禁止静默自动导入
-        if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.importFromZip) return;
-        _askReceive().then(function (accepted) {
+        var dc = _channel;
+        _confirmTransfer().then(function (accepted) {
+            if (dc !== _channel) return;
             if (!accepted) {
                 _notifyState({ status: 'rejected' });
                 return;
             }
-            win.BK.SyncCore.importFromZip(buffer).then(function (result) {
-                _notifyState({ status: 'imported', result: result });
-            }).catch(function (err) {
-                _notifyState({ status: 'import-error', error: err.message || String(err) });
+            if (!host.SyncCore || !host.SyncCore.importFromZip) throw new Error('importFromZip 未就绪');
+            _notifyState({ status: 'importing' });
+            return host.SyncCore.importFromZip(buffer).then(function (result) {
+                if (dc === _channel) _notifyState({ status: 'imported', result: result });
             });
+        }).catch(function (err) {
+            if (dc === _channel) _notifyState({ status: 'import-error', error: err.message || String(err) });
         });
     }
 
     /**
-     * 无回调时的接收确认框（复用 BK.openDialog，通用文案）。
+     * 对端拉取时传入发送范围；接收时省略。打开、接收和按需发送分别确认。
      * 返回 Promise<boolean>：接受→true，拒绝/取消→false。
      */
-    function _askReceive() {
+    function _confirmTransfer(mode) {
         return new Promise(function (resolve) {
-            if (!win.BK || !win.BK.openDialog) {
+            if (!host.openDialog || _pendingConfirm) {
                 resolve(false);
                 return;
             }
+            var scope = mode === 'full' ? '全部数据（含书籍文件）' : '同步数据';
             var html =
                 '<div class="lan-sync-code-dialog">' +
-                '  <div class="lan-sync-code-dialog-title">接收传输？</div>' +
-                '  <div class="lan-sync-code-dialog-desc">收到一条 PWA 直连传输数据</div>' +
+                '  <div class="lan-sync-code-dialog-title">' + (mode ? '允许对方拉取？' : '接收传输？') + '</div>' +
+                '  <div class="lan-sync-code-dialog-desc">' + (mode ? '对方请求获取本机的' + scope : '收到一条直连传输数据') + '</div>' +
                 '  <div class="lan-sync-code-dialog-actions">' +
                 '    <button class="lan-sync-code-dialog-cancel">拒绝</button>' +
-                '    <button class="lan-sync-code-dialog-ok">接收</button>' +
+                '    <button class="lan-sync-code-dialog-ok">' + (mode ? '发送' : '接收') + '</button>' +
                 '  </div>' +
                 '</div>';
-            var dlg = win.BK.openDialog({
+            var dlg = host.openDialog({
                 id: 'bk-lan-sync-wrtc-receive-dialog',
                 html: html,
                 onClose: function () {
@@ -485,9 +513,11 @@
                 return;
             }
             var settled = false;
+            _pendingConfirm = dlg;
             function _done(ok, fromOnClose) {
                 if (settled) return;
                 settled = true;
+                _pendingConfirm = null;
                 resolve(ok);
                 if (!fromOnClose) {
                     try { dlg.close(); } catch (e) {}
@@ -503,11 +533,14 @@
     // ── 连接清理 ─────────────────────────────────────────────────
 
     function _cleanup() {
+        if (_pendingConfirm) _pendingConfirm.close();
+        _sending = false;
         if (_channel) {
             try { _channel.onopen = _channel.onclose = _channel.onerror = _channel.onmessage = null; } catch (e) {}
             try { _channel.close(); } catch (e) {}
         }
         if (_conn) {
+            _conn.ondatachannel = _conn.onconnectionstatechange = _conn.oniceconnectionstatechange = null;
             try { _conn.close(); } catch (e) {}
         }
         _channel = null;
@@ -533,8 +566,7 @@
     }
 
     // ── 导出 ─────────────────────────────────────────────────────
-    win.BK = win.BK || {};
-    win.BK.LanSyncWebRTC = {
+    host.LanSyncWebRTC = {
         isSupported: isSupported,
         encodeSignal: encodeSignal,
         decodeSignal: decodeSignal,

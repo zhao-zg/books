@@ -250,7 +250,7 @@ describe('generateZipBytes("data") — data 模式', () => {
     assert.ok(!names.some(function (n) { return /book\.(txt|md|epub)$/.test(n); }), 'data 模式不应含 book.<ext>');
   });
 
-  test('shelf.json 内容 = BKShelf.all() 原样数组', async () => {
+  test('显式选书时 shelf.json 只包含所选书的原样记录', async () => {
     var bookId = 'imported-1';
     var book = makeTxtBook(bookId);
     var fk = makeFakeJSZip();
@@ -273,7 +273,7 @@ describe('generateZipBytes("data") — data 模式', () => {
     });
 
     var shelfData = JSON.parse(fk.files['shelf.json']);
-    assert.deepEqual(shelfData, shelf);
+    assert.deepEqual(shelfData, [shelf[0]]);
   });
 
   test('未传 bookIds 时从 BKShelf.all() 收集（真实字段 bookId）', async () => {
@@ -335,7 +335,7 @@ describe('generateZipBytes("data") — data 模式', () => {
       chapterReads: [{ bookId: bookId, chNum: '1' }],
       scroll: [{ bookId: bookId, chNum: '1', value: '300' }],
       epubBookmarks: [{ bookId: bookId, cfi: 'epub-cfi-1' }],
-      highlights: [{ key: '/' + bookId + '/1', text: '高亮文本' }],
+      highlights: [{ key: '/' + bookId + '/1', highlights: [{ id: 'h', text: '高亮文本' }] }],
       importStoreData: { ['imported_book:' + bookId]: book }
     });
 
@@ -354,6 +354,7 @@ describe('generateZipBytes("data") — data 模式', () => {
     assert.ok(ud.scroll && ud.scroll['1'] === '300');
     assert.ok(Array.isArray(ud.bookmarks) && ud.bookmarks.length === 1);
     assert.ok(Array.isArray(ud.highlights) && ud.highlights.length === 1);
+    assert.equal(ud.highlights[0].highlights[0].text, '高亮文本');
   });
 });
 
@@ -1123,4 +1124,3 @@ describe('真 JSZip 冒烟测试', () => {
     assert.equal(manifest.mode, 'full');
   });
 });
-

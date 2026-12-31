@@ -68,6 +68,8 @@ function loadModule(cfg, storage) {
     version: '0.6.7',
     baseLine: '0.6',
     platform: 'web',
+    // jsdom 用例不得把启动检查定时器带进后续用例；启动测试显式调用 init。
+    autoInit: false,
     autoCheckDefault: true
   }, input);
   global.localStorage = storage || {
@@ -2184,7 +2186,8 @@ test('开发版入口（jsdom）：检查更新标题连点 10 下解锁/隐藏�
     assert.strictEqual(hot._internal.isDevUnlocked(), true, '第 10 下应解锁');
     const zone = dom.window.document.querySelector('.hot-dev-zone');
     assert.ok(zone && /开发者选项（GitHub 开发版）/.test(zone.textContent));
-    assert.ok(zone.querySelector('[data-dev="hot"]'));
+    assert.strictEqual(zone.querySelector('[data-dev="hot"]').disabled, true);
+    assert.match(zone.textContent, /检查更新完成后可用/);
     assert.ok(zone.querySelector('[data-dev="hide"]'));
     assert.strictEqual(zone.querySelector('[data-dev="apk"]'), null, 'PWA 不显示安装包开发版');
     assert.strictEqual(dom.window.document.querySelectorAll('.hot-mask').length, 1, '解锁不应新开弹框');
@@ -2334,12 +2337,22 @@ test('安装包开发版（原生）：拉元信息→版本号比较→确认�
     }
   };
   const downloads = [];
-  global.AppUpdate = { downloadDevApk(meta, opts) { downloads.push({ meta, opts }); } };
+  let started, finish;
+  const ready = new Promise(resolve => { started = resolve; });
+  global.AppUpdate = { downloadDevApk(meta, opts) {
+    downloads.push({ meta, opts });
+    started();
+    return new Promise(resolve => { finish = resolve; });
+  } };
   const opens = installDialogHost((html) => (/发现开发版安装包/.test(html) ? 'confirm' : null));
   try {
     const hot = loadModule({ app: 'sg', platform: 'android', version: '0.6.7', baseLine: '0.6', autoInit: false });
-    const res = await hot._internal.devInstallApk();
-    assert.strictEqual(res.status, 'started');
+    const pending = hot._internal.devInstallApk();
+    await ready;
+    assert.strictEqual((await hot._internal.devInstallApk()).status, 'busy');
+    finish({ status: 'done' });
+    const res = await pending;
+    assert.strictEqual(res.status, 'done');
     assert.strictEqual(downloads.length, 1);
     assert.strictEqual(downloads[0].meta.versionCode, 601045);
     assert.strictEqual(downloads[0].opts.url, 'https://github.com/zhao-zg/sg/releases/download/dev/Hymn-dev.apk');
@@ -2351,6 +2364,30 @@ test('安装包开发版（原生）：拉元信息→版本号比较→确认�
     delete global.Capacitor;
     delete global.AppUpdate;
     delete global.CX_SERVERS;
+  }
+});
+
+test('取消安装包检查后即使收到迟到的 404 也不再弹框', { skip: !JSDOMCtor }, async () => {
+  const dom = new JSDOMCtor('<html><head></head><body></body></html>');
+  const prevDoc = global.document;
+  const origFetch = global.fetch;
+  global.document = dom.window.document;
+  const opens = installDialogHost();
+  let respond;
+  global.fetch = () => new Promise(resolve => { respond = resolve; });
+  try {
+    const hot = loadModule({ platform: 'android' });
+    const pending = hot._internal.devInstallApk();
+    opens[0].click('cancel');
+    respond({ ok: false, status: 404 });
+    assert.strictEqual((await pending).status, 'cancelled');
+    assert.ok(opens[0].closed);
+    assert.strictEqual(opens.length, 1);
+  } finally {
+    global.fetch = origFetch;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    delete global.CX;
+    dom.window.close();
   }
 });
 
@@ -2594,6 +2631,35 @@ test('CX 宿主弹框（jsdom）：cx-dialog 标题连点 10 下就地展开开�
     if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
     if (prevCX === undefined) delete global.CX; else global.CX = prevCX;
     try { dom.window.close(); } catch (e) {}
+  }
+});
+
+test('恢复正式版（原生）：跨基线或低于 minBase 时保留开发版且不下载清单', async () => {
+  const origFetch = global.fetch;
+  const version = '0.6.1045-dev.45.b4f032c9';
+  const calls = [];
+  global.Capacitor = { Plugins: { HotUpdate: makeNativePluginMock({ activeVersion: version }, calls) } };
+  installDialogHost('confirm');
+  try {
+    for (const baseLine of ['0.7', '0.6']) {
+      const stable = { schema: 1, app: 'sg', version: baseLine + '.1', baseLine, minBase: '0.7',
+        manifest: { file: 'hot/manifest.json', sha256: 'a'.repeat(64), size: 10 } };
+      const urls = [];
+      global.fetch = async url => {
+        urls.push(String(url));
+        return { ok: true, text: async () => JSON.stringify(stable) };
+      };
+      const hot = loadModule({ platform: 'android', baseUrl: 'https://example.com/' });
+      hot._internal.setDevInstalled({ version });
+      assert.strictEqual((await hot._internal.devRestoreStable()).status, 'base-mismatch');
+      assert.strictEqual(hot._internal.getDevInstalled().version, version);
+      assert.ok(urls.every(url => url.includes('/hot/release.json')));
+      assert.ok(!calls.some(([op]) => op === 'commit' || op === 'activate'));
+    }
+  } finally {
+    global.fetch = origFetch;
+    delete global.CX;
+    delete global.Capacitor;
   }
 });
 

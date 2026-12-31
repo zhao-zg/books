@@ -140,7 +140,7 @@
                                     source: bookName || item.bookId || '未知书籍',
                                     text: item.note,
                                     highlightText: '',
-                                    timestamp: item.noteTimestamp || item.timestamp || 0,
+                                    timestamp: item.noteUpdatedAt || item.noteTimestamp || item.timestamp || 0,
                                     id: 'shelf:' + (item.bookId || item.id),
                                     hasNote: true
                                 });
@@ -801,6 +801,7 @@ html += '<textarea id="bkNsEditNote" class="bk-ns-edit-textarea" rows="4" placeh
                                     for (var j = 0; j < arr.length; j++) {
                                         if (arr[j].id === item.id) {
                                             arr[j].note = newText;
+                                            arr[j].updatedAt = win.BK.SyncData ? win.BK.SyncData.nextChangeTime(arr[j]) : Date.now();
                                             break;
                                         }
                                     }
@@ -841,7 +842,7 @@ html += '<textarea id="bkNsEditNote" class="bk-ns-edit-textarea" rows="4" placeh
                 if (!win.confirm('确定删除此书架批注？')) return;
                 var shelfBookId = item.bookId || '';
                 if (shelfBookId && win.BKShelf && win.BKShelf.removeNote) {
-                    win.BKShelf.removeNote(shelfBookId).then(function () {
+                    Promise.resolve(win.BKShelf.removeNote(shelfBookId)).then(function () {
                         self._removeFromList(item.id, 'shelf');
                         if (actionDlg && actionDlg.close) actionDlg.close();
                     });
@@ -855,6 +856,7 @@ html += '<textarea id="bkNsEditNote" class="bk-ns-edit-textarea" rows="4" placeh
                             for (var i = 0; i < arr.length; i++) {
                                 if (arr[i].id === item.id) {
                                     arr[i].note = '';
+                                    arr[i].updatedAt = win.BK.SyncData ? win.BK.SyncData.nextChangeTime(arr[i]) : Date.now();
                                     break;
                                 }
                             }
@@ -880,11 +882,12 @@ html += '<textarea id="bkNsEditNote" class="bk-ns-edit-textarea" rows="4" placeh
                         win.BKStorage.getPage(item.pageKey).then(function (arr) {
                             for (var i = 0; i < arr.length; i++) {
                                 if (arr[i].id === item.id) {
-                                    arr.splice(i, 1);
-                                    break;
+                                    var removed = arr.splice(i, 1)[0];
+                                    return win.BKStorage.setPage(item.pageKey, arr, true).then(function () {
+                                        if (win.BK.SyncData) win.BK.SyncData.recordHighlightDeletion(item.pageKey, item.id, removed);
+                                    });
                                 }
                             }
-                            return win.BKStorage.setPage(item.pageKey, arr);
                         }).then(function () {
                             self._removeFromList(item.id, 'highlight', true);
                             if (actionDlg && actionDlg.close) actionDlg.close();
@@ -977,7 +980,7 @@ html += '<textarea id="bkNsEditNote" class="bk-ns-edit-textarea" rows="4" placeh
                             var newText = textarea ? textarea.value.trim() : '';
                             var shelfBookId = item.bookId || '';
                             if (shelfBookId && win.BKShelf && win.BKShelf.updateNote) {
-                                win.BKShelf.updateNote(shelfBookId, newText || null).then(function () {
+                                Promise.resolve(win.BKShelf.updateNote(shelfBookId, newText || null)).then(function () {
                                     /* 更新本地数据 */
                                     for (var j = 0; j < self._notes.length; j++) {
                                         if (self._notes[j].id === item.id && self._notes[j].type === 'shelf') {

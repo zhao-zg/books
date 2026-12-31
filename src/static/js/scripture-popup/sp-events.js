@@ -13,7 +13,8 @@
   /* ═══════════════════════════ 弹框开关 ═══════════════════════════ */
   function openModal(refs, labelText) {
     var m = getModal();
-    navStack = [];
+    // 平板可在弹框外直接点另一处引用，清理前一次的历史层级。
+    while (navStack.length) { navStack.pop(); window.BK.backStack.pop(); }
     m.overlay.classList.add('scripture-popup-overlay--open');
     m.overlay.setAttribute('aria-hidden', 'false');
     navPush({ type: 'verses', refs: refs, label: labelText || refs.replace(/,/g,'、') });
@@ -27,6 +28,7 @@
     navStack = [];
     modal.overlay.classList.remove('scripture-popup-overlay--open');
     modal.overlay.setAttribute('aria-hidden', 'true');
+    if (_spLockCleanup) { _spLockCleanup(); _spLockCleanup = null; }
     for (var i = 0; i < n; i++) window.BK.backStack.pop();
     _clearOpening();
   }
@@ -108,4 +110,3 @@
       t = t.parentNode;
     }
   });
-

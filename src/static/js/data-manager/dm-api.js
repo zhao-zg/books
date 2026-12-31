@@ -56,6 +56,8 @@
       });
       return Promise.all(removePromises).then(function () {
         _contentIndexMap = null;
+        _contentIndexIdsCache = null;
+        _contentIndexIdsWriting = Promise.resolve();
         return saveDownloadedIdsList([]).then(function () {
           // 失效占用缓存（全部书籍数据已清空）
           _invalidateBookSizeCache();
@@ -139,6 +141,8 @@
             _cachedIndex = null;
             _cachedManifest = null;
             _contentIndexMap = null;
+            _contentIndexIdsCache = new Set(keptCiIds);
+            _contentIndexIdsWriting = Promise.resolve();
             _bookBytesCache = null;
             _downloadedIdCache = new Set(kept);
             // localStorage 里的全书字数缓存按书计算，正文变了必须作废（导入书不受影响）
@@ -351,6 +355,43 @@
   }
 
   /**
+   * 读取内容索引 ID 集合（内存缓存 + 并发安全）
+   * ★ 修复：旧版 buildContentIndex/removeContentIndex 每次都从 store 读 zl_ci_ids、
+   *   改完再写回；批量下载时（ZIP 解压 5 路、逐本 3 路并发）多个 worker 读到同一份
+   *   旧列表后互相覆盖，zl_ci_ids 最终只剩少数书籍 ID。重启后 loadContentIndexes
+   *   只按 zl_ci_ids 加载，绝大多数已下载书的正文就搜不到了。
+   *   改为内存 Set 累积 + 串行写回（与 addDownloadedId 同一策略）。
+   * @returns {Promise<Set<string>>}
+   */
+  function _getContentIndexIdsSet() {
+    if (_contentIndexIdsCache) return Promise.resolve(_contentIndexIdsCache);
+    return storeGet(KEY_CONTENT_INDEX_IDS).then(function (ids) {
+      // 并发初始化只采用第一份结果，后续调用复用同一 Set 实例
+      if (!_contentIndexIdsCache) {
+        _contentIndexIdsCache = new Set(Array.isArray(ids) ? ids : []);
+      }
+      return _contentIndexIdsCache;
+    });
+  }
+
+  /**
+   * 把内存中的内容索引 ID 集合串行写回 store（每次写入最新快照，避免旧快照覆盖新快照）
+   * @returns {Promise}
+   */
+  function _persistContentIndexIds() {
+    _contentIndexIdsWriting = _contentIndexIdsWriting
+      .catch(function () {})
+      .then(function () {
+        if (!_contentIndexIdsCache) return;
+        return storeSet(KEY_CONTENT_INDEX_IDS, Array.from(_contentIndexIdsCache));
+      })
+      .catch(function (err) {
+        console.warn('[DataManager] 内容索引 ID 列表写入失败:', err);
+      });
+    return _contentIndexIdsWriting;
+  }
+
+  /**
    * 为书籍生成全文内容索引并持久化到 localforage
    * 每个章节存储：章节号(n)、标题(t)、全文纯文本(c)
    * @param {object} bookData 书籍数据（需含 id, title, chapters）
@@ -380,14 +421,16 @@
     if (!_contentIndexMap) _contentIndexMap = {};
     _contentIndexMap[bookData.id] = entry;
 
-    // 持久化：单本书索引 + ID 列表
+    // 持久化：单本书索引 + ID 列表（内存 Set 累积，串行写回，杜绝并发覆盖）
     return storeSet(KEY_CONTENT_INDEX_PREFIX + bookData.id, entry)
       .then(function () {
-        return storeGet(KEY_CONTENT_INDEX_IDS).then(function (ids) {
-          ids = ids || [];
-          if (ids.indexOf(bookData.id) === -1) ids.push(bookData.id);
-          return storeSet(KEY_CONTENT_INDEX_IDS, ids);
-        });
+        return _getContentIndexIdsSet();
+      })
+      .then(function (idsSet) {
+        if (!idsSet.has(bookData.id)) {
+          idsSet.add(bookData.id);
+          return _persistContentIndexIds();
+        }
       })
       .then(function () {
         console.log('[DataManager] 内容索引已构建: ' + bookData.id + '（' + chaptersEntry.length + ' 章）');
@@ -409,12 +452,10 @@
     // 持久化
     return storeRemove(KEY_CONTENT_INDEX_PREFIX + bookId)
       .then(function () {
-        return storeGet(KEY_CONTENT_INDEX_IDS).then(function (ids) {
-          ids = ids || [];
-          var idx = ids.indexOf(bookId);
-          if (idx !== -1) ids.splice(idx, 1);
-          return storeSet(KEY_CONTENT_INDEX_IDS, ids);
-        });
+        return _getContentIndexIdsSet();
+      })
+      .then(function (idsSet) {
+        if (idsSet.delete(bookId)) return _persistContentIndexIds();
       })
       .then(function () {
         console.log('[DataManager] 内容索引已移除: ' + bookId);
@@ -498,7 +539,34 @@
     if (_contentIndexLoading) return _contentIndexLoading;
     _contentIndexMap = {};
     _contentIndexLoading = Promise.resolve()
-      .then(function () { return storeGet(KEY_CONTENT_INDEX_IDS); })
+      .then(function () { return _getContentIndexIdsSet(); })
+      .then(function (idsSet) {
+        // ★ 自愈：旧版并发写 zl_ci_ids 丢 ID 后，zl_ci:* 条目本身仍留在 store 里。
+        //   扫描 store key 把未登记的条目找回来并补写 zl_ci_ids，
+        //   否则这批已下载书重启后正文永远搜不到。
+        var keysPromise = (store && typeof store.keys === 'function')
+          ? store.keys().catch(function () { return []; })
+          : Promise.resolve([]);
+        return keysPromise.then(function (keys) {
+          var repaired = 0;
+          if (Array.isArray(keys)) {
+            for (var ki = 0; ki < keys.length; ki++) {
+              var key = keys[ki];
+              if (typeof key === 'string' && key.indexOf(KEY_CONTENT_INDEX_PREFIX) === 0) {
+                var cid = key.slice(KEY_CONTENT_INDEX_PREFIX.length);
+                if (cid && !idsSet.has(cid)) {
+                  idsSet.add(cid);
+                  repaired++;
+                }
+              }
+            }
+          }
+          var idList = Array.from(idsSet);
+          if (!repaired) return idList;
+          console.log('[DataManager] 内容索引 ID 列表自愈：补回 ' + repaired + ' 本未登记的索引');
+          return _persistContentIndexIds().then(function () { return idList; });
+        });
+      })
       .then(function (ids) {
         if (!ids || !ids.length) return _contentIndexMap;
         var promises = ids.map(function (bookId) {

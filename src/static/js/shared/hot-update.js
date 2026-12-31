@@ -837,7 +837,9 @@
       progress: true,
       noMaskDismiss: true,
       onClose: function () {
-        if (!finished && typeof cancelCb === 'function') cancelCb();
+        if (finished) return;
+        finished = true;
+        if (typeof cancelCb === 'function') cancelCb();
       }
     }, prefix);
     var barEl = overlay.mask.querySelector('#hotProgressBar');
@@ -855,6 +857,7 @@
       },
       onCancel: function (cb) { cancelCb = cb; },
       close: function () {
+        if (finished) return;
         finished = true;
         overlay.close();
       }
@@ -2385,6 +2388,15 @@
         zone.className = 'hot-dev-zone';
         zone.setAttribute('data-hot-dev-zone', '');
         zone.innerHTML = devZoneHtml();
+        // 检查结果会重新挂载弹框，在此之前只允许隐藏开发选项。
+        if (root.getAttribute('data-hot-checking') === '1') {
+          zone.querySelector('.hot-dev-head').textContent += ' · 检查更新完成后可用';
+          var buttons = zone.querySelectorAll('[data-dev]:not([data-dev="hide"])');
+          for (var i = 0; i < buttons.length; i++) {
+            buttons[i].disabled = true;
+            buttons[i].style.opacity = '0.5';
+          }
+        }
         root.appendChild(zone);
       } catch (e) { return; }
       zone.addEventListener('click', function (e) {
@@ -2437,7 +2449,7 @@
   }
 
   function beginDevTask(fn) {
-    if (currentOperation) return Promise.resolve({ status: 'busy' });
+    if (currentOperation || devFlowDepth > 0) return Promise.resolve({ status: 'busy' });
     if (activeTask) {
       var pending = activeTask;
       return Promise.resolve(pending).catch(function () {}).then(function () {
@@ -2609,14 +2621,23 @@
     var cfg = devChannelConfig();
     if (!cfg || !cfg.apkName) return devErrorDialog('开发通道未配置', new Error('缺少安装包地址配置'));
     var fetched = null;
+    var cancelled = false;
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     try {
       var overlay = (typeof document !== 'undefined') ? showProgressOverlay('检查开发版安装包', '正在获取安装包信息…') : null;
+      if (overlay) overlay.onCancel(function () {
+        cancelled = true;
+        if (ctrl) ctrl.abort();
+        overlay.close();
+      });
       try {
-        fetched = await fetchDevApkMeta(null);
+        fetched = await fetchDevApkMeta(ctrl ? ctrl.signal : null);
+        if (cancelled) return { status: 'cancelled' };
       } finally {
-        if (overlay) { try { overlay.close(); } catch (e) {} }
+        if (overlay && !cancelled) overlay.close();
       }
     } catch (e) {
+      if (cancelled || isCancelError(e)) return { status: 'cancelled' };
       var em = e && e.message ? e.message : String(e);
       if (/HTTP 404/.test(em)) {
         await showActionDialog({
@@ -2666,11 +2687,14 @@
     var AU = global.AppUpdate;
     var mirrors = (cfg.mirrors || []).slice();
     if (AU && typeof AU.downloadDevApk === 'function') {
-      try { AU.downloadDevApk(meta, { mirrors: mirrors, url: cfg.apkUrl }); } catch (e) { return devErrorDialog('下载开发版安装包失败', e); }
-      return { status: 'started', version: meta.version, meta: meta };
+      try {
+        var result = await AU.downloadDevApk(meta, { mirrors: mirrors, url: cfg.apkUrl });
+        if (result && result.status && result.status !== 'done') return result;
+        return { status: result && result.status || 'started', version: meta.version, meta: meta };
+      } catch (e) { return devErrorDialog('下载开发版安装包失败', e); }
     }
     if (AU && typeof AU.downloadApkWithUI === 'function') {
-      AU.downloadApkWithUI(cfg.apkUrl, meta.size, { dev: true, mirrors: mirrors, expectedSha256: meta.sha256, filename: meta.file || cfg.apkName });
+      await AU.downloadApkWithUI(cfg.apkUrl, meta.size, { dev: true, mirrors: mirrors, expectedSha256: meta.sha256, filename: meta.file || cfg.apkName });
       return { status: 'started', version: meta.version, meta: meta };
     }
     if (typeof global.open === 'function') {
@@ -2712,6 +2736,20 @@
       var baseUrls = getBaseUrls();
       if (!baseUrls.length) throw new Error('没有可用的正式站点地址');
       var fetched = await fetchRelease(baseUrls, null);
+      // 恢复允许同基线降低 Web 版本，但不能绕过原生安装包兼容性检查。
+      if (isNativePlatform()) {
+        var rel = fetched.release;
+        var localBase = state && (state.baseLine || baseLineOf(state.baseVersion));
+        if (!localBase || localBase !== rel.baseLine || localBase !== baseLineOf(rel.version) || isBelowMinBase(state, rel)) {
+          await showActionDialog({
+            title: '当前安装包无法恢复此正式版',
+            desc: '当前安装包基线：' + (localBase || '未知') + '，正式版基线：' + rel.baseLine +
+              (rel.minBase ? '，最低要求：' + rel.minBase : '') + '。请先安装兼容的正式版安装包。',
+            confirmText: '知道了', confirmValue: 'ok', cancelValue: 'ok'
+          });
+          return { status: 'base-mismatch', release: rel };
+        }
+      }
       var res = await reapplyUpdate(fetched.base, fetched.release, state || {}, {
         skipConfirm: true,
         progressTitle: '正在恢复正式版 v' + fetched.release.version

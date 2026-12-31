@@ -80,8 +80,8 @@
         var links = win.BKPdf._internal.links;
         if (links && links.canGoBack && links.canGoBack()) {
           links.goBack();
-        } else if (win.BKRouter) {
-          win.BKRouter.navigate('');
+        } else if (win.BKNavStack) {
+          win.BKNavStack.back();
         } else {
           win.history.back();
         }

@@ -64,17 +64,9 @@
                 var t = e.target;
                 while (t && t !== _el) {
                     if (t.classList && t.classList.contains('bk-float-nav-link')) {
-                        // ★ 通过 BKRouter.navigate() 导航（而非原生 href），
-                        //   确保 __bkForwardNavPending 标记被正确设置
-                        var navPath = t.getAttribute('data-nav');
-                        if (navPath != null && window.BKRouter) {
+                        if (t.hasAttribute('data-nav') && window.BKNavStack) {
                             e.preventDefault();
-                            // 返回键统一入口：由书城打开的书回书城原下钻路径，否则回书架
-                            if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
-                                window.BKRenderer.goBackFromReading(navPath || '');
-                            } else {
-                                window.BKRouter.navigate(navPath);
-                            }
+                            window.BKNavStack.back();
                         }
                         hide(); return;
                     }
@@ -556,7 +548,9 @@
         }
     }, { passive: true });
 
-    window.addEventListener('hashchange', function() {
+    document.addEventListener('reader-page-change', function(e) {
+        // pushState / replaceState 不触发 hashchange；轮播和 PDF 内部翻页保留浮栏。
+        if (!e.detail || !e.detail.path || (window.BKRouter && window.BKRouter.routeKind(e.detail.path) === 'reading')) return;
         hide();
         _ttsBarVisible = false;
         _ttsActive = false;

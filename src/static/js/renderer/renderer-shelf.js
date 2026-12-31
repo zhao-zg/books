@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── 书架（书城增强 + 书架页）辅助函数 ────────────────────────────────
 
@@ -152,6 +152,7 @@
 
     // 将 dropdown 放在 body 末尾避免被裁切
     document.body.appendChild(dropdown);
+    if (win.BK && win.BK.backStack) dropdown._discardBack = win.BK.backStack.push(_closeShelfFilterMenu);
 
     // 定位到按钮下方
     var btnRect = btn.getBoundingClientRect();
@@ -169,6 +170,7 @@
 
     // 点击外部关闭
     setTimeout(function () {
+      if (!dropdown.isConnected) return;
       var mask = document.createElement('div');
       mask.className = 'bk-shelf-filter-mask';
       mask.style.position = 'fixed';
@@ -192,6 +194,7 @@
   function _closeShelfFilterMenu() {
     var dropdown = document.querySelector('.bk-shelf-filter-dropdown');
     if (dropdown) {
+      if (dropdown._discardBack) dropdown._discardBack();
       if (dropdown._mask && dropdown._mask.parentNode) dropdown._mask.parentNode.removeChild(dropdown._mask);
       if (dropdown.parentNode) dropdown.parentNode.removeChild(dropdown);
     }
@@ -371,7 +374,8 @@
 
   function _enterShelfEdit() {
     var page = document.querySelector('.bk-shelf-page');
-    if (!page) return;
+    if (!page || _shelfEditing) return;
+    if (win.BK && win.BK.backStack) page._discardEdit = win.BK.backStack.push(_exitShelfEdit);
     _shelfEditing = true;
     _shelfSelected = {};
     page.classList.add('is-editing');
@@ -391,6 +395,7 @@
     _shelfSelected = {};
     var page = document.querySelector('.bk-shelf-page');
     if (page) {
+      if (page._discardEdit) { page._discardEdit(); page._discardEdit = null; }
       page.classList.remove('is-editing');
       var rows = page.querySelectorAll('.bk-shelf-row');
       for (var i = 0; i < rows.length; i++) {
@@ -991,4 +996,3 @@
     div.appendChild(document.createTextNode(str));
     return div.innerHTML;
   }
-

@@ -36,9 +36,9 @@ function setupMocks() {
     win.BK.SyncCore = win.BK.SyncCore || {};
 
     // mock generateZipBytes
-    win.BK.SyncCore.generateZipBytes = function (bookIds, opts) {
+    win.BK.SyncCore.generateZipBytes = function (mode, opts) {
         var zip = new win.JSZip();
-        zip.file('manifest.json', JSON.stringify({ version: 3, type: 'sync-data', bookCount: bookIds.length }));
+        zip.file('manifest.json', JSON.stringify({ version: 4, mode: mode, bookCount: opts.bookIds.length }));
         zip.file('shelf.json', '[]');
         return zip.generateAsync({ type: 'uint8array' });
     };
@@ -184,6 +184,18 @@ describe('lan-sync.js', () => {
         // 验证 URL 格式
         assert.ok(win._fetchCalls[0].url.indexOf('http://192.168.1.5:18080/info') === 0);
         assert.ok(win._fetchCalls[0].url.indexOf('code=') === -1, '去配对码后 URL 不应携带 code 参数');
+        assert.equal(win._fetchCalls[0].opts.cache, 'no-store');
+    });
+
+    test('HTTP 直连仅允许局域网 IP；非本机地址不能触发打包或发送', async () => {
+        let generated = false;
+        win.BK.SyncCore.generateZipBytes = async () => { generated = true; return new Uint8Array([1]); };
+        await assert.rejects(win.BK.LanSync.connect('example.org', 18080), /局域网/);
+        await assert.rejects(win.BK.LanSync.pull('192.168.0.1/path', 18080), /局域网/);
+        await assert.rejects(win.BK.LanSync.push('203.0.113.7', 18080), /局域网/);
+        await assert.rejects(win.BK.LanSync.push('2001:db8::2', 18080), /局域网/);
+        assert.equal(generated, false);
+        assert.equal(win._fetchCalls.length, 0);
     });
 
     test('connect 对端 HTTP 错误时抛异常', async () => {
@@ -207,6 +219,8 @@ describe('lan-sync.js', () => {
         };
 
         var result = await win.BK.LanSync.pull('192.168.1.5', 18080, { mode: 'data' });
+        assert.equal(win._fetchCalls[0].opts.cache, 'no-store');
+        assert.equal(win._fetchCalls[0].opts.redirect, 'error');
         assert.ok(importCalled, '应调用 importFromZip');
         assert.ok(importedBuffer instanceof ArrayBuffer, '传给 importFromZip 的应为 ArrayBuffer');
         assert.strictEqual(result.success, 1);
@@ -235,6 +249,7 @@ describe('lan-sync.js', () => {
         var uploadCall = win._fetchCalls.find(function (c) { return c.url.indexOf('/upload') > -1; });
         assert.ok(uploadCall, '应有 /upload fetch 调用');
         assert.strictEqual(uploadCall.opts.method, 'POST');
+        assert.equal(uploadCall.opts.redirect, 'error');
         assert.ok(uploadCall.opts.body instanceof FormData,
             'POST body 应为 FormData（multipart 保持二进制，避免 NanoHTTPD UTF-8 字符串化损坏 ZIP）');
         assert.ok(uploadCall.opts.body.has('file'), 'FormData 应包含 file 字段');
@@ -277,7 +292,16 @@ describe('lan-sync.js', () => {
         win.Capacitor = savedCapacitor;
     });
 
-    test('_handleInfo 返回设备信息 JSON 并调用 deliverResult', async () => {
+    test('Android 插件与 JS 发现生命周期接口一致，兼容 minSdk 22 的文件读取', () => {
+        const java = readFileSync(join(__dirname, '../../android/app/src/main/java/com/books/app/LanSyncPlugin.java'), 'utf8');
+        const methods = Array.from(java.matchAll(/@PluginMethod\s+public void (\w+)\(PluginCall/g), m => m[1]);
+        for (const name of ['discover', 'stopDiscover', 'startServer', 'stopServer', 'deliverResult']) {
+            assert.ok(methods.includes(name), 'Android 应暴露 ' + name);
+        }
+        assert.equal(java.includes('java.nio.file.'), false, '未启用脱糖的 API 22-25 无 java.nio.file');
+    });
+
+    test('_handleInfo 返回设备信息，未确认发送前不披露书架内容', async () => {
         var delivered = null;
         win.Capacitor.Plugins.LanSync.deliverResult = function (opts) {
             delivered = opts;
@@ -290,7 +314,8 @@ describe('lan-sync.js', () => {
         var info = JSON.parse(delivered.data);
         assert.ok(info.name, 'info 应含 name');
         assert.ok(info.books, 'info 应含 books');
-        assert.strictEqual(info.books.length, 2);
+        assert.deepEqual(info.books, []);
+        assert.doesNotMatch(delivered.data, /测试书|book[12]/);
     });
 
     test('_handleDownload 生成 ZIP base64 并调用 deliverResult', async () => {
@@ -300,7 +325,9 @@ describe('lan-sync.js', () => {
             return Promise.resolve();
         };
 
-        await win.BK.LanSync._handleDownload('data', '', 'req-002');
+        const pending = win.BK.LanSync._handleDownload('data', '', 'req-002');
+        document.querySelector('.lan-sync-code-dialog-ok').click();
+        await pending;
         assert.ok(delivered, '应调用 deliverResult');
         assert.strictEqual(delivered.requestId, 'req-002');
         assert.ok(delivered.data.length > 0, 'data 应为非空 base64');
@@ -308,6 +335,35 @@ describe('lan-sync.js', () => {
         var bytes = new Uint8Array(Buffer.from(delivered.data, 'base64'));
         var zip = await win.JSZip.loadAsync(bytes);
         assert.ok(zip.file('manifest.json'), 'ZIP 应含 manifest.json');
+    });
+
+    test('_handleDownload 未经本机确认不能打包，拒绝后立即向原生返回错误', async () => {
+        let delivered, generated = false;
+        win.Capacitor.Plugins.LanSync.deliverResult = opts => { delivered = opts; };
+        win.BK.SyncCore.generateZipBytes = async () => { generated = true; return new Uint8Array([1]); };
+        const pending = win.BK.LanSync._handleDownload('full', '', 'deny', '192.168.1.8');
+        assert.equal(generated, false);
+        assert.match(document.body.textContent, /书籍文件/);
+        assert.match(document.body.textContent, /192\.168\.1\.8/);
+        document.querySelector('.lan-sync-code-dialog-cancel').click();
+        await pending;
+        assert.equal(generated, false);
+        assert.equal(delivered.requestId, 'deny');
+        assert.match(JSON.parse(delivered.data).error, /拒绝/);
+    });
+
+    test('关闭服务时取消确认，桥延迟回调不得再弹窗或发送', async () => {
+        const api = win.BK.LanSync, results = [];
+        win.Capacitor.Plugins.LanSync.deliverResult = opts => results.push(JSON.parse(opts.data));
+        const pending = api._handleDownload('data', '', 'before');
+        await api.stopServer();
+        await pending;
+        const late = api._handleDownload('full', '', 'after');
+        const stale = document.querySelector('.lan-sync-code-dialog-cancel');
+        if (stale) stale.click();
+        await late;
+        assert.equal(stale, null);
+        assert.ok(results.length === 2 && results.every(result => result.cancelled));
     });
 
     test('_handleUpload 解码 base64 并调用 importFromZip', async () => {

@@ -2,9 +2,13 @@
 
   // ── 渲染器对象 ──────────────────────────────────────────────────────
 
+  // 同一路由也可能先退出再重开；旧请求不能改写新页面、进度或历史。
+  var _viewGeneration = 0;
+
   // 公共退出阅读视图：清理资源 + 移除阅读页标记 + 同步进度条清零
   // （5 处退出路径统一调用，避免未来新增路径漏掉进度条清零）
   function _exitReadingView() {
+    _viewGeneration++;
     _stopReadTimeSession();
     stopScrollTracking();
     _removeReadingShortcuts();
@@ -43,7 +47,7 @@
     // ── 书城：多级下钻（系列 → 分类 → 书籍）──────────────────────────
     // 渲染进 #homeView；内部状态机（_city*）表达三级下钻，不进 hash。
 
-    renderCityPage: function () {
+    renderCityPage: function (view) {
       _exitReadingView();
       showHome();
       var homeView = document.getElementById('homeView');
@@ -56,19 +60,24 @@
         _firePageRendered();
         return;
       }
-      if (!_zlDmReady) {
-        _ensureDmInit().then(function () {
+      var generation = _viewGeneration;
+      function render() {
+        if (generation !== _viewGeneration) return;
+        if (view && view.category != null) {
+          _renderCityBookList(homeView, view.series, view.category, view.prefix, view.implicit, view.group);
+        } else if (view && view.group) {
+          _renderCityCategoryList(homeView, view.series, view.group);
+        } else if (view && view.series) {
+          _enterSeries(homeView, view.series);
+        } else {
           _renderCityHome(homeView);
-          _bindCityEvents(homeView);
-          _registerCityGlobalHandlers();
-          _firePageRendered();
-        }).catch(function () { _firePageRendered(); });
-      } else {
-        _renderCityHome(homeView);
+        }
         _bindCityEvents(homeView);
         _registerCityGlobalHandlers();
         _firePageRendered();
       }
+      if (_zlDmReady) render();
+      else _ensureDmInit().then(render).catch(function () { if (generation === _viewGeneration) _firePageRendered(); });
     },
 
     /**
@@ -83,6 +92,7 @@
       var homeView = document.getElementById('homeView');
       if (!homeView) return;
       document.title = '书城';
+      if (_cityRestoreViewIfPending(homeView)) return;
 
       function render() {
         // ★ 若指定了 categoryPrefix，直接进三级书籍列表
@@ -116,7 +126,13 @@
       }
 
       if (!_zlDmReady) {
-        _ensureDmInit().then(function () { render(); _firePageRendered(); }).catch(function () {
+        var generation = _viewGeneration;
+        _ensureDmInit().then(function () {
+          if (generation !== _viewGeneration) return;
+          render();
+          _firePageRendered();
+        }).catch(function () {
+          if (generation !== _viewGeneration) return;
           _renderCityHome(homeView);
           _bindCityEvents(homeView);
           _registerCityGlobalHandlers();
@@ -615,7 +631,7 @@
       // 数据未就绪时确保 DataManager 初始化后再填充动态区
       if (!_zlDmReady) {
         _ensureDmInit().then(function () {
-          _renderShelfList();
+          if (win.__bkCurrentPath === 'shelf') _renderShelfList();
         }).catch(function () {});
       }
       _firePageRendered();
@@ -624,13 +640,15 @@
     renderChapterList: function (bookId) {
       // ★ 独立目录页已移除：阅读页左滑抽屉即目录，无需章节列表页。
       //   本函数作为「1 段路由（#/{bookId}）」的中转，统一把用户直接带入阅读视图。
-      //   返回键从阅读视图直接回书架（见 nav-back.js 与 renderReadingView 的标记）。
+      //   返回键从中转页、阅读页都直接返回来源页。
       _exitReadingView();
+      var generation = _viewGeneration;
       showApp();
       var app = getApp();
       app.innerHTML = '<div class="bk-loading"><div class="bk-spinner"></div><div>加载中...</div></div>';
 
       loadBook(bookId).then(function (book) {
+        if (generation !== _viewGeneration) return;
         var chapters = _getUniqueChapters(book.chapters || []);
 
         // 有阅读进度则恢复到上次章节，否则从第 1 章开始
@@ -644,21 +662,14 @@
         }
         if (!valid) chNum = chapters.length ? (chapters[0].number || 1) : 1;
 
-        // ★ 同步设置标记（renderReadingView 的 loadBook 回调会再次确认）：
-        //   __bkIsSingleChapter 仅用于区分单章书；__bkSkipChapterList 恒为 true，
-        //   保证返回键从阅读视图直接回书架（不再回到已移除的目录页）。
-        win.__bkIsSingleChapter = (chapters.length <= 1);
-        win.__bkSkipChapterList = true;
-
-        // ★ 用 navigateReplace 更新 URL 为 2 段（#/{bookId}/{chNum}），
-        //   使 URL hash 与 renderReadingView 设置的 __bkCurrentPath 一致，
-        //   避免系统返回键"阅读视图→目录页→(自动跳回)阅读视图"的循环。
+        // 替换中转条目，防止系统返回又自动打开阅读页。
         if (win.BKRouter) {
           win.BKRouter.navigateReplace(bookId + '/' + chNum);
         } else {
           BKRenderer.renderReadingView(bookId, chNum);
         }
       }).catch(function (err) {
+        if (generation !== _viewGeneration) return;
         app.innerHTML = '<div class="bk-error">' +
           '<div class="bk-error-icon">⚠️</div>' +
           '<div class="bk-error-text">加载失败: ' + escText(err.message) + '</div>' +
@@ -673,14 +684,15 @@
       // 防止 carousel 内部导航触发重复渲染
       if (_carouselNavigating) return;
 
+      var generation = ++_viewGeneration;
       stopScrollTracking();
       _removeReadingShortcuts();
-      _removeChapterLinkHandler();
       showApp();
       var app = getApp();
       app.innerHTML = '<div class="bk-loading"><div class="bk-spinner"></div><div>加载中...</div></div>';
 
       loadBook(bookId).then(function (book) {
+        if (generation !== _viewGeneration) return;
         var uniqueChapters = _getUniqueChapters(book.chapters || []);
         var chapter = null;
         var chapterIdx = -1;
@@ -697,6 +709,8 @@
             '<div class="bk-error-icon">⚠️</div>' +
             '<div class="bk-error-text">未找到第 ' + chapterNum + ' 章</div>' +
             '</div>';
+          _stopReadTimeSession();
+          _firePageRendered();
           return;
         }
 
@@ -757,17 +771,9 @@
         try { _ensureBookWordCountCache(book); } catch (e) {}
 
         var pageKey = bookId + '/' + chapterNum;
-        win.__bkCurrentPath = pageKey;
-        // ★ 单章书标记：供系统返回键跳过目录页直达书架
-        //   （单章书目录页会被 renderChapterList 自动跳进阅读视图，返回键回目录页=循环）
-        win.__bkIsSingleChapter = (uniqueChapters.length <= 1);
-        // ★ 独立目录页已移除：__bkSkipChapterList 恒为 true，
-        //   保证返回键从阅读视图直接回书架（不再回到已移除的目录页）。
-        win.__bkSkipChapterList = true;
         try {
           localStorage.setItem('bk_last_read', bookId);
-          // 记录「最近阅读」时间戳（供书架按 max(入架,阅读) 排序置顶）
-          localStorage.setItem('bk_lastread_ts:' + bookId, String(Date.now()));
+          // 章节和最近阅读时间已由 saveReadingProgress 一起保存，不能再次用本机时钟覆盖。
         } catch(e) {}
         startScrollTracking(pageKey);
 
@@ -776,6 +782,7 @@
         if (bmScrollY > 0) {
           requestAnimationFrame(function() {
             requestAnimationFrame(function() {
+              if (generation !== _viewGeneration || _scrollPageKey !== pageKey) return;
               _applyScrollTo(_getScrollContainer(), bmScrollY);
               // 恢复滚动位置后用重试检查，确保 DOM 渲染完成后再判定
               _retryCheckScrollCompletion(0);
@@ -837,6 +844,7 @@
         try { _updateTopReadingProgress(); } catch(e) {}
         _firePageRendered();
       }).catch(function (err) {
+        if (generation !== _viewGeneration) return;
         // ★ 加载失败：错误页替换了阅读视图，必须停止阅读时长会话，
         //   否则上一本书的会话会继续计时（renderReadingView 不经过 _exitReadingView）
         _stopReadTimeSession();
@@ -908,19 +916,14 @@
       });
     },
 
-    // ── 书城三级下钻内部回退（供 nav-stack 原生返回键调用）─────────────
-    // 主轴翻转后：L3 多分类 → 回 L2 分类列表；L3 单分类隐式 / L2 分类列表 → 回 L1 系列网格。
-    // 返回 true 表示已处理逐级回退，false 表示已在书城一级 / 书架（交给路由 / 浏览器后退）
+    // 书城逐级回退：书籍 → 分类（隐式单分类跳过）→ 可选分组 → 系列网格。
     goBackInHome: function () {
-      if (_cityLevel() === 3 && !_cityImplicit) {
-        _cityBackToCategories(); // 多分类书籍 → 分类列表（L2）
-        return true;
-      }
-      if (_cityLevel() >= 2) {
-        _cityBackToSeries();      // 单分类隐式书籍 / 分类列表 → 系列网格（L1）
-        return true;
-      }
-      return false;
+      if (win.__bkCurrentPath !== 'city' || _cityLevel() === 1) return false;
+      _lastClickDownloadId = null;
+      if (_cityCategory && !_cityImplicit) _cityBackToCategories();
+      else if (_cityGroup) _renderCityGroupList(document.getElementById('homeView'), _citySeries);
+      else _cityBackToSeries();
+      return true;
     },
 
     // ── 阅读视图返回（浮动顶栏 / 系统返回键统一入口）─────────────────────
@@ -928,6 +931,9 @@
     // 路由切换钩子（router.dispatch 调用）：记录书城→阅读的来源与滚动位置。
     onRouteChange: function (prevPath, nextPath) {
       if (typeof _cityOnRouteChange === 'function') _cityOnRouteChange(prevPath, nextPath);
+      // 在 router 清零窗口滚动前保存来源页。轮播原地换章自行转移滚动监听。
+      if (!_carouselNavigating) stopScrollTracking();
+      _lastClickDownloadId = null;
     },
 
     getReadingBackRoute: function (fallbackRoute) {

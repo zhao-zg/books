@@ -15,6 +15,7 @@
   var _swipeHandlers = null;
   var _swipeEl = null;
   var _swipeAnimating = false;  // 动画进行中，拒绝新滑动手势
+  var _cancelSwipeFinish = null;
   var _carouselResizeHandler = null;  // 视口变化重算 transform 的防抖处理器
   var _carouselResizeTimer = null;    // 防抖定时器（模块级，_removeSwipeHandler 中需 clearTimeout）
   var _vcenterRO = null;              // 内容高度观察器（bk-vcenter 垂直居中判定重估，_removeSwipeHandler 中 disconnect）
@@ -468,13 +469,16 @@
         // 注意：transitionend 会冒泡，子元素（.scripture-ref / .bk-highlight 等）自身的过渡
         // 也会冒泡到 track 并误触发 finish()，导致在滑动动画未完成时就重排/复位。
         // 因此必须过滤：仅当事件目标是 track 自身且属性为 transform 时才执行。
-        var finished = false;
+        var finishTimer;
+        _cancelSwipeFinish = function () {
+          track.removeEventListener('transitionend', finish);
+          clearTimeout(finishTimer);
+          _cancelSwipeFinish = null;
+        };
         function finish(e) {
-          if (finished) return;
           // 由 transitionend 触发时，必须确认是 track 自己的 transform 过渡，忽略子元素冒泡
           if (e && (e.target !== track || e.propertyName !== 'transform')) return;
-          finished = true;
-          track.removeEventListener('transitionend', finish);
+          _cancelSwipeFinish();
           track.style.transition = 'none';
           // ★ 切章前先保存旧章节当前位置（会话临时记忆 + 持久化），并清掉防抖定时器，
           //   避免旧页延迟保存串写到新章节 key；随后 reorder 才会把旧页变成 prev。
@@ -569,7 +573,9 @@
 
           // 新章节可能内容很短无需滚动即可完成，延迟检查
           // 使用带重试的检查，防止内容尚未渲染时 maxScroll<=0 误判为已读满
-          setTimeout(function() { _retryCheckScrollCompletion(0); }, 500);
+          setTimeout(function() {
+            if (_carouselTrack === track && _carouselChapterNum === targetNum) _retryCheckScrollCompletion(0);
+          }, 500);
 
           // 不再调用 _installCarouselSwipe() 重新绑定事件（这会产生事件真空期，
           // 导致快速连续滑动时手势丢失）。共享状态 _carouselXxx 已在上方更新，
@@ -578,7 +584,7 @@
           _swipeAnimating = false;  // 解锁：允许下一次滑动手势
         }
         track.addEventListener('transitionend', finish);
-        setTimeout(finish, SWIPE_DURATION + 80); // 兜底：防止 transitionend 未触发
+        finishTimer = setTimeout(finish, SWIPE_DURATION + 80); // 兜底：防止 transitionend 未触发
       } else {
         // 回弹
         track.style.transition = 'transform ' + (SWIPE_DURATION * 0.6) + 'ms ease-out';
@@ -589,12 +595,20 @@
       }
     }
 
-    _swipeHandlers = { touchstart: onTouchStart, touchmove: onTouchMove, touchend: onTouchEnd };
+    function onTouchCancel() {
+      if (!_swipeState) return;
+      _swipeState = null;
+      track.classList.remove('bk-swipe-active');
+      track.style.transform = 'translateX(' + (-track.parentElement.offsetWidth) + 'px)';
+    }
+
+    _swipeHandlers = { touchstart: onTouchStart, touchmove: onTouchMove, touchend: onTouchEnd, touchcancel: onTouchCancel };
     var readingView = document.getElementById('readingView');
     if (readingView) {
       readingView.addEventListener('touchstart', onTouchStart, { passive: true });
       readingView.addEventListener('touchmove', onTouchMove, { passive: false });
       readingView.addEventListener('touchend', onTouchEnd, { passive: true });
+      readingView.addEventListener('touchcancel', onTouchCancel, { passive: true });
       _swipeEl = readingView;
     }
 
@@ -629,10 +643,16 @@
   }
 
   function _removeSwipeHandler() {
+    // 返回时取消动画回调与超时兜底，否则旧 finish 会在书架上再次发起切章。
+    if (_cancelSwipeFinish) _cancelSwipeFinish();
+    _swipeAnimating = false;
+    _carouselTrack = _carouselPages = _carouselUniqueChapters = null;
+    _carouselBookId = _carouselChapterNum = null;
     if (_swipeHandlers && _swipeEl) {
       _swipeEl.removeEventListener('touchstart', _swipeHandlers.touchstart);
       _swipeEl.removeEventListener('touchmove', _swipeHandlers.touchmove);
       _swipeEl.removeEventListener('touchend', _swipeHandlers.touchend);
+      _swipeEl.removeEventListener('touchcancel', _swipeHandlers.touchcancel);
       _swipeEl.classList.remove('bk-swipe-active');
       _swipeEl.style.transition = '';
       _swipeEl.style.transform = '';

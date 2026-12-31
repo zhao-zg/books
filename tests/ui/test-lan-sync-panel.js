@@ -395,6 +395,74 @@ win.BK.LanSyncPanel.show();
     function nextTick() { return new Promise(function (r) { setTimeout(r, 0); }); }
     function tick(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+    test('隐藏面板释放 HTTP 与 WebRTC，迟到的状态查询不能重启服务', async () => {
+        let starts = 0, stops = 0, closed = 0, finish;
+        const old = win.BK.LanSync, rtc = win.BK.LanSyncWebRTC;
+        win.BK.LanSync = { ...old,
+            getStatus: () => new Promise(resolve => { finish = resolve; }),
+            startServer: async () => { starts++; return {}; },
+            stopServer: async () => { stops++; }
+        };
+        win.BK.LanSyncWebRTC = { ...rtc, close: () => { closed++; } };
+        try {
+            win.BK.LanSyncPanel.show();
+            win.BK.LanSyncPanel.hide();
+            finish({ running: false });
+            await nextTick();
+            assert.equal(starts, 0);
+            assert.equal(stops, 1);
+            assert.equal(closed, 1);
+            assert.equal(win.BK.LanSyncPanel.getState().serverRunning, false);
+        } finally {
+            win.BK.LanSync = old;
+            win.BK.LanSyncWebRTC = rtc;
+        }
+    });
+
+    test('HTTP 200 返回导入错误不能显示发送成功', async () => {
+        const oldPush = win.BK.LanSync.push;
+        win.BK.LanSync.push = async () => ({ success: 0, failed: 0, errors: ['同步包版本不符'] });
+        const panel = win.BK.LanSyncPanel;
+        try {
+            panel.addDevice({ name: '设备', ip: '192.168.1.11', port: 18080 });
+            panel.show();
+            await nextTick();
+            document.querySelector('.lan-sync-btn-push').click();
+            document.querySelector('.lan-sync-mode-btn').click();
+            await nextTick();
+            assert.match(document.querySelector('.bk-lan-sync-toast').textContent, /同步包版本不符/);
+            assert.doesNotMatch(document.querySelector('.lan-sync-log').textContent, /推送完成/);
+        } finally {
+            panel.hide();
+            win.BK.LanSync.push = oldPush;
+        }
+    });
+
+    test('自动重扫重新渲染不会清空正在输入的地址', async () => {
+        const panel = win.BK.LanSyncPanel;
+        try {
+            panel.show();
+            await nextTick();
+            document.querySelector('.lan-sync-input-ip').value = '192.168.1.';
+            panel._handleScanRoundEmpty();
+            assert.equal(document.querySelector('.lan-sync-input-ip').value, '192.168.1.');
+        } finally { panel.hide(); }
+    });
+
+    test('APK 端原生服务空闲关闭后面板不继续显示可用地址和扫描状态', async () => {
+        const panel = win.BK.LanSyncPanel;
+        try {
+            panel.show();
+            await nextTick();
+            assert.equal(panel.getState().serverRunning, true);
+            panel._onServerIdle();
+            assert.equal(panel.getState().serverRunning, false);
+            assert.equal(panel.getScanState().scanning, false);
+            assert.equal(document.querySelector('.lan-sync-qr-wrap'), null);
+            assert.ok(document.querySelector('.lan-sync-btn-start'));
+        } finally { panel.hide(); }
+    });
+
     test('扫描状态机初始为 idle', () => {
         var scan = win.BK.LanSyncPanel.getScanState();
         assert.ok(scan.hasOwnProperty('scanning'));

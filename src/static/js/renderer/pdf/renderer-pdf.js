@@ -21,6 +21,7 @@
 
   var _pdfZoomControls = null;
   var _pdfCurrentBookId = null;
+  var _viewGeneration = 0; // 退出、重建或切换模式后，旧 PDF 异步任务不得再操作阅读视图
   var _origSetTheme = null;  // 保存原始 setTheme 引用
   var _continuousViewEl = null; // 连续滚动模式独立容器
   var _reflowViewEl = null;    // Reflow 重排模式独立容器
@@ -61,9 +62,11 @@
    */
   var MAX_RESTORE_RETRIES = 3;
   function _restorePositionWhenReady(targetPage, scrollRatio) {
+    var generation = _viewGeneration;
     var ratio = scrollRatio || 0;
     var retry = 0;
     function tryRestore() {
+      if (generation !== _viewGeneration) return;
       var nav = win.BKPdf._internal.nav;
       if (!nav || !nav.goToPage) return;
       // 找到目标页元素
@@ -229,12 +232,13 @@
    * ★ 优化：并行提取前 3 页文字层（原串行提取延迟 3×100ms+），首屏提速
    * 探测完毕后写入 state，并通知 UI 刷新模式按钮
    */
-  function _probeTextLayer(bookId) {
+  function _probeTextLayer(bookId, generation) {
     if (!bookId) return;
     var core = win.BKPdf._internal.core;
     if (!core || !core.getPdfDoc) return;
 
     core.getPdfDoc(bookId).then(function (pdf) {
+      if (generation !== _viewGeneration) return;
       var probePages = Math.min(3, pdf.numPages || 1);
       // ★ 并行提取所有探测页的 getTextContent
       var pagePromises = [];
@@ -253,6 +257,7 @@
         })(i);
       }
       return Promise.all(pagePromises).then(function (counts) {
+        if (generation !== _viewGeneration) return;
         var totalItems = 0;
         for (var i = 0; i < counts.length; i++) totalItems += counts[i];
         var hasText = totalItems > 0;
@@ -263,7 +268,7 @@
       });
     }).catch(function () {
       // 探测失败：按默认（支持 Reflow）处理，避免误隐藏
-      S.setHasTextLayer(bookId, true);
+      if (generation === _viewGeneration) S.setHasTextLayer(bookId, true);
     });
   }
 
@@ -273,9 +278,12 @@
    */
   function _enterContinuousView() {
     var bookId = S.currentBookId();
-    if (!bookId) return;
+    var generation = _viewGeneration;
+    var readingView = doc.getElementById('readingView');
+    if (!bookId || !readingView) return;
 
     core.getPdfDoc(bookId).then(function (pdf) {
+      if (generation !== _viewGeneration || !readingView.isConnected || S.mode() !== S.MODE_CONTINUOUS) return;
       var totalPages = pdf.numPages;
       S.setTotalPages(totalPages);
 
@@ -297,13 +305,7 @@
       }
       container.innerHTML = html;
 
-      // 插入到 readingView（或 body 回退）
-      var readingView = doc.getElementById('readingView');
-      if (readingView) {
-        readingView.appendChild(container);
-      } else {
-        doc.body.appendChild(container);
-      }
+      readingView.appendChild(container);
 
       // 临时清除引用，防止 cleanup 删除刚创建的新容器
       _continuousViewEl = null;
@@ -326,6 +328,7 @@
         _preSwitchScrollRatio = 0;
       }
     }).catch(function (err) {
+      if (generation !== _viewGeneration) return;
       console.warn('[PDF] 进入连续滚动模式失败:', err);
       // 失败时恢复 carousel
       var track = doc.querySelector('.bk-carousel-track');
@@ -393,9 +396,10 @@
       return;
     }
 
+    var generation = _viewGeneration;
     reflow.enterReflowView(bookId).then(function (container) {
       // 用户可能在提取过程中导航离开，enterReflowView 返回 null
-      if (!container) return;
+      if (!container || generation !== _viewGeneration) return;
 
       _reflowViewEl = container;
 
@@ -438,6 +442,7 @@
         _preSwitchScrollRatio = 0;
       }
     }).catch(function (err) {
+      if (generation !== _viewGeneration) return;
       console.warn('[PDF] 进入 Reflow 模式失败:', err);
       // 失败时恢复
       _exitReflowView();
@@ -482,6 +487,7 @@
   function init(containerEl) {
     var pages = containerEl.querySelectorAll('.bk-pdf-page');
     if (!pages.length) return;
+    var generation = ++_viewGeneration;
 
     // 恢复用户偏好（阅读模式、夜间模式）
     S.restoreMode();
@@ -532,6 +538,7 @@
       // 异步获取页码标签（如罗马数字等 PDF 内部标签）
       // 同时设置 PDF 总页数（修复 Single 模式下进度条显示 1/1 的问题）
       core.getPdfDoc(pdfBookId).then(function (pdf) {
+        if (generation !== _viewGeneration) return;
         S.setTotalPages(pdf.numPages);
         // 重通知 UI 更新进度条（nav.init() 时 totalPages 可能尚为 fallback 值）
         var ui = win.BKPdf._internal.ui;
@@ -540,11 +547,11 @@
         }
         return pdf.getPageLabels();
       }).then(function (labels) {
-        if (labels && labels.length) S.setPageLabels(labels);
+        if (generation === _viewGeneration && labels && labels.length) S.setPageLabels(labels);
       }).catch(function () { /* 静默：无标签不影响功能 */ });
 
       // 异步探测文字层：扫描型 PDF（items=0）不支持 Reflow，需隐藏 Reflow 按钮
-      _probeTextLayer(pdfBookId);
+      _probeTextLayer(pdfBookId, generation);
     }
     S.setInitialized(true);
 
@@ -662,6 +669,7 @@
   }
 
   function cleanup() {
+    _viewGeneration++;
     // 取消所有进行中的渲染
     var aborts = S.renderAbort();
     var keys = Object.keys(aborts);
@@ -910,7 +918,15 @@
   win.BKPdf.init = init;
   win.BKPdf.cleanup = cleanup;
   // 退出阅读专用：销毁 pdf.js PDFDocumentProxy 释放内存。模式切换不要调用此 API（仅调 cleanup）。
-  win.BKPdf.destroyPdfCache = function () { core.destroyDocCache(); };
+  win.BKPdf.destroyPdfCache = function () {
+    // 模式切换还没完成就退书：不能让挂在 body 的遮罩继续挡住书架。
+    clearTimeout(_switchTimer);
+    if (_switchMask) _switchMask.remove();
+    _switchMask = null;
+    _pendingCleanup = false;
+    _preSwitchScrollRatio = 0;
+    core.destroyDocCache();
+  };
   win.BKPdf.renderPage = core.renderPage;
   win.BKPdf.getPdfDoc = core.getPdfDoc;
   win.BKPdf.generatePageHTML = core.generatePageHTML;
@@ -944,6 +960,7 @@
   }
 
   var _switchMask = null;
+  var _switchTimer = null;
   function _showSwitchMask() {
     if (_switchMask) return;
     try {
@@ -1016,6 +1033,7 @@
     _showSwitchMask();
     // 标记延迟清理：cleanup 不立即清空旧 canvas，等新模式首屏渲染后再清理
     _pendingCleanup = true;
+    var switchDelay = 500;
 
     if (mode === S.MODE_CONTINUOUS) {
       // 退出 Reflow（如有）——仅清除 reflow DOM
@@ -1030,12 +1048,10 @@
         var trackCV = doc.querySelector('.bk-carousel-track');
         if (trackCV) trackCV.style.display = 'none';
         init(_continuousViewEl);
-        // 等首屏渲染后再清理旧 canvas 并淡出遮罩
-        setTimeout(_deferredCleanupAndFadeout, 500);
       } else if (S.initialized()) {
         _enterContinuousView();
         // _enterContinuousView 是异步的（getPdfDoc），需更长等待
-        setTimeout(_deferredCleanupAndFadeout, 1000);
+        switchDelay = 1000;
       }
     } else if (mode === S.MODE_SINGLE) {
       if (wasReflow) _exitReflowView();
@@ -1049,15 +1065,15 @@
           init(currContent);
         }
       }
-      // 等首屏渲染后再清理旧 canvas 并淡出遮罩
-      setTimeout(_deferredCleanupAndFadeout, 500);
     } else if (mode === S.MODE_REFLOW) {
       if (!_reflowViewEl && S.initialized()) {
         _enterReflowView();
         // enterReflowView 是异步的（提取文字），需更长等待
-        setTimeout(_deferredCleanupAndFadeout, 1000);
+        switchDelay = 1000;
       }
     }
+    clearTimeout(_switchTimer);
+    _switchTimer = setTimeout(_deferredCleanupAndFadeout, switchDelay);
   };
   win.BKPdf.setNightMode = S.setNightMode;
   win.BKPdf.getNightMode = S.nightMode;

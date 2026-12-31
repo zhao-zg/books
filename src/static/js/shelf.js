@@ -63,6 +63,71 @@
     _safeRemove(PURGED_PREFIX + bookId);
   }
 
+  // 进度和书架字段互不覆盖。取消置顶/收藏时排序时间会消失，修改时间必须保留。
+  var SYNC_FIELDS = ['note', 'rating', 'finished', 'pinned', 'favorite'];
+  function _touch(rec, field) {
+    var key = field + 'UpdatedAt';
+    rec[key] = Math.max(Date.now(), (rec[key] || 0) + 1);
+  }
+
+  function validateSynced(rec) {
+    function check(ok) { if (!ok) throw new Error('书架记录格式错误'); }
+    check(rec && typeof rec === 'object' && !Array.isArray(rec));
+    check(rec.note == null || typeof rec.note === 'string');
+    check(rec.rating == null || (typeof rec.rating === 'number' && rec.rating >= 1 && rec.rating <= 5));
+    ['addedAt', 'completedAt'].forEach(function (k) { check(rec[k] == null || typeof rec[k] === 'string'); });
+    ['finished', 'pinned', 'favorite'].forEach(function (k) { check(rec[k] == null || typeof rec[k] === 'boolean'); });
+    var times = SYNC_FIELDS.map(function (k) { return k + 'UpdatedAt'; });
+    times.concat(['addedAtTs', 'pinnedTs', 'favoriteTs']).forEach(function (k) {
+      check(rec[k] == null || (Number.isSafeInteger(rec[k]) && rec[k] >= 0 && rec[k] <= 8640000000000000));
+    });
+  }
+
+  function mergeSynced(bookId, incoming) {
+    validateSynced(incoming);
+    var storage = win.localStorage;
+    if (storage.getItem(PURGED_PREFIX + bookId) === '1') return;
+    var raw = storage.getItem(_key(bookId));
+    var rec = raw === null ? {
+      bookId: bookId, addedAt: incoming.addedAt || _today(), addedAtTs: incoming.addedAtTs || Date.now(),
+      note: null, rating: null, status: STATUS
+    } : JSON.parse(raw);
+    validateSynced(rec);
+    SYNC_FIELDS.forEach(function (field) {
+      var clock = field + 'UpdatedAt';
+      var previous = rec[clock] || 0, next = incoming[clock] || 0;
+      var value = incoming[field];
+      var extra = field === 'finished' ? 'completedAt' : field + 'Ts';
+      if (!next) {
+        // 旧版记录没有可靠的编辑时间，只补缺，不把缺省当作用户撤销。
+        if (previous || rec[field] || !value) return;
+      } else {
+        if (next < previous) return;
+        if (next === previous) {
+          // 同毫秒的并发编辑按固定顺序收敛，明确清除优先。
+          if (!rec[field] || (value && JSON.stringify([value, incoming[extra]]) <= JSON.stringify([rec[field], rec[extra]]))) return;
+        }
+        rec[clock] = next;
+      }
+      if (field === 'note' || field === 'rating') rec[field] = value || null;
+      else if (field === 'finished') {
+        rec.finished = !!value;
+        rec.completedAt = value ? (incoming.completedAt || incoming.addedAt || rec.addedAt) : null;
+      } else if (value) {
+        rec[field] = true;
+        rec[extra] = incoming[extra] || next || rec.addedAtTs;
+      } else {
+        delete rec[field];
+        delete rec[extra];
+      }
+    });
+    var text = JSON.stringify(rec);
+    if (text === raw) return;
+    // 必须透传写入异常；不能在落盘失败后推进 WebDAV 检查点。
+    storage.setItem(_key(bookId), text);
+    emitChanged(bookId, 'sync');
+  }
+
   // ── 公共 API ───────────────────────────────────────────────────────────
 
   /**
@@ -84,7 +149,7 @@
    * 加入书架 = 收藏（不标记已读）。
    * 写入 { bookId, addedAt, note, rating, status:'collected' }，不含 finished/completedAt。
    * @param {string} bookId
-   * @param {Object} [opts] { addedAt?, note?, rating? }
+   * @param {Object} [opts] { addedAt?, addedAtTs?, note?, rating? }
    */
   function add(bookId, opts) {
     opts = opts || {};
@@ -105,6 +170,8 @@
       status: STATUS
       // 注意：add 仅入架（收藏），不写 finished / completedAt —— 收藏 ≠ 已读
     };
+    if (rec.note) _touch(rec, 'note');
+    if (rec.rating) _touch(rec, 'rating');
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, 'add');
   }
@@ -155,6 +222,9 @@
       };
     }
 
+    _touch(rec, 'finished');
+    if (opts.note !== undefined) _touch(rec, 'note');
+    if (opts.rating !== undefined) _touch(rec, 'rating');
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, 'finish');
   }
@@ -169,6 +239,7 @@
     var rec = get(bookId);
     if (!rec) return;
     rec.note = (note && note.trim()) ? note.trim() : null;
+    _touch(rec, 'note');
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, 'note-update');
   }
@@ -191,6 +262,7 @@
     var rec = get(bookId);
     if (!rec) return;
     rec.rating = (typeof rating === 'number' && rating >= 1 && rating <= 5) ? rating : null;
+    _touch(rec, 'rating');
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, 'rating-update');
   }
@@ -358,6 +430,7 @@
     if (!rec || rec.finished !== true) return; // 无记录或本就未读：无操作、不广播
     rec.finished = false;
     rec.completedAt = null;
+    _touch(rec, 'finished');
     if (opts.addedAt && !rec.addedAt) rec.addedAt = opts.addedAt;
     if (opts.addedAtTs && !rec.addedAtTs) rec.addedAtTs = opts.addedAtTs;
     _safeSet(_key(bookId), JSON.stringify(rec));
@@ -445,8 +518,9 @@
    * 列表主排序优先置顶（见 all()）。
    * @param {string} bookId
    * @param {boolean} pinned
+   * @param {number} [pinnedTs] 同步时沿用原置顶时间
    */
-  function setPinned(bookId, pinned) {
+  function setPinned(bookId, pinned, pinnedTs) {
     if (!bookId) return;
     var rec = get(bookId);
     if (!rec) {
@@ -457,11 +531,12 @@
     }
     if (pinned) {
       rec.pinned = true;
-      rec.pinnedTs = Date.now();
+      rec.pinnedTs = typeof pinnedTs === 'number' ? pinnedTs : Date.now();
     } else {
       delete rec.pinned;
       delete rec.pinnedTs;
     }
+    _touch(rec, 'pinned');
     if (!rec.status) rec.status = STATUS;
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, pinned ? 'pin' : 'unpin');
@@ -482,8 +557,9 @@
    * 收藏写 favorite:true + favoriteTs；取消收藏删除该字段。
    * @param {string} bookId
    * @param {boolean} favorite
+   * @param {number} [favoriteTs] 同步时沿用原收藏时间
    */
-  function setFavorite(bookId, favorite) {
+  function setFavorite(bookId, favorite, favoriteTs) {
     if (!bookId) return;
     var rec = get(bookId);
     if (!rec) {
@@ -494,11 +570,12 @@
     }
     if (favorite) {
       rec.favorite = true;
-      rec.favoriteTs = Date.now();
+      rec.favoriteTs = typeof favoriteTs === 'number' ? favoriteTs : Date.now();
     } else {
       delete rec.favorite;
       delete rec.favoriteTs;
     }
+    _touch(rec, 'favorite');
     if (!rec.status) rec.status = STATUS;
     _safeSet(_key(bookId), JSON.stringify(rec));
     emitChanged(bookId, favorite ? 'favorite' : 'unfavorite');
@@ -555,6 +632,8 @@
   win.BKShelf = {
     get: get,
     add: add,
+    validateSynced: validateSynced,
+    mergeSynced: mergeSynced,
     remove: remove,
     purgeBook: purgeBook,     // 移出书架 + 彻底清理本地数据（IndexedDB / localStorage 残留）
     clearPurgedFlag: _clearPurged, // 清除 purged 标记（downloadBook / cacheBook 调用）

@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
   // ── 阅读进度追踪 ─────────────────────────────────────────────────────
 
@@ -144,6 +144,9 @@
     try {
       var alreadyRead = (win.BKShelf && win.BKShelf.isRead) ? win.BKShelf.isRead(bookId) : false;
       if (alreadyRead) return;
+      // 本机或其他端明确「移回在读」后，旧的章节进度不能在书架重绘时撤销该操作。
+      var rec = win.BKShelf && win.BKShelf.get && win.BKShelf.get(bookId);
+      if (rec && rec.finished === false && rec.finishedUpdatedAt) return;
       var cc = (_findBookById(bookId) || {}).chapter_count || 0;
       if (cc <= 0) return;
       // 需要每一个章节都读满阈值才算全书已读
@@ -187,8 +190,11 @@
     try {
       var key = 'bk_progress:' + bookId;
       localStorage.setItem(key, String(chapterNum));
-      // 记录「最近阅读」时间戳（供书架按 max(入架,阅读) 排序置顶）
-      localStorage.setItem('bk_lastread_ts:' + bookId, String(Date.now()));
+      // 同步后本机时钟可能滞后，切章也必须晚于已读到的版本。
+      var clock = 'bk_lastread_ts:' + bookId;
+      var sync = win.BK && win.BK.SyncData;
+      var ts = sync && sync.nextChangeTime ? sync.nextChangeTime({ timestamp: localStorage.getItem(clock) }) : Date.now();
+      localStorage.setItem(clock, String(ts));
     } catch(e) {}
 
     // 自动标记钩子已移至 _checkBookCompletion，由滚动完成度驱动。
@@ -454,4 +460,3 @@
       setClock: function (fn) { _readTimeClock = (typeof fn === 'function') ? fn : Date.now; }
     };
   }
-

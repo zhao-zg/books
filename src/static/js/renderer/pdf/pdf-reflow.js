@@ -41,7 +41,7 @@
   var _textLayerCache = {};      // pageNum → textLayer 尺寸缓存（标注映射用）
   var _dividerObserver = null;   // IntersectionObserver 用于检测当前页码
   var _detectedPage = 1;         // IntersectionObserver 检测到的当前页码
-  var _renderAborted = false;    // 渲染中止标志（exitReflowView 时置 true，阻止后续图片渲染）
+  var _reflowGeneration = 0;    // 退出后立即重开同一本书，也不能接收旧的提取结果
   var _reflowRenderedUpTo = 0;  // 增量渲染：已渲染到第几页（1-based）
   var INCREMENTAL_BATCH = 10;    // 每批渲染页数
   var _nativeAnnotsCache = {};   // pageNum → PDF 原生标注数组 [{ top, bottom, x1, x2, type, color, contents }]
@@ -53,7 +53,7 @@
    * @param {string} bookId
    * @returns {Promise<Array>} 页面文字数组
    */
-  function _extractAllPages(bookId) {
+  function _extractAllPages(bookId, generation) {
     var core = win.BKPdf._internal.core;
     if (!core || !core.getPdfDoc) return Promise.reject(new Error('core module not ready'));
 
@@ -62,7 +62,7 @@
       var pages = [];
 
       function extractPage(pageNum) {
-        if (pageNum > totalPages) return pages;
+        if (generation !== _reflowGeneration || pageNum > totalPages) return pages;
         return pdf.getPage(pageNum).then(function (page) {
           return page.getTextContent({
             includeMarkedContent: false,
@@ -71,7 +71,9 @@
             // 同时提取页面操作符以获取图片信息
             return _extractPageImages(page, pageNum).then(function (images) {
               // 同时预取 PDF 原生标注（Highlight/Underline/StrikeOut）
-              return _extractNativeAnnots(page, pageNum).then(function (annots) {
+              return _extractNativeAnnots(page).then(function (annots) {
+                if (generation !== _reflowGeneration) return pages;
+                _nativeAnnotsCache[pageNum] = annots;
                 pages.push({
                   pageNum: pageNum,
                   items: _normalizeTextItems(textContent.items || []),
@@ -792,7 +794,7 @@
    * rect 与 textContent transform 同为 PDF 用户空间坐标（Y 自底向上），无需翻 Y
    * @returns {Promise<Array>} 标注数组 [{ top, bottom, x1, x2, type, color, contents }]
    */
-  function _extractNativeAnnots(page, pageNum) {
+  function _extractNativeAnnots(page) {
     if (!page.getAnnotations) return Promise.resolve([]);
     return page.getAnnotations({ intent: 'display' }).then(function (annots) {
       var result = [];
@@ -815,7 +817,6 @@
           contents: a.contents || ''
         });
       }
-      _nativeAnnotsCache[pageNum] = result;
       return result;
     }).catch(function () { return []; });
   }
@@ -1024,19 +1025,19 @@
    */
   function enterReflowView(bookId) {
     if (!bookId) return Promise.reject(new Error('bookId required'));
+    var readingView = doc.getElementById('readingView');
+    if (!readingView) return Promise.resolve(null);
+    var generation = ++_reflowGeneration;
     _reflowBookId = bookId;
     _isLoading = true;
     _textLayerCache = {};
     _nativeAnnotsCache = {};
-    _renderAborted = false; // 重置中止标志（上次 exitReflowView 可能设为 true）
     _reflowRenderedUpTo = 0;
 
-    return _extractAllPages(bookId).then(function (pages) {
-      // 用户可能在提取过程中导航离开（exitReflowView 已被调用）
-      if (_renderAborted) {
-        _isLoading = false;
-        return null;
-      }
+    return _extractAllPages(bookId, generation).then(function (pages) {
+      if (generation !== _reflowGeneration) return null;
+      _isLoading = false;
+      if (!readingView.isConnected) return null;
 
       _reflowPages = pages;
 
@@ -1050,17 +1051,10 @@
       var firstHTML = _buildReflowHTMLForRange(pages, 0, firstBatch);
       container.innerHTML = firstHTML;
 
-      // 插入到 readingView（或 body 回退）
-      var readingView = doc.getElementById('readingView');
-      if (readingView) {
-        readingView.appendChild(container);
-      } else {
-        doc.body.appendChild(container);
-      }
+      readingView.appendChild(container);
 
       _reflowContainer = container;
       _reflowRenderedUpTo = firstBatch;
-      _isLoading = false;
 
       // 绑定批注徽章点击事件
       _bindNoteBadgeClicks();
@@ -1078,6 +1072,7 @@
 
       return container;
     }).catch(function (err) {
+      if (generation !== _reflowGeneration) return null;
       _isLoading = false;
       console.warn('[PDF-REFLOW] 进入重排模式失败:', err);
       return Promise.reject(err);
@@ -1099,7 +1094,7 @@
    */
   function _appendRemainingPages(pages, startIdx) {
     var container = _reflowContainer;
-    if (!container || _renderAborted) return;
+    if (!container || pages !== _reflowPages) return;
 
     var endIdx = Math.min(startIdx + INCREMENTAL_BATCH, pages.length);
     var html = _buildReflowHTMLForRange(pages, startIdx, endIdx);
@@ -1123,7 +1118,8 @@
    * 退出 Reflow 模式：移除容器 DOM
    */
   function exitReflowView() {
-    _renderAborted = true; // 中止后续图片渲染
+    _reflowGeneration++;
+    _isLoading = false;
     if (_dividerObserver) {
       _dividerObserver.disconnect();
       _dividerObserver = null;
@@ -1153,7 +1149,7 @@
     if (!imgWraps.length) return;
 
     core.getPdfDoc(bookId).then(function (pdf) {
-      if (_renderAborted) return; // 已退出 reflow，放弃渲染
+      if (pages !== _reflowPages) return; // 已退出或重新打开，放弃旧渲染
 
       var queue = [];
       for (var i = 0; i < imgWraps.length; i++) {
@@ -1169,13 +1165,13 @@
       var active = 0;
 
       function next() {
-        if (_renderAborted) return; // 已退出 reflow，停止派发新任务
+        if (pages !== _reflowPages) return;
         if (idx >= queue.length || active >= MAX_CONCURRENT) return;
         var task = queue[idx++];
         active++;
 
         pdf.getPage(task.pageNum).then(function (page) {
-          if (_renderAborted) { active--; return; } // 已退出，不再渲染
+          if (pages !== _reflowPages) { active--; return; }
           var scale = 1.5;
           var viewport = page.getViewport({ scale: scale });
           var canvas = doc.createElement('canvas');
@@ -1185,7 +1181,7 @@
 
           // return render promise 使 .catch() 能捕获 RenderingCancelledException
           return page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function () {
-            if (_renderAborted) { active--; return; } // 已退出，不更新 DOM
+            if (pages !== _reflowPages) { active--; return; }
             try {
               var dataUrl = canvas.toDataURL('image/jpeg', 0.75);
               task.wrapEl.innerHTML = '<img class="bk-pdf-reflow-img" src="' + dataUrl + '" alt="P' + task.pageNum + ' 插图">';

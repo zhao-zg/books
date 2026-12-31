@@ -12,7 +12,6 @@
 
     // ─── 常量 ─────────────────────────────────────────────────────────────
     var STORAGE_KEY = 'bk_bookmarks';
-    var MAX_BOOKMARKS = 100;
 
     // ─── 存储层 ─────────────────────────────────────────────────────────────
     var _store = null;
@@ -26,14 +25,12 @@
             _store = {
                 getItem: function (key) {
                     return Promise.resolve().then(function () {
-                        try {
-                            return JSON.parse(localStorage.getItem(key) || 'null');
-                        } catch (e) { return null; }
+                        return JSON.parse(localStorage.getItem(key) || 'null');
                     });
                 },
                 setItem: function (key, val) {
                     return Promise.resolve().then(function () {
-                        try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+                        localStorage.setItem(key, JSON.stringify(val));
                     });
                 }
             };
@@ -61,25 +58,25 @@
         if (_initPromise) return _initPromise;
         _initStore();
         _initPromise = _store.getItem(STORAGE_KEY).then(function (arr) {
-            // 仅首次填充：避免覆盖「加载过程中已写入」的缓存（add/remove 在超时窗口内先落库）
+            if (arr != null && !Array.isArray(arr)) throw new Error('本地书签格式错误');
+            // 仅首次填充；超时返回的空列表仅供 UI 展示，不能用作整库修改的基线。
             if (_cache === null) _cache = Array.isArray(arr) ? arr : [];
             _notifyLoaded();
             return _cache;
         }).catch(function (e) {
-            console.warn('[书签] 读取失败，降级为空列表:', e);
-            if (_cache === null) _cache = [];
-            _notifyLoaded();
-            return _cache;
+            _initPromise = null; // 同步可重试，不能把读失败缓存为已加载的空数组
+            throw e;
         });
         return _initPromise;
     }
 
-    function _load() {
+    function _load(strict) {
         // 已加载：直接返回内存缓存（快路径，瞬间）
         if (_cache) return Promise.resolve(_cache);
         // 首次加载：storePromise 始终写 _cache 并派发事件；
         // 3s 超时仅作首屏防卡死，超时先返回空，真实数据到达后通过 bk:bookmarks-loaded 事件刷新。
         var storePromise = _ensureLoaded();
+        if (strict) return storePromise; // 所有读改写和同步都必须等待真实数据
         var timeoutPromise = new Promise(function (resolve) {
             setTimeout(function () {
                 console.warn('[书签] 读取超时(3s)，本次先返回空列表（后台加载真实数据后将自动刷新）');
@@ -89,18 +86,34 @@
         return Promise.race([storePromise, timeoutPromise]).then(function (val) {
             if (val === null) return _cache || [];
             return val;
+        }).catch(function (e) {
+            console.warn('[书签] 读取失败，降级为空列表:', e);
+            _notifyLoaded();
+            return _cache || [];
         });
     }
 
-    function _save(arr) {
+    function _save(arr, strict, removed) {
         _initStore();
-        _cache = arr;   // 内存缓存始终与持久化保持一致
-        return _store.setItem(STORAGE_KEY, arr).catch(function (e) {
+        if (!strict) _cache = arr;
+        return _store.setItem(STORAGE_KEY, arr).then(function () {
+            if (strict) _cache = arr;
+            if (removed && win.BK && win.BK.SyncData) {
+                removed.forEach(function (bm) {
+                    win.BK.SyncData.recordDeletion(bm.bookId, 'bookmarks', bm.id, bm);
+                });
+            }
+        }).catch(function (e) {
+            if (strict) throw e;
             console.error('[书签] 保存失败:', e);
         });
     }
 
     // ─── 工具函数 ──────────────────────────────────────────────────────────
+    function _editTime(bookmark) {
+        return win.BK && win.BK.SyncData ? win.BK.SyncData.nextChangeTime(bookmark) : Date.now();
+    }
+
     function _genId() {
         return Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
     }
@@ -202,7 +215,7 @@
             var note = opts.note || '';
             var silent = opts.silent || false;
 
-            return _load().then(function (arr) {
+            return _load(true).then(function (arr) {
                 var existIdx = -1;
                 for (var i = 0; i < arr.length; i++) {
                     if (arr[i].path === path) {
@@ -216,7 +229,7 @@
                 if (existIdx >= 0) {
                     bookmark = arr[existIdx];
                     bookmark.scrollY = scrollY;
-                    bookmark.timestamp = Date.now();
+                    bookmark.timestamp = _editTime(bookmark);
                     if (note) bookmark.note = note;
                     if (title) bookmark.title = title;
                     isUpdate = true;
@@ -236,10 +249,7 @@
                     arr.unshift(bookmark);
                 }
 
-                if (arr.length > MAX_BOOKMARKS) {
-                    arr = arr.slice(0, MAX_BOOKMARKS);
-                }
-
+                // 整库共用一个键，不能因新增一条书签而裁掉其他书或其他设备的历史记录。
                 return _save(arr).then(function () {
                     var addedId = bookmark.id;
                     if (!silent) {
@@ -295,12 +305,14 @@
          * @returns {Promise}
          */
         remove: function (id) {
-            return _load().then(function (arr) {
+            return _load(true).then(function (arr) {
                 var filtered = [];
+                var removed = [];
                 for (var i = 0; i < arr.length; i++) {
                     if (arr[i].id !== id) filtered.push(arr[i]);
+                    else removed.push(arr[i]);
                 }
-                return _save(filtered);
+                return _save(filtered, false, removed);
             });
         },
 
@@ -308,8 +320,8 @@
          * 获取全部书签（按时间倒序）
          * @returns {Promise<Array>}
          */
-        getAll: function () {
-            return _load().then(function (arr) {
+        getAll: function (strict) {
+            return _load(strict).then(function (arr) {
                 arr.sort(function (a, b) { return b.timestamp - a.timestamp; });
                 return arr;
             });
@@ -320,8 +332,8 @@
          * @param {Array} arr 书签数组
          * @returns {Promise}
          */
-        _save: function (arr) {
-            return _save(arr);
+        _save: function (arr, strict) {
+            return _save(arr, strict);
         },
 
         /**
@@ -348,11 +360,11 @@
          * @returns {Promise}
          */
         updateNote: function (id, note) {
-            return _load().then(function (arr) {
+            return _load(true).then(function (arr) {
                 for (var i = 0; i < arr.length; i++) {
                     if (arr[i].id === id) {
                         arr[i].note = note || '';
-                        arr[i].timestamp = Date.now();
+                        arr[i].timestamp = _editTime(arr[i]);
                         break;
                     }
                 }
@@ -367,11 +379,11 @@
          * @returns {Promise}
          */
         updateTitle: function (id, title) {
-            return _load().then(function (arr) {
+            return _load(true).then(function (arr) {
                 for (var i = 0; i < arr.length; i++) {
                     if (arr[i].id === id) {
                         arr[i].title = title || arr[i].title;
-                        arr[i].timestamp = Date.now();
+                        arr[i].timestamp = _editTime(arr[i]);
                         break;
                     }
                 }
@@ -483,7 +495,7 @@
 
                     if (t.getAttribute('data-action') === 'clear') {
                         if (!confirm('确定清空全部书签？')) return;
-                        _save([]).then(function () {
+                        _save([], false, _cache).then(function () {
                             var body = dialogEl.querySelector('.bk-bm-list-body');
                             if (body) {
                                 body.innerHTML = '<div class="bk-bm-empty">' +

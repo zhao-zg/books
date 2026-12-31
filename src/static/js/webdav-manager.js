@@ -1,4 +1,4 @@
-﻿/**
+/**
  * webdav-manager.js
  * WebDAV 单向下载导入模块（连接 / 列目录 / 下载 / 错误分类 / 配置 / 重同步）
  *
@@ -60,6 +60,8 @@
   // 本模块仍保留：AES-GCM 解密缓存、预置服务器合并、激活缓存（DEV-2）、多域名竞速
   var CFG_KEY = (win.BK && win.BK.WebDavConfig) ? win.BK.WebDavConfig.KEY_CONFIGS : 'bk_webdav_configs';
   var ACTIVE_KEY = (win.BK && win.BK.WebDavConfig) ? win.BK.WebDavConfig.KEY_ACTIVE : 'bk_webdav_active';
+  // 浏览/上传书库与同步目的地是两件事。只有用户在同步中心明确选择后才允许退书上传。
+  var SYNC_KEY = 'bk_webdav_sync_target';
 
   // DEV-2（设计偏差修复）：模块内缓存当前激活的 config 对象（含 connect 但未 save 的）。
   // getActiveConfig 优先返回此缓存，fallback 到按存储 id 查找，保证「刚 connect 未保存」也能读到。
@@ -176,13 +178,13 @@
 
   function _saveKeyToIDB(key) {
     return _openKeyDB().then(function (db) {
-      return new Promise(function (resolve) {
+      return new Promise(function (resolve, reject) {
         var tx = db.transaction('keys', 'readwrite');
         tx.objectStore('keys').put(key, 'webdav_key');
         tx.oncomplete = function () { resolve(); };
-        tx.onerror = function () { resolve(); };
+        tx.onerror = tx.onabort = function () { reject(tx.error); };
       });
-    }).catch(function () {});
+    });
   }
 
   function _encryptPassword(password) {
@@ -212,7 +214,7 @@
         return new TextDecoder().decode(buf);
       });
     } catch (e) {
-      return Promise.resolve(stored);
+      return Promise.reject(e);
     }
   }
 
@@ -243,13 +245,21 @@
         return _decryptPassword(c.password).then(function (pwd) {
           c.password = pwd;
           return c;
+        }).catch(function () {
+          // 一条失效记录不能使其他所有配置退回密文。
+          c.password = '';
+          c.unreadable = true;
+          return c;
         });
       }));
     }).then(function (decrypted) {
       _configCache = decrypted;
     }).catch(function (e) {
-      console.warn('[WebDAV] 加密初始化失败，降级为明文模式:', e);
-      _configCache = _getConfigsRaw();
+      console.warn('[WebDAV] 加密存储不可用:', e);
+      _configCache = _getConfigsRaw().map(function (c) {
+        if (/^enc:/.test(c.password)) { c.password = ''; c.unreadable = true; }
+        return c;
+      });
     });
     return _cryptoReady;
   }
@@ -973,6 +983,43 @@
     });
   }
 
+  function privateConfig(id) {
+    if (!id || _presets.some(function (p) { return p.id === id; })) return null;
+    return getConfigs().find(function (c) { return c.id === id && !c.preset && c.url; }) || null;
+  }
+
+  function getSyncConfig() {
+    var id = win.localStorage.getItem(SYNC_KEY);
+    // 其他标签页已删除的配置，不能继续用本页的缓存上传。
+    if (!id || !_getConfigsRaw().some(function (c) { return c.id === id && !c.preset; })) return null;
+    return privateConfig(id);
+  }
+
+  function setSyncConfig(id) {
+    if (!id) { win.localStorage.removeItem(SYNC_KEY); return; }
+    var c = privateConfig(id);
+    if (!c) throw new Error('请选择已保存的私人服务器');
+    if (c.unreadable) throw new Error('密码无法读取，请重新添加服务器');
+    win.localStorage.setItem(SYNC_KEY, id);
+  }
+
+  // 与书库的同步返回值接口不同，必须等密码加密、配置落盘完成后再允许后台同步。
+  async function saveSyncConfig(input) {
+    await _initCrypto();
+    var c = normalizeConfig(input);
+    if (c.preset || !c.url || getAllConfigs().some(function (item) { return item.id === c.id; })) {
+      throw new Error('无效或重复的私人服务器');
+    }
+    if (c.password && !_cryptoKey) throw new Error('无法安全保存密码，请使用 HTTPS 并允许本机存储');
+    var password = await _encryptPassword(c.password);
+    var configs = _getConfigsRaw();
+    configs.push(Object.assign({}, c, { password: password }));
+    win.localStorage.setItem(CFG_KEY, JSON.stringify(configs));
+    _configCache.push(c);
+    setSyncConfig(c.id);
+    return c;
+  }
+
   // 全部可用配置：预置（在前）+ 用户已保存（在后），按 ID 去重（预置优先）
   function getAllConfigs() {
     var saved = getConfigs();
@@ -992,10 +1039,8 @@
     } catch (e) {}
     // DEV-2：按 id 在存储中查找并缓存激活 config（未保存的 config 由 connect 直接写 _activeConfigCache）。
     // 预置 id 不在 bk_webdav_configs 存储，需优先按 getActiveConfig 的回退顺序查 _presets。
-    if (!id) {
-      _activeConfigCache = null;
-      return;
-    }
+    _activeConfigCache = null;
+    if (!id) return;
     for (var p = 0; p < _presets.length; p++) {
       if (_presets[p].id === id) { _activeConfigCache = _presets[p]; return; }
     }
@@ -1036,7 +1081,10 @@
     })();
 
     // 写回配置存储 + 同步解密缓存
-    try { win.localStorage.setItem(CFG_KEY, JSON.stringify(remaining)); } catch (e2) {}
+    try {
+      if (win.localStorage.getItem(SYNC_KEY) === id) setSyncConfig(null);
+      win.localStorage.setItem(CFG_KEY, JSON.stringify(remaining));
+    } catch (e2) { return false; }
     if (_configCache) {
       _configCache = WC ? WC.removeConfig(_configCache, id)
         : _configCache.filter(function (c) { return !(c && c.id === id); });
@@ -1046,7 +1094,7 @@
       if (fb.activeId) win.localStorage.setItem(ACTIVE_KEY, fb.activeId);
       else win.localStorage.removeItem(ACTIVE_KEY);
     } catch (e3) {}
-    _activeConfigCache = fb.active;
+    if (activeIdBefore === id) setActiveConfig(fb.activeId);
     return true;
   }
 
@@ -1251,6 +1299,9 @@
     getAllConfigs: getAllConfigs,
     getActiveConfig: getActiveConfig,
     setActiveConfig: setActiveConfig,
+    getSyncConfig: getSyncConfig,
+    setSyncConfig: setSyncConfig,
+    saveSyncConfig: saveSyncConfig,
     deleteConfig: deleteConfig,
     ensureCryptoReady: function () { return _cryptoReady || Promise.resolve(); },
     // 多域名 / 最快节点（供 UI 与测试）

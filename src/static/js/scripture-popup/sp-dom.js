@@ -59,13 +59,10 @@
     overlay.appendChild(box);
     document.body.appendChild(overlay);
 
-    /* 点遮罩空白：优先走 history.back()，让 backStack 决定行为（回退 navStack 层或关闭弹框） */
+    /* 遮罩与系统键都只退一层，不能在弹层已关闭时继续退书。 */
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) { e.stopPropagation(); try { history.back(); } catch(e) {} }
+      if (e.target === overlay) { e.stopPropagation(); navBack(); }
     });
-
-    /* 防滚动穿透 + 触摸点遮罩关闭（mobile touchend → history.back） */
-    _spLockCleanup = window.BK.lockOverlayScroll(overlay, function() { try { history.back(); } catch(e) {} });
 
     return { overlay: overlay, title: title, body: body, backBtn: backBtn };
   }
@@ -74,6 +71,7 @@
   var modal = null;
   function getModal() {
     if (!modal) modal = createModal();
+    if (!_spLockCleanup) _spLockCleanup = window.BK.lockOverlayScroll(modal.overlay, navBack);
     return modal;
   }
 
@@ -88,14 +86,9 @@
         navStack.pop();
         renderFrame(navStack[navStack.length - 1]);
       } else {
-        /* 最顶层 → 关闭弹框 */
-        navStack = [];
-        if (modal) {
-          modal.overlay.classList.remove('scripture-popup-overlay--open');
-          modal.overlay.setAttribute('aria-hidden', 'true');
-        }
-        if (_spLockCleanup) { _spLockCleanup(); _spLockCleanup = null; }
-        if (typeof _clearOpening === 'function') _clearOpening();
+        /* 对应回调已出栈，关闭时不再消费历史。 */
+        navStack.pop();
+        closeModal();
       }
     };
   }
@@ -111,11 +104,7 @@
     window.BK.backStack.push(makeScriptureStep());
   }
 
-  /* navBack（← 按钮）: 弹 1 层 + 同步消耗对应的 backStack 记录 */
+  /* navBack（← 按钮）与系统返回共用 makeScriptureStep。 */
   function navBack() {
-    if (navStack.length <= 1) { closeModal(); return; }
-    navStack.pop();
-    renderFrame(navStack[navStack.length - 1]);
-    window.BK.backStack.pop(); // 跳过 fn 回调，仅消耗 history
+    if (navStack.length) window.BK.backStack.dismissTop();
   }
-

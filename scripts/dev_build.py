@@ -8,7 +8,7 @@
   - mode=apk  : 仅安装包开发版
   - mode=web  : 仅热更开发版
 
-开发版版本号由 CI 按 GitHub run_number 计算：X.Y.(1000+run_number)-dev.<run>.<commit8>。
+开发版版本号由 CI 计算；等待和下载仅跟踪本次 gh 返回的运行链接。
 
 用法:
   python scripts/dev_build.py                              # 交互选择构建类型
@@ -25,7 +25,7 @@
   --dry-run        只打印将要执行的 gh 命令，不实际触发
 
 前置条件:
-  - 已安装 GitHub CLI（gh）：https://cli.github.com/
+  - 已安装 GitHub CLI（gh）：https://cli.github.com/（等待需要支持返回运行链接，下载需要清单含 runId）
   - 已执行 `gh auth login`，或设置环境变量 GH_TOKEN / GITHUB_TOKEN
   - 目标分支已推送到远端（CI 构建的是远端分支内容，本地未提交/未推送的改动不会包含）
 """
@@ -33,12 +33,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -87,10 +89,9 @@ def out(*args) -> None:
 
 def ask(prompt: str, default: str = '') -> str:
     try:
-        return input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        out()
-        return default
+        return input(prompt).strip() or default
+    except EOFError:
+        raise KeyboardInterrupt from None
 
 
 def git_capture(*args: str):
@@ -147,12 +148,10 @@ def current_branch() -> str:
 
 def check_branch_state(branch: str, yes: bool, dry: bool) -> bool:
     """确认远端分支存在，并提醒未提交/未推送的本地改动不会进入 CI。"""
-    rc, _ = git_capture('ls-remote', '--exit-code', '--heads', 'origin', branch)
-    if rc != 0:
-        if dry:
-            out('⚠ 无法确认远端分支 origin/%s（dry-run 跳过远端检查）' % branch)
-        else:
-            out('✗ 远端不存在分支 origin/%s：请先把包含 dev-build.yml 的分支推送到 GitHub。' % branch)
+    if not dry:
+        rc, _ = git_capture('ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/' + branch)
+        if rc != 0:
+            out('✗ 无法确认远端分支 origin/%s：请检查网络并确认分支已推送到 GitHub。' % branch)
             return False
 
     rc, dirty = git_capture('status', '--porcelain')
@@ -202,33 +201,12 @@ def gh_ready(gh: str) -> bool:
     return proc.returncode == 0
 
 
-def latest_dispatch_run(gh: str, branch: str):
-    """查询本分支最近一次 workflow_dispatch 触发的 dev-build 运行（用于识别刚触发的那一次）。"""
-    try:
-        proc = run_capture([
-            gh, 'run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch',
-            '--branch', branch, '--limit', '5', '--json', 'databaseId,url,status,conclusion',
-        ], timeout=30)
-    except Exception:
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        runs = json.loads(proc.stdout or '[]')
-    except Exception:
-        return None
-    return runs[0] if runs else None
-
-
 def trigger(gh: str, branch: str, mode: str, dry: bool):
     """触发 dev-build.yml，返回 (ok, run_info 或 None)。"""
     cmd = [gh, 'workflow', 'run', WORKFLOW, '--ref', branch, '-f', 'mode=' + mode]
     if dry:
         out('$ ' + ' '.join(cmd))
         return True, None
-
-    before = latest_dispatch_run(gh, branch)
-    before_id = before.get('databaseId') if before else None
 
     try:
         proc = run_capture(cmd)
@@ -241,15 +219,11 @@ def trigger(gh: str, branch: str, mode: str, dry: bool):
         out('提示：首次使用请先执行 `gh auth login`；也可到 GitHub Actions 页面手动运行「开发版构建（热更 / 包更）」。')
         return False, None
 
-    # 刚触发的 run 可能延迟几秒才出现在列表中
-    run = None
-    for _ in range(8):
-        time.sleep(2)
-        cur = latest_dispatch_run(gh, branch)
-        if cur and cur.get('databaseId') != before_id:
-            run = cur
-            break
-    return True, run
+    # 只信任本次 dispatch 返回的 URL，同分支最近的任务可能来自其他人。
+    match = re.search(r'https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)\b', proc.stdout or proc.stderr or '')
+    if not match:
+        return True, None
+    return True, {'databaseId': int(match.group(1)), 'url': match.group(0)}
 
 
 def wait_run(gh: str, run_id, dry: bool) -> bool:
@@ -266,11 +240,14 @@ def wait_run(gh: str, run_id, dry: bool) -> bool:
         except Exception:
             proc = None
         if proc is not None and proc.returncode == 0:
-            error_streak = 0
             try:
                 data = json.loads(proc.stdout or '{}')
             except Exception:
                 data = {}
+            if not isinstance(data, dict) or not data.get('status'):
+                out('✗ 构建状态返回无效，请到 Actions 页面查看进度')
+                return False
+            error_streak = 0
             status = str(data.get('status') or '')
             conclusion = str(data.get('conclusion') or '')
             line = status + ('/' + conclusion if conclusion else '')
@@ -289,31 +266,42 @@ def wait_run(gh: str, run_id, dry: bool) -> bool:
         time.sleep(10)
 
 
-def download_apk(gh: str, mode: str, dry: bool) -> bool:
+def download_apk(gh: str, mode: str, dry: bool, run_id=None) -> bool:
     """下载 dev 预发布的开发版 APK 与 dev-apk.json 到项目根目录。"""
     apk = dev_apk_name()
-    if mode == 'web' or not apk:
+    if mode == 'web' or not apk or (not dry and not run_id):
+        out('✗ 缺少本次安装包的构建信息，无法下载')
         return False
     cmd = [gh, 'release', 'download', 'dev',
-           '--pattern', apk, '--pattern', 'dev-apk.json',
-           '--dir', str(PROJECT), '--clobber']
+           '--pattern', apk, '--pattern', 'dev-apk.json', '--dir']
     if dry:
-        out('$ ' + ' '.join(cmd))
+        out('$ ' + ' '.join(cmd + ['<临时目录>']))
         return True
     try:
-        proc = run_capture(cmd)
+        # dev 是滚动预发布。先验证归属和内容，避免误用旧文件或覆盖上次的有效下载。
+        with tempfile.TemporaryDirectory(dir=PROJECT) as temp:
+            proc = run_capture(cmd + [temp])
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout or '').strip())
+            src = Path(temp) / apk
+            manifest = Path(temp) / 'dev-apk.json'
+            meta = json.loads(manifest.read_text(encoding='utf-8'))
+            if (meta.get('app') != NS or meta.get('channel') != 'dev' or meta.get('file') != apk
+                    or str(meta.get('runId')) != str(run_id)):
+                raise ValueError('预发布与本次构建不匹配或缺少 runId，请查看 Actions 运行记录')
+            if src.stat().st_size != meta.get('size') or not meta['size']:
+                raise ValueError('安装包大小不匹配')
+            digest = hashlib.sha256()
+            with src.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(block)
+            if digest.hexdigest() != meta.get('sha256'):
+                raise ValueError('安装包 SHA-256 不匹配')
+            src.replace(PROJECT / apk)
+            manifest.replace(PROJECT / manifest.name)
     except Exception as e:
         out('✗ 下载开发版 APK 失败：%s' % e)
         return False
-    if proc.returncode != 0:
-        out('✗ 下载开发版 APK 失败：' + (proc.stderr or proc.stdout or '').strip())
-        return False
-
-    meta = {}
-    try:
-        meta = json.loads((PROJECT / 'dev-apk.json').read_text(encoding='utf-8'))
-    except Exception:
-        pass
     out('✓ 已下载：%s（version=%s, versionCode=%s, size=%s bytes）' % (
         apk, meta.get('version', '?'), meta.get('versionCode', '?'), meta.get('size', '?')))
     out('  位置：%s' % (PROJECT / apk))
@@ -321,6 +309,14 @@ def download_apk(gh: str, mode: str, dry: bool) -> bool:
 
 
 def main(argv=None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        out('\n已取消本地操作（已提交的云端构建不受影响）')
+        return 130
+
+
+def _main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description='通过 GitHub Actions 触发开发版构建（dev-build.yml）')
     parser.add_argument('--mode', choices=MODES, default=None,
@@ -349,6 +345,8 @@ def main(argv=None) -> int:
             out('✗ 无效选择: %s' % choice)
             return 2
 
+    if args.download and mode == 'web':
+        parser.error('仅热更开发版不生成 APK，不能使用 --download')
     branch = (args.ref or '').strip() or current_branch()
     if not branch:
         out('✗ 当前处于 detached HEAD，请用 --ref <分支名> 指定远端分支')
@@ -364,7 +362,7 @@ def main(argv=None) -> int:
     out('  远端仓库 : %s' % (repo or '(由 gh 自动识别)'))
     out('  远端分支 : %s' % branch)
     if base_version:
-        out('  基础版本 : %s（来源 %s）；开发版版本由 CI 按 run_number 自动计算' % (base_version, version_src))
+        out('  本地版本 : %s（来源 %s）；开发版版本由 CI 按远端内容计算' % (base_version, version_src))
     out()
     out('将触发 GitHub Actions 工作流 %s：' % WORKFLOW)
     if mode in ('both', 'web'):
@@ -416,15 +414,15 @@ def main(argv=None) -> int:
     elif run_id:
         out('✓ 已触发（run id: %s）' % run_id)
     else:
-        out('✓ 已提交触发请求（运行记录尚未出现在列表中，请到 Actions 页面查看）')
+        out('✓ 已提交触发请求（未返回运行链接，请到 Actions 页面查看）')
         if repo:
             out('  https://github.com/%s/actions' % repo)
 
     success = True
     if wait:
         if not run_id:
-            out('⚠ 未查询到 run id，无法等待；请到 Actions 页面查看进度')
-            return 0
+            out('✗ gh 未返回本次运行链接，无法等待或下载。请到 Actions 查看进度，勿重复提交；建议升级 gh')
+            return 1
         out()
         out('等待构建结束（Ctrl+C 可退出等待，云端构建不受影响）...')
         success = wait_run(gh, run_id, False)
@@ -434,12 +432,12 @@ def main(argv=None) -> int:
 
     if args.download:
         out()
-        return 0 if download_apk(gh, mode, False) else 1
+        return 0 if download_apk(gh, mode, False, run_id) else 1
 
     if success and wait and mode in ('both', 'apk') and not args.yes:
         out()
         if ask('是否下载开发版 APK 到项目根目录？(y/n，默认 y): ', default='y').lower() == 'y':
-            download_apk(gh, mode, False)
+            return 0 if download_apk(gh, mode, False, run_id) else 1
     return 0
 
 

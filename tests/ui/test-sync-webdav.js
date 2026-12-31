@@ -4,9 +4,8 @@
  *
  * 被测目标：src/static/js/sync/sync-webdav.js 暴露的
  *   win.BK.SyncWebDAV.computeDiff(localManifest, remoteManifest)
- *   win.BK.SyncWebDAV.isBookStale(bookId, localTs, remoteTs)
- *   win.BK.SyncWebDAV.buildRemoteManifest(entries)
- *   win.BK.SyncWebDAV.serializeBookManifest(manifest)
+ *   win.BK.SyncWebDAV.buildLocalManifest/parseRemoteManifest/serializeRemoteManifest
+ *   win.BK.SyncWebDAV.pushBook/pullBook
  *
  * 加载方式：JSDOM + vm.runInThisContext
  *   - 先加载真正的 JSZip（vendor/jszip.min.js）
@@ -98,6 +97,7 @@ win.WebDavManager = {
         return { id: 'test-cfg', url: 'https://dav.example.com/bk-sync', username: 'u', password: 'p' };
     }
 };
+win.STMNSyncDav = win.WebDavManager;
 
 // ── 加载被测模块 ───────────────────────────────────────────────────────
 const syncWebdavPath = join(__dirname, '..', '..', 'src', 'static', 'js', 'sync', 'sync-webdav.js');

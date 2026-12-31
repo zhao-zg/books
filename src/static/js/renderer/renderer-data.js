@@ -34,6 +34,7 @@
   var _scrollSaveTimer = null;
   var _scrollSaveHandler = null;
   var _scrollPageKey = null;
+  var _scrolledSinceSave = false;
   var _scrollTarget = null; // 当前滚动监听挂载的元素（window 或 .bk-carousel-page）
 
   // 阅读视图的纵向滚动发生在当前 .bk-carousel-page 内部（不再依赖文档滚动，
@@ -181,11 +182,12 @@
   function _setupDataManager(dmUrl, dmUrls) {
     if (!dmUrl || !win.DataManager) return Promise.resolve();
     win.DataManager.setBaseUrl(dmUrls && dmUrls.length > 1 ? dmUrls : dmUrl);
-    _zlDmReady = true;
     return Promise.all([
       win.DataManager.loadIndex(),
       win.DataManager.getDownloadedBookIds()
     ]).then(function (results) {
+      // 加载期间返回书城时须等待同一个 Promise，由原路由按历史层级渲染，不能先画空首页。
+      _zlDmReady = true;
       var indexData = results[0];
       var downloadedIds = results[1] || [];
       if (indexData && indexData.series && indexData.books) {
@@ -204,49 +206,15 @@
           }
           if (!found) win.__bkBooks.push(zlBook);
         }
-        // DataManager 加载成功后，若当前浏览视图（书架 / 书城）可见则就地重渲染
-        var homeEl = document.getElementById('homeView');
-        var appEl = document.getElementById('app');
-        if (appEl && appEl.style.display !== 'none') {
-          if (win.location.hash.indexOf('city') !== -1) {
-            if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-          } else if (BKRenderer.renderShelfPage) {
-            BKRenderer.renderShelfPage();
-          }
-        } else if (homeEl && homeEl.style.display !== 'none' && _zlBooks.length > 0) {
-          if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-        }
       }
-      // 内置书已走 CDN（ysz 格式 JSON），不再需要 loadEpubResources
-      return _mergeImportedBooks();
-    }).then(function () {
-      // ★ 合并导入书籍后若当前视图可见则就地重渲染（修复时序：导入书籍含 source 属性，
-      //   需重渲染才能在书架卡片上显示来源徽标）
-      var _appEl = document.getElementById('app');
-      if (_appEl && _appEl.style.display !== 'none') {
-        if (win.location.hash.indexOf('city') !== -1) {
-          if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-        } else if (BKRenderer.renderShelfPage) {
-          BKRenderer.renderShelfPage();
-        }
-      }
-      // _mergeBundledBooks 已废弃（内置书走 CDN），但保留调用避免报错
-      return _mergeBundledBooks();
     }).catch(function (err) {
       console.warn('[Renderer] DataManager 初始化失败:', err.message);
       _zlDmReady = false;
-      // 内置书已走 CDN，不再需要 loadEpubResources
+    }).then(function () {
+      // 索引加载成功与失败都只合并一次，不能把共用 #app 的阅读页覆盖为书架。
       return _mergeImportedBooks();
     }).then(function () {
-      // ★ 同 success 分支：合并导入书籍后重渲染
-      var _appEl2 = document.getElementById('app');
-      if (_appEl2 && _appEl2.style.display !== 'none') {
-        if (win.location.hash.indexOf('city') !== -1) {
-          if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-        } else if (BKRenderer.renderShelfPage) {
-          BKRenderer.renderShelfPage();
-        }
-      }
+      if (win.__bkCurrentPath === 'shelf') _renderShelfList();
       // _mergeBundledBooks 已废弃（内置书走 CDN），但保留调用避免报错
       return _mergeBundledBooks();
     }).catch(function (e) {
@@ -311,7 +279,15 @@
   function _saveRememberedScroll(pageKey, y) {
     if (!pageKey) return;
     var val = String(y > 0 ? y : 0);
-    try { localStorage.setItem('bk_scroll:' + pageKey, val); } catch(e) {}
+    try {
+      var reading = /^([^/]+)\/\d+$/.exec(pageKey);
+      var sync = win.BK && win.BK.SyncData;
+      if (reading && sync && sync.saveReadingPosition) {
+        if (!sync.saveReadingPosition(reading[1], 'bk_scroll:' + pageKey, val, _scrolledSinceSave)) return;
+      } else {
+        localStorage.setItem('bk_scroll:' + pageKey, val);
+      }
+    } catch(e) {}
     try { sessionStorage.setItem('bk_tmp_scroll:' + pageKey, val); } catch(e) {}
   }
 
@@ -354,6 +330,7 @@
       var c = _getScrollContainer();
       var y = c === win ? (win.scrollY || 0) : (c.scrollTop || 0);
       _saveRememberedScroll(_scrollPageKey, y);
+      _scrolledSinceSave = false;
     } catch(e) {}
   }
 
@@ -363,6 +340,7 @@
       if (y > 0) {
         requestAnimationFrame(function() {
           requestAnimationFrame(function() {
+            if (_scrollPageKey !== pageKey) return;
             var c = _getScrollContainer();
             if (c === win) win.scrollTo(0, y);
             else c.scrollTop = y;
@@ -387,6 +365,7 @@
     stopScrollTracking();
     _scrollPageKey = pageKey;
     _scrollSaveHandler = function() {
+      _scrolledSinceSave = true;
       // 进度条实时更新（rAF 合并）：紧跟滚动且不触发 layout thrashing
       _scheduleProgressUpdate();
       clearTimeout(_scrollSaveTimer);

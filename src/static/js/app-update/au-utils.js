@@ -27,7 +27,7 @@
         if (useStreamingFetch) {
             var controller, timeoutId;
             if (typeof AbortController !== 'undefined') {
-                controller = new AbortController();
+                controller = options.controller || new AbortController();
                 timeoutId = setTimeout(function() { controller.abort(); }, options.totalTimeout || 300000);
             }
             var fetchOptions = { method: 'GET', cache: 'no-cache' };
@@ -173,7 +173,7 @@
         return btoa(binary);
     }
     
-    async function saveToFilesystem(filepath, base64Data, directory) {
+    async function saveToFilesystem(filepath, base64Data, directory, checkCancelled) {
         var Filesystem = window.Capacitor.Plugins.Filesystem;
         if (!Filesystem) throw new Error('Filesystem 插件未加载');
         
@@ -184,7 +184,9 @@
             } catch (e) { }
         }
         
+        if (checkCancelled) checkCancelled();
         await Filesystem.writeFile({ path: filepath, data: base64Data, directory: directory, recursive: true });
+        if (checkCancelled) checkCancelled();
         var getUriResult = await Filesystem.getUri({ path: filepath, directory: directory });
         return getUriResult.uri;
     }

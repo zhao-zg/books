@@ -102,8 +102,15 @@
 .lan-sync-qr table { margin: 0 auto; }
 .lan-sync-qr-wrap, .lan-sync-qr { max-width: 100%; }
 
-/* WebRTC 信令 QR：长信令模块多，尺寸由 JS 按视口动态计算（lan-sync-qr.js render） */
-.lan-sync-wrtc-qr table { margin: 0 auto; }
+/* WebRTC 信令 QR：长信令模块多，SVG 随视口缩放 */
+.lan-sync-wrtc-qr svg { width: min(100%, 420px); height: auto; shape-rendering: crispEdges; }
+.lan-sync-wrtc-manual { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.lan-sync-wrtc-input, .lan-sync-wrtc-output {
+    flex: 1 1 160px; min-width: 0; max-width: 100%; box-sizing: border-box;
+    color: var(--text, #3A3835); background: var(--card-bg, #FFF); resize: vertical;
+    padding: 8px; border: 1px solid var(--border, #D4D2CD); border-radius: 8px;
+}
+.lan-sync-wrtc-output { display: block; width: 100%; margin-top: 8px; }
 
 /* 主按钮 */
 .lan-sync-btn-start {
@@ -127,7 +134,7 @@
 }
 .lan-sync-input-code { flex: 0 1 110px; max-width: 110px; }
 .lan-sync-btn-connect, .lan-sync-btn-scan-connect { flex: 0 0 auto; }
-.lan-sync-btn-connect {
+.lan-sync-btn-connect, .lan-sync-wrtc-paste {
     padding: 10px 16px; border: none; border-radius: 8px;
     background: var(--brand, #D4793A); color: var(--btn-primary-text, #FFF); cursor: pointer; font-size: 14px;
 }
@@ -195,7 +202,6 @@
 .lan-sync-wrtc-hint { color: var(--text-muted, #999); font-size: 12px; margin-top: 8px; }
 .lan-sync-wrtc-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 8px 0; }
 .lan-sync-wrtc-qr-label { font-size: 13px; color: var(--text-soft, #666); }
-.lan-sync-wrtc-qr table { margin: 0 auto; }
 .lan-sync-wrtc-copy { text-align: center; }
 .lan-sync-btn-copy {
     padding: 6px 16px; border: 1px solid var(--border, #D4D2CD); border-radius: 6px;

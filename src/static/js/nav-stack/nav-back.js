@@ -1,195 +1,77 @@
-(function() {
+(function (win) {
     'use strict';
 
-    var _loadedAt = Date.now();
-    var _GRACE_MS = 500;
+    var nativeApp = null;
+    var handling = false;
 
-    function isCapacitor() {
-        return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-    }
-
-    function isPWA() {
-        return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-    }
-
-    function handleBackCommon(targetHandler) {
-        if (window.__bkHandlingBack || window.__bkExiting) {
+    // 加载中、加载失败、单章书和 PDF 都是阅读页，不依赖 loadBook 成功后才有的标志。
+    function backFromPage(allowExit) {
+        var router = win.BKRouter;
+        var renderer = win.BKRenderer;
+        if (!router || !renderer) return;
+        var path = win.__bkCurrentPath;
+        var kind = router.routeKind(path);
+        var current = router.currentPath();
+        var state = win.history.state;
+        var reading = kind === 'reading' || router.routeKind(current) === 'reading' ||
+            document.body.classList.contains('bk-reading-page');
+        // 只消费路由器明确创建的站内条目，不能根据 WebView.canGoBack 猜测或退到站外。
+        if (state && state.bkRoute > 0 && path === current && win.history.length > 1 &&
+                (kind === 'reading' || kind === 'series' || state.bkCity)) {
+            win.history.back();
             return;
         }
-        window.__bkHandlingBack = true;
+        if (reading) {
+            if (win.BKNavStack.hideNow) win.BKNavStack.hideNow();
+            if (renderer.goBackFromReading) renderer.goBackFromReading('shelf');
+            else router.navigateReplace('shelf');
+        } else if (kind === 'series') {
+            router.navigateReplace('city');
+        } else if (kind === 'city' && renderer.goBackInHome && renderer.goBackInHome()) {
+            return;
+        } else if (kind === 'unknown' || !path || path !== current) {
+            router.navigateReplace('shelf');
+        } else if (allowExit && nativeApp) {
+            // 只有原生系统键、路由和 URL 一致、确认在顶层，才允许退出。
+            nativeApp.exitApp();
+        }
+    }
+
+    function requestBack(allowExit) {
+        if (handling) return;
+        handling = true;
         try {
-            targetHandler();
+            var stack = win.BK && win.BK.backStack;
+            if (stack && stack.dismissTop()) return;
+            backFromPage(allowExit);
         } finally {
-            setTimeout(function() {
-                window.__bkHandlingBack = false;
-            }, 50);
+            win.setTimeout(function () { handling = false; }, 50);
         }
     }
 
-    function setupBackHandler(handleBack) {
-        if (!isCapacitor() && !isPWA()) return;
-
-        if (isCapacitor()) {
-            window.Capacitor.Plugins.App.addListener('backButton', function() {
-                if (window.BK && window.BK.backStack && window.BK.backStack.size() > 0) {
-                    try { history.back(); } catch(e) {}
-                    return;
-                }
-                handleBackCommon(handleBack);
-            });
-        } else if (isPWA()) {
-            if (window.BK && window.BK.backStack) {
-                window.BK.backStack.setFallback(function() {
-                    if (window.__bkExiting) return;
-                    if (Date.now() - _loadedAt < _GRACE_MS) return;
-                    // ★ 正向导航抑制：router.js navigate() 设置 __bkForwardNavPending 标记，
-                    //    若 popstate 到达时该标记为 true，说明是正向导航的副作用，非用户主动返回
-                    if (window.__bkForwardNavPending) {
-                        window.__bkForwardNavPending = false;
-                        window.__bkForwardNavTarget = null;
-                        console.log('[NavStack] PWA fallback suppressed (forward navigate pending)');
-                        return;
-                    }
-                    console.log('[NavStack] fallback hash="' + window.location.hash + '" backStackSize=' + window.BK.backStack.size());
-                    handleBackCommon(handleBack);
-                });
-            }
-        }
-    }
-
-    // 主页回退
     function initHomePage() {
-        if (isCapacitor()) {
-            window.Capacitor.Plugins.App.addListener('backButton', function() {
-                // 阅读/目录页按返回键：立即隐藏浮动顶边栏，避免残留到下一界面
-                if (window.BKNavStack && window.BKNavStack.hideNow) window.BKNavStack.hideNow();
-                if (window.BK && window.BK.backStack && window.BK.backStack.size() > 0) {
-                    try { history.back(); } catch(e) {}
-                    return;
-                }
-                handleBackCommon(function() {
-                    var path = (typeof window.__bkCurrentPath === 'string')
-                        ? window.__bkCurrentPath
-                        : (function() { var r = window.location.hash.replace(/^#\/?/, ''); try { return decodeURIComponent(r); } catch(e) { return r; } })();
-                    var parts = path.split('/').filter(Boolean);
-                    // 主页内部路由：按返回键先尝试逐级回退（书城 L3→L2→L1），无法回退再 exitApp
-                    var _HOME_SEGS = ['shelf', 'city', 'my', 'me', 'bookmarks'];
-                    var isHomeRoute = parts.length <= 1 && (parts.length === 0 || _HOME_SEGS.indexOf(parts[0]) !== -1);
-                    console.log('[NavStack] Capacitor backButton path="' + path + '" parts=' + JSON.stringify(parts) + ' isHomeRoute=' + isHomeRoute);
-                    if (isHomeRoute) {
-                        if (window.BKRenderer && window.BKRenderer.goBackInHome && window.BKRenderer.goBackInHome()) { return; }
-                        window.Capacitor.Plugins.App.exitApp();
-                        return;
-                    }
-                    if (parts.length >= 2) {
-                        // 阅读视图 → 书架；若书籍由书城打开，返回书城离开前的下钻路径
-                        // ★ 独立目录页已移除：renderChapterList 一律直接进阅读视图，
-                        //   且 __bkSkipChapterList 恒为 true，返回键从阅读视图直接回来源页。
-                        //   （保留 __bkSkipChapterList 判断以兼容其它潜在入口。）
-                        var _backPath = (window.__bkSkipChapterList || window.__bkIsSingleChapter) ? '' : parts[0];
-                        if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
-                            window.BKRenderer.goBackFromReading(_backPath);
-                            return;
-                        }
-                        if (window.BKRouter) { window.BKRouter.navigateReplace(_backPath); return; }
-                    } else if (parts.length >= 1) {
-                        // 单段路由（目录页等）→ 主页（若由书城打开则回书城）
-                        if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
-                            window.BKRenderer.goBackFromReading('');
-                            return;
-                        }
-                        if (window.BKRouter) { window.BKRouter.navigateReplace(''); return; }
-                    }
-                    window.Capacitor.Plugins.App.exitApp();
-                });
-            });
-        } else if (isPWA()) {
-            if (window.BK && window.BK.backStack) {
-                window.BK.backStack.setFallback(function() {
-                    if (window.__bkExiting) return;
-                    if (Date.now() - _loadedAt < _GRACE_MS) return;
-                    // ★ 正向导航抑制：router.js navigate() 设置 __bkForwardNavPending 标记，
-                    //    若 popstate 到达时该标记为 true，说明是正向导航的副作用，非用户主动返回
-                    if (window.__bkForwardNavPending) {
-                        window.__bkForwardNavPending = false;
-                        window.__bkForwardNavTarget = null;
-                        console.log('[NavStack] PWA fallback suppressed (forward navigate pending)');
-                        return;
-                    }
-                    // ★ 读取回退前的路径（popstate 时 __bkCurrentPath 仍是回退前的值，
-                    //    而 location.hash 已被 history.back() 更新为回退后的地址；
-                    //    fallback 需要知道用户"从哪来"才能决定去哪，故用 __bkCurrentPath）
-                    var path = (typeof window.__bkCurrentPath === 'string')
-                        ? window.__bkCurrentPath
-                        : (function() { var r = window.location.hash.replace(/^#\/?/, ''); try { return decodeURIComponent(r); } catch(e) { return r; } })();
-                    var parts = path.split('/').filter(Boolean);
-                    console.log('[NavStack] PWA fallback from="' + path + '" parts=' + JSON.stringify(parts));
-
-                    window.__bkFallbackNav = true;
-                    handleBackCommon(function() {
-                        // 阅读/目录页按返回键（PWA）：立即隐藏浮动顶边栏（navigateReplace 不触发 hashchange，原 hide 不跑）
-                        if (window.BKNavStack && window.BKNavStack.hideNow) window.BKNavStack.hideNow();
-                        // 主页内部路由：按返回键先尝试逐级回退（书城 L3→L2→L1）
-                        var _HOME_SEGS = ['shelf', 'city', 'my', 'me', 'bookmarks'];
-                        var isHomeRoute = parts.length <= 1 && (parts.length === 0 || _HOME_SEGS.indexOf(parts[0]) !== -1);
-                        if (isHomeRoute) {
-                            if (window.BKRenderer && window.BKRenderer.goBackInHome && window.BKRenderer.goBackInHome()) { window.__bkFallbackNav = false; return; }
-                            // 已在最外层主页
-                        } else if (parts.length >= 2) {
-                            // 阅读视图 → 书架；若书籍由书城打开，返回书城离开前的下钻路径
-                            // ★ 独立目录页已移除：__bkSkipChapterList 恒为 true，
-                            //   返回键从阅读视图直接回来源页。
-                            var _backPath = (window.__bkSkipChapterList || window.__bkIsSingleChapter) ? '' : parts[0];
-                            if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
-                                window.BKRenderer.goBackFromReading(_backPath);
-                                window.__bkFallbackNav = false;
-                                return;
-                            }
-                            if (window.BKRouter) {
-                                window.BKRouter.navigateReplace(_backPath);
-                                window.__bkFallbackNav = false;
-                                return;
-                            }
-                        } else if (parts.length >= 1) {
-                            if (window.BKRenderer && typeof window.BKRenderer.goBackFromReading === 'function') {
-                                window.BKRenderer.goBackFromReading('');
-                                window.__bkFallbackNav = false;
-                                return;
-                            }
-                            if (window.BKRouter) { window.BKRouter.navigateReplace(''); window.__bkFallbackNav = false; return; }
-                        }
-                        // ★ PWA 退出流程：
-                        //    window.close() 在大多数 PWA 中无效，只能靠 history.back() 退出。
-                        //    但 history.back() 会逐条回退历史栈中的正向导航条目，
-                        //    每一步都触发 popstate → fallback 循环。
-                        //    解决：退出前 replaceState 到专用哨兵路由 #/__exit，
-                        //    再 history.back() 仅回退一步即可退出 PWA；
-                        //    若 PWA 未关闭（某些浏览器不支持），恢复到原路由。
-                        window.__bkExiting = true;
-                        window.__bkFallbackNav = false;
-                        var _exitPath = window.__bkCurrentPath || 'shelf';
-                        // 替换当前历史条目为哨兵路由
-                        try { window.history.replaceState(null, '', window.location.pathname + '#/__exit'); } catch(e) {}
-                        window.close();
-                        setTimeout(function() {
-                            // 此时只剩一个哨兵路由条目，history.back() 一步退出
-                            window.history.back();
-                            // 若 PWA 未关闭（5s 后仍在），恢复原路由
-                            setTimeout(function() {
-                                if (window.__bkExiting) {
-                                    window.__bkExiting = false;
-                                    try { window.history.replaceState(null, '', window.location.pathname + '#/' + _exitPath); } catch(e) {}
-                                    if (window.BKRouter) { window.BKRouter.navigateReplace(_exitPath); }
-                                }
-                            }, 500);
-                        }, 150);
-                    });
-                });
-            }
-        }
+        var cap = win.Capacitor;
+        var app = cap && cap.Plugins && cap.Plugins.App;
+        if (nativeApp || !app || !app.addListener || (cap.isNativePlatform && !cap.isNativePlatform())) return;
+        nativeApp = app;
+        app.addListener('backButton', function () { requestBack(true); });
     }
 
-    window.BKNavStack = {
-        initHomePage: initHomePage
+    // 在弹层自己的 keydown 之前处理，避免同一次 Esc 先收弹层、又被阅读快捷键退书。
+    win.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+        var overlay = win.BK && win.BK.backStack && win.BK.backStack.size();
+        if (!overlay) {
+            if (!win.BKRouter || win.BKRouter.routeKind(win.__bkCurrentPath) !== 'reading') return;
+            if (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) requestBack(false);
+    }, true);
+
+    win.BKNavStack = {
+        initHomePage: initHomePage,
+        back: function () { requestBack(false); }
     };
-})();
+})(window);

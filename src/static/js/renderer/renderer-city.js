@@ -33,6 +33,7 @@
 
   /** 判断路由是否处在阅读视图（含单段书籍目录中转页）；这些路由不重置书城保留态 */
   function _isCityReadingRoute(path) {
+    if (win.BKRouter && win.BKRouter.routeKind) return win.BKRouter.routeKind(path) === 'reading';
     var parts = (path || '').split('/').filter(Boolean);
     if (parts.length === 1) return _CITY_NON_READING_ROUTES.indexOf(parts[0]) === -1;
     if (parts.length === 2) return parts[0] !== 'series';
@@ -41,8 +42,8 @@
 
   /** 路由切换钩子（router.dispatch 调用）：书城→阅读时记录原路径与滚动位置 */
   function _cityOnRouteChange(prevPath, nextPath) {
-    var prevCity = prevPath === 'city';
-    var nextCity = nextPath === 'city';
+    var prevCity = prevPath === 'city' || /^series\//.test(prevPath);
+    var nextCity = nextPath === 'city' || /^series\//.test(nextPath);
     var prevReading = _isCityReadingRoute(prevPath);
     var nextReading = _isCityReadingRoute(nextPath);
 
@@ -627,6 +628,7 @@
   function _closeCityQuickMenu() {
     if (_cityQuickLockCleanup) { _cityQuickLockCleanup(); _cityQuickLockCleanup = null; }
     var m = document.querySelector('.bk-city-quick-mask');
+    if (m && m._discardBack) m._discardBack();
     if (m && m.parentNode) m.parentNode.removeChild(m);
   }
 
@@ -713,6 +715,7 @@
     mask.appendChild(sheet);
     mask.addEventListener('click', function (e) { if (e.target === mask) _closeCityQuickMenu(); });
     page.appendChild(mask);
+    if (win.BK && win.BK.backStack) mask._discardBack = win.BK.backStack.push(_closeCityQuickMenu);
     if (win.BK && win.BK.lockOverlayScroll) {
       _cityQuickLockCleanup = win.BK.lockOverlayScroll(mask, function() { _closeCityQuickMenu(); });
     }
@@ -728,6 +731,16 @@
     if (_cityEventsBound) return;
     _cityEventsBound = true;
 
+    function recordDrill() {
+      _lastClickDownloadId = null;
+      if (!win.BKRouter || !win.BKRouter.pushCityView) return;
+      var prev = win.history.state && win.history.state.bkCity;
+      win.BKRouter.pushCityView({
+        series: _citySeries, group: _cityGroup, category: _cityCategory,
+        prefix: _cityCategoryPrefix, implicit: _cityImplicit, depth: prev ? prev.depth + 1 : 1
+      });
+    }
+
     function onClick(e) {
       if (!e.target || !e.target.closest) return;
 
@@ -736,6 +749,17 @@
       if (crumb) {
         e.preventDefault();
         var action = crumb.getAttribute('data-action');
+        var view = win.history.state && win.history.state.bkCity;
+        if (view) {
+          // 只跨过用户实际进入的层级，隐式单分类没有单独的历史条目。
+          var depth = action === 'to-city' ? 0 : action === 'to-series' ? (_cityGroup ? 1 : 0) : view.depth - 1;
+          if (view.depth > depth) win.history.go(depth - view.depth);
+          return;
+        }
+        if (/^series\//.test(win.__bkCurrentPath) && (action === 'to-city' || action === 'to-series')) {
+          win.BKRouter.navigateReplace('city');
+          return;
+        }
         if (action === 'to-city') {
           // 回书城根（一级系列网格）
           _renderCityHome(homeView);
@@ -765,6 +789,7 @@
         e.preventDefault();
         var seriesId = seriesCard.getAttribute('data-series');
         _enterSeries(homeView, seriesId);
+        recordDrill();
         return;
       }
 
@@ -774,6 +799,7 @@
         e.preventDefault();
         var gname = groupCard.getAttribute('data-group');
         _enterGroup(homeView, _citySeries, gname);
+        recordDrill();
         return;
       }
 
@@ -784,6 +810,7 @@
         var cat = catCard.getAttribute('data-category');
         var prefix = catCard.getAttribute('data-category-prefix');
         _renderCityBookList(homeView, _citySeries, cat, prefix, false, _cityGroup);
+        recordDrill();
         return;
       }
 
@@ -814,69 +841,7 @@
       var isSpace = e.key === ' ' || e.keyCode === 32;
       if (!isEnter && !isSpace) return;
 
-      // 面包屑：回上一级（键盘可达）
-      var crumb = e.target.closest('.bk-crumb-item');
-      if (crumb) {
-        e.preventDefault();
-        var action = crumb.getAttribute('data-action');
-        if (action === 'to-city') {
-          _renderCityHome(homeView);
-        } else if (action === 'to-series') {
-          var sid2 = crumb.getAttribute('data-series');
-          if (_cityGroup) {
-            if (sid2) _renderCityGroupList(homeView, sid2);
-          } else {
-            _renderCityHome(homeView);
-          }
-        } else if (action === 'to-group') {
-          var gid2 = crumb.getAttribute('data-series');
-          var gname2 = crumb.textContent;
-          if (gid2) _renderCityCategoryList(homeView, gid2, gname2);
-        } else if (action === 'to-category') {
-          _renderCityCategoryList(homeView, _citySeries, _cityGroup);
-        }
-        return;
-      }
-
-      // L1 系列卡 → 进入该系列
-      var seriesCard = e.target.closest('.series-catalog-card');
-      if (seriesCard) {
-        e.preventDefault();
-        var seriesId = seriesCard.getAttribute('data-series');
-        _enterSeries(homeView, seriesId);
-        return;
-      }
-
-      // L2 分组卡 → 进入分组内分类列表
-      var groupCard = e.target.closest('.group-card');
-      if (groupCard) {
-        e.preventDefault();
-        var gname = groupCard.getAttribute('data-group');
-        _enterGroup(homeView, _citySeries, gname);
-        return;
-      }
-
-      // L2/L3 分类卡 → 进入书籍列表
-      var catCard = e.target.closest('.category-card');
-      if (catCard) {
-        e.preventDefault();
-        var cat = catCard.getAttribute('data-category');
-        var prefix = catCard.getAttribute('data-category-prefix');
-        _renderCityBookList(homeView, _citySeries, cat, prefix, false, _cityGroup);
-        return;
-      }
-
-      // 书籍卡 → 进入阅读（与 click 同一逻辑）
-      var bookLink = e.target.closest('.book-link[data-book-id]');
-      if (bookLink) {
-        e.preventDefault();
-        var bookId = bookLink.getAttribute('data-book-id');
-        var series = bookLink.getAttribute('data-series');
-        // 键盘打开 = 打开阅读 + 自动加入书架（与 click 一致）
-        if (win.BKShelf && win.BKShelf.add) win.BKShelf.add(bookId);
-        _handleBookClick(bookId, series, bookLink);
-        return;
-      }
+      onClick(e);
     }
 
     homeView.addEventListener('click', onClick);
@@ -941,15 +906,7 @@
 
   /** 重渲染当前可见浏览视图（书架 / 书城），供管理模式切换与索引更新复用 */
   function _rerenderCurrentView() {
-    var homeView = document.getElementById('homeView');
-    var appEl = document.getElementById('app');
-    if (appEl && appEl.style.display !== 'none') {
-      if (win.location.hash.indexOf('city') !== -1) {
-        if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-      } else if (BKRenderer.renderShelfPage) {
-        BKRenderer.renderShelfPage();
-      }
-    } else if (homeView && homeView.style.display !== 'none') {
-      if (BKRenderer.renderCityPage) BKRenderer.renderCityPage();
-    }
+    // #app 也用于阅读和「我的」。刷新书架只换列表，保留编辑态和滚动位置。
+    if (win.__bkCurrentPath === 'shelf') _renderShelfList();
+    else if (win.__bkCurrentPath === 'city' && _cityLevel() === 1) BKRenderer.renderCityPage();
   }

@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 局域网同步扫码（WebView getUserMedia 需要声明，运行时授权由 Capacitor 内置链路处理） -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <!-- 前台服务（TTS 朗读） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

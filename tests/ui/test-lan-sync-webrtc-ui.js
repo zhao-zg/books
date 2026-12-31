@@ -15,14 +15,8 @@ global.win = dom.window;
 global.requestAnimationFrame = (cb) => setTimeout(cb, 16);
 global.cancelAnimationFrame = (id) => clearTimeout(id);
 
-// 加载 LZString（供 LanSyncWebRTC 使用）
-global.window.LZString = require(join(__dirname, '..', '..', 'src', 'static', 'vendor', 'lz-string.min.js'));
-
-// 加载 qrcode 库 + LanSyncQR（供 renderSignalQr 使用）
-var qrPath = join(__dirname, '..', '..', 'src', 'static', 'vendor', 'qrcode.min.js');
-vm.runInThisContext(readFileSync(qrPath, 'utf-8'), { filename: qrPath, displayErrors: true });
-var qrSrcPath = join(__dirname, '..', '..', 'src', 'static', 'js', 'sync', 'lan-sync-qr.js');
-vm.runInThisContext(readFileSync(qrSrcPath, 'utf-8'), { filename: qrSrcPath, displayErrors: true });
+// WebRTC 只依赖随包的 qrcode，不加载 Android HTTP 的 LanSyncQR。
+win.qrcode = require('../../src/static/vendor/qrcode.min.js');
 
 function loadModule() {
     var srcPath = join(__dirname, '..', '..', 'src', 'static', 'js', 'sync', 'lan-sync-webrtc-ui.js');
@@ -43,6 +37,7 @@ describe('lan-sync-webrtc-ui.js', () => {
     test('renderSignalQr 生成二维码 HTML + 复制按钮', () => {
         var html = win.BK.LanSyncWebRTCUI.renderSignalQr('bk-wrtc-v1:abc', '扫描二维码');
         assert.ok(html.indexOf('lan-sync-wrtc-qr') > -1, '应含二维码容器');
+        assert.ok(html.includes('<svg'));
         assert.ok(html.indexOf('复制信令文本') > -1, '应含复制按钮');
         assert.ok(html.indexOf('bk-wrtc-v1:abc') > -1, '应含信令文本（用于复制）');
     });
@@ -53,6 +48,44 @@ describe('lan-sync-webrtc-ui.js', () => {
         assert.ok(html.indexOf('&lt;') > -1, '< 应转义');
         assert.ok(html.indexOf('&gt;') > -1, '> 应转义');
         assert.ok(html.indexOf('&amp;') > -1, '& 应转义');
+    });
+
+    test('二维码超长或依赖缺失时仍保留可复制文本', () => {
+        const text = 'bk-wrtc-v1:' + 'a'.repeat(4000);
+        const html = win.BK.LanSyncWebRTCUI.renderSignalQr(text, '请连接');
+        assert.ok(html.includes('复制信令文本'));
+        assert.ok(html.includes(text));
+    });
+
+    test('约 770 字符的浏览器信令在窄屏仍能为每个模块保留 3 像素', () => {
+        const text = 'bk-wrtc-v1:b64:' + 'a'.repeat(756);
+        const html = win.BK.LanSyncWebRTCUI.renderSignalQr(text, '请连接');
+        const width = Number(html.match(/viewBox="0 0 (\d+)/)[1]);
+        assert.ok(340 - 32 >= 3 * (width / 4), '340px 布局应减少二维码模块数（含四边留白）');
+    });
+
+    test('权限弹窗迟到的摄像头流应立即释放，不再打开预览', async () => {
+        let finish, stopped = 0;
+        const events = [];
+        win.BK.openDialog = opts => {
+            const mask = document.createElement('div');
+            mask.innerHTML = opts.html;
+            return { mask, close: opts.onClose };
+        };
+        win.navigator.mediaDevices = { getUserMedia: () => new Promise(resolve => { finish = resolve; }) };
+        win.jsQR = () => null;
+        try {
+            const pending = win.BK.LanSyncWebRTCUI.scanQR(() => {}, err => events.push(err.message));
+            await win.BK.LanSyncWebRTCUI.stopScan();
+            finish({ getTracks: () => [{ stop: () => stopped++ }] });
+            await pending;
+            assert.deepEqual(events, ['已取消扫码']);
+            assert.equal(stopped, 1);
+        } finally {
+            delete win.BK.openDialog;
+            delete win.navigator.mediaDevices;
+            delete win.jsQR;
+        }
     });
 
     test('scanQR 在无 getUserMedia 时返回错误', async () => {

@@ -125,8 +125,7 @@
         /**
          * 关闭面板
          * @param {Object} [opts]
-         * @param {boolean} [opts.navigate] - 跳转后关闭时传 true：仅弹回调（silentPop），
-         *   不消耗历史条目（路由 navigate 已接管历史）；主动关闭则 discard 消耗条目
+         * @param {boolean} [opts.navigate] - 跳转后关闭；同章定位没有路由跳转，也需消费面板条目
          */
         close: function (opts) {
             if (!MarkPanel._isOpen) return;
@@ -149,14 +148,10 @@
             // - 返回键路径：push 回调已先复位 _inBackStack，此处不成立，不会重复操作
             // - 主动关闭（遮罩/ESC/autoClose/toggle/互斥）→ discard()：弹回调并消耗历史条目，
             //   避免留孤儿条目导致下次按返回键误触 fallback（退出阅读页）
-            // - 跳转后关闭 → opts.navigate + silentPop()：仅弹回调，历史已由路由接管
+            // - 同章定位没有路由变化，仍须 discard；已被路由复用的条目由令牌校验跳过。
             if (MarkPanel._inBackStack && win.BK.backStack) {
                 MarkPanel._inBackStack = false;
-                if (opts && opts.navigate && win.BK.backStack.silentPop) {
-                    win.BK.backStack.silentPop();
-                } else if (win.BK.backStack.discard) {
-                    win.BK.backStack.discard();
-                }
+                win.BK.backStack.discard();
             }
         },
 

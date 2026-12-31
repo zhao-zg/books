@@ -84,6 +84,11 @@
   var _contentIndexMap = null; // { bookId: { id, title, series, chapters: [{ n, t, c }] } } | null（未初始化）
   var _contentIndexLoading = null; // 内容索引加载 Promise（null = 未在加载）；供 loadContentIndexes 幂等去重
   var _downloadedIdCache = null; // Set<string> | null（null = 未初始化）
+  // 内容索引 ID 集合（内存缓存，与 _downloadedIdCache 同策略）：
+  // 旧的每次读-改-写 zl_ci_ids 在批量下载并发下会互相覆盖丢 ID，导致重启后
+  // 绝大多数已下载书的正文索引搜不到。改为内存 Set 累积 + 串行写回。
+  var _contentIndexIdsCache = null; // Set<string> | null（null = 未初始化）
+  var _contentIndexIdsWriting = Promise.resolve(); // zl_ci_ids 写回串行队列
   var _bookBytesCache = null;   // number | null（null = 未计算/已失效）—— 书籍数据占用缓存，避免每次 getStorageStats 都 O(N) 遍历
 
   // ── 下载队列状态 ─────────────────────────────────────────────────────

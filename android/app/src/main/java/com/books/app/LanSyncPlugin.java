@@ -9,6 +9,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import fi.iki.elonen.NanoHTTPD;
 
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -21,7 +24,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import android.content.Context;
 import android.net.nsd.NsdManager;
@@ -35,7 +37,7 @@ import android.util.Log;
  * 启动嵌入式 HTTP Server（NanoHTTPD），提供 /info、/download、/upload 端点。
  * 通过 evaluateJs 调用 JS 侧的 exportData/importFromZip，用 CountDownLatch 同步等待。
  *
- * 安全：私有 IP 过滤 + 接收端确认框（JS 层）+ 10 分钟无活动自动关闭。
+ * 私有 IP 过滤 + 本机确认传入/传出请求（JS 层）+ 10 分钟无活动自动关闭。
  */
 @CapacitorPlugin(name = "LanSync")
 public class LanSyncPlugin extends Plugin {
@@ -46,7 +48,7 @@ public class LanSyncPlugin extends Plugin {
     private static final int JS_TIMEOUT_SECONDS = 90;
     private static final int MAX_BODY_SIZE = 50 * 1024 * 1024; // 50MB
 
-    private SyncServer server;
+    private volatile SyncServer server;
     private volatile long lastRequestTime;
 
     // JS 桥梁：requestId → CountDownLatch + 结果
@@ -55,7 +57,7 @@ public class LanSyncPlugin extends Plugin {
 
     // NSD 注册监听器
     private NsdManager nsdManager;
-    private NsdManager.RegistrationListener nsdRegistrationListener;
+    private volatile NsdManager.RegistrationListener nsdRegistrationListener;
     // NSD 发现监听器（APK↔APK 自动发现）
     private NsdManager.DiscoveryListener nsdDiscoveryListener;
     private static final String NSD_SERVICE_TYPE = "_bk-sync._tcp.";
@@ -84,7 +86,11 @@ public class LanSyncPlugin extends Plugin {
 
     @PluginMethod
     public void startServer(PluginCall call) {
-        if (server != null) {
+        startServerInternal(call);
+    }
+
+    private synchronized void startServerInternal(PluginCall call) {
+        if (server != null && server.isAlive()) {
             JSObject ret = new JSObject();
             ret.put("port", server.getListeningPort());
             ret.put("ipAddress", getLocalIpAddress());
@@ -110,6 +116,7 @@ public class LanSyncPlugin extends Plugin {
             ret.put("ipAddress", getLocalIpAddress());
             call.resolve(ret);
         } catch (Exception e) {
+            stopServerInternal();
             call.reject("Failed to start server: " + e.getMessage());
         }
     }
@@ -120,29 +127,34 @@ public class LanSyncPlugin extends Plugin {
         call.resolve();
     }
 
-    private void stopServerInternal() {
+    private synchronized void stopServerInternal() {
+        SyncServer previous = server;
+        server = null;
         stopIdleTimer();
         unregisterNsdInternal();
         stopDiscoveryInternal();
-        if (server != null) {
-            server.stop();
-            server = null;
-        }
+        for (CountDownLatch latch : pendingLatches.values()) latch.countDown();
+        if (previous != null) previous.stop();
     }
 
     // ── 自动关闭定时器 ────────────────────────────────────────────────
 
     private void startIdleTimer() {
         stopIdleTimer();
+        final SyncServer current = server;
         idleExecutor = Executors.newSingleThreadScheduledExecutor();
         idleExecutor.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
-                if (server == null) return;
-                long idleSeconds = (System.currentTimeMillis() - lastRequestTime) / 1000;
-                if (idleSeconds >= MAX_IDLE_MINUTES * 60L) {
-                    Log.d(TAG, "Auto-stop: idle " + idleSeconds + "s >= " + (MAX_IDLE_MINUTES * 60) + "s");
-                    stopServerInternal();
+                synchronized (LanSyncPlugin.this) {
+                    if (current != server) return;
+                    long idleSeconds = (System.currentTimeMillis() - lastRequestTime) / 1000;
+                    if (idleSeconds >= MAX_IDLE_MINUTES * 60L) {
+                        Log.d(TAG, "Auto-stop: idle " + idleSeconds + "s >= " + (MAX_IDLE_MINUTES * 60) + "s");
+                        stopServerInternal();
+                        bridge.eval("window.BK&&BK.LanSyncPanel&&BK.LanSyncPanel._onServerIdle&&" +
+                            "BK.LanSyncPanel._onServerIdle()", null);
+                    }
                 }
             }
         }, 60, 60, TimeUnit.SECONDS); // 每分钟检查
@@ -157,10 +169,11 @@ public class LanSyncPlugin extends Plugin {
 
     @PluginMethod
     public void getStatus(PluginCall call) {
+        SyncServer current = server;
         JSObject ret = new JSObject();
-        ret.put("running", server != null && server.isAlive());
-        if (server != null) {
-            ret.put("port", server.getListeningPort());
+        ret.put("running", current != null && current.isAlive());
+        if (current != null) {
+            ret.put("port", current.getListeningPort());
             ret.put("ipAddress", getLocalIpAddress());
             long idleSeconds = (System.currentTimeMillis() - lastRequestTime) / 1000;
             ret.put("idleSeconds", idleSeconds);
@@ -214,7 +227,13 @@ public class LanSyncPlugin extends Plugin {
         }
     }
 
-    /** 启动 NSD 发现（内部方法，供 discover() 与注册回调复用；幂等，已有发现在跑时不重复启停） */
+    @PluginMethod
+    public void stopDiscover(PluginCall call) {
+        stopDiscoveryInternal();
+        call.resolve();
+    }
+
+    /** 启动 NSD 发现（幂等，已有发现在跑时不重复启停） */
     private void startDiscoveryInternal() {
         NsdManager manager;
         synchronized (nsdLock) {
@@ -242,18 +261,15 @@ public class LanSyncPlugin extends Plugin {
             @Override
             public void onStartDiscoveryFailed(String serviceType, int errorCode) {
                 Log.e(TAG, "NSD discovery start failed: " + errorCode);
-                boolean wasCurrent;
                 synchronized (nsdLock) {
-                    wasCurrent = (nsdDiscoveryListener == this);
-                    if (wasCurrent) nsdDiscoveryListener = null;
+                    if (nsdDiscoveryListener != this) return;
+                    nsdDiscoveryListener = null;
                     discoveryStopping = false;
                     pendingDiscoveryStart = false;
-                }
-                if (wasCurrent) {
-                    try { mgr.stopServiceDiscovery(this); } catch (Exception ignore) {}
                     releaseMulticastLock();
-                    notifyDiscoveryFailed(errorCode);
                 }
+                try { mgr.stopServiceDiscovery(this); } catch (Exception ignore) {}
+                notifyDiscoveryFailed(errorCode);
             }
 
             @Override
@@ -261,12 +277,13 @@ public class LanSyncPlugin extends Plugin {
                 Log.e(TAG, "NSD discovery stop failed: " + errorCode);
                 boolean restart;
                 synchronized (nsdLock) {
-                    if (nsdDiscoveryListener == this) nsdDiscoveryListener = null;
+                    if (nsdDiscoveryListener != this) return;
+                    nsdDiscoveryListener = null;
                     discoveryStopping = false;
                     restart = pendingDiscoveryStart;
                     pendingDiscoveryStart = false;
+                    releaseMulticastLock();
                 }
-                releaseMulticastLock();
                 if (restart) {
                     try {
                         startDiscoveryInternal();
@@ -286,12 +303,13 @@ public class LanSyncPlugin extends Plugin {
                 Log.d(TAG, "NSD discovery stopped: " + serviceType);
                 boolean restart;
                 synchronized (nsdLock) {
-                    if (nsdDiscoveryListener == this) nsdDiscoveryListener = null;
+                    if (nsdDiscoveryListener != this) return;
+                    nsdDiscoveryListener = null;
                     discoveryStopping = false;
                     restart = pendingDiscoveryStart;
                     pendingDiscoveryStart = false;
+                    releaseMulticastLock();
                 }
-                releaseMulticastLock();
                 if (restart) {
                     try {
                         startDiscoveryInternal();
@@ -509,10 +527,10 @@ public class LanSyncPlugin extends Plugin {
                                 discoveryStopping = false;
                                 restart = pendingDiscoveryStart;
                                 pendingDiscoveryStart = false;
+                                releaseMulticastLock();
                             }
                         }
                         if (restart) {
-                            releaseMulticastLock();
                             try {
                                 startDiscoveryInternal();
                             } catch (Exception ex) {
@@ -562,20 +580,10 @@ public class LanSyncPlugin extends Plugin {
             nsdRegistrationListener = new NsdManager.RegistrationListener() {
                 @Override
                 public void onServiceRegistered(NsdServiceInfo info) {
+                    if (nsdRegistrationListener != this) return;
                     // 记录实际注册名（NSD 冲突时系统可能追加后缀），供发现时过滤自身
                     selfServiceName = info.getServiceName();
                     Log.d(TAG, "NSD registered: " + info.getServiceName());
-
-                    // P0-2：注册成功后再补一轮发现。
-                    // 若服务注册完成前就启动了发现，可能永远收不到自己的 mDNS 应答；
-                    // 此处重触发发现，消除“注册/发现竞态”，保证新注册服务能被本机发现链路感知。
-                    if (nsdDiscoveryListener != null) {
-                        try {
-                            startDiscoveryInternal();
-                        } catch (Exception e) {
-                            Log.e(TAG, "NSD re-discovery after register failed: " + e.getMessage());
-                        }
-                    }
                 }
 
                 @Override
@@ -654,7 +662,7 @@ public class LanSyncPlugin extends Plugin {
                 if (uri.equals("/info")) {
                     return handleInfo();
                 } else if (uri.equals("/download")) {
-                    return handleDownload(params.get("mode"), params.get("books"));
+                    return handleDownload(params.get("mode"), params.get("books"), remoteIp);
                 } else if (uri.equals("/upload")) {
                     return handleUpload(session);
                 } else {
@@ -683,20 +691,18 @@ public class LanSyncPlugin extends Plugin {
             return r;
         }
 
-        private Response handleDownload(String mode, String books) throws Exception {
+        private Response handleDownload(String mode, String books, String remoteIp) throws Exception {
             String requestId = UUID.randomUUID().toString();
-            // 对 mode 和 books 做 JS 安全转义（防注入）
-            String safeMode = mode != null ? mode.replaceAll("['\\\\]", "") : "data";
-            String safeBooks = books != null ? books.replaceAll("['\\\\]", "") : "";
             String js = String.format(
-                "window.BK.LanSync._handleDownload('%s','%s','%s')",
-                safeMode, safeBooks, requestId
+                "window.BK.LanSync._handleDownload('%s','%s','%s','%s')",
+                "full".equals(mode) ? "full" : "data", escapeJsString(books), requestId, escapeJsString(remoteIp)
             );
             String base64 = callJsAndWait("download", requestId, js);
             if (base64 == null || base64.startsWith("{")) {
                 // JS 层打包失败（如书架为空）会返回 {"error":...} JSON；不能当 base64 解码
-                Response r = newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json",
-                    base64 != null && base64.startsWith("{") ? base64 : "{\"error\":\"empty_download\"}");
+                boolean rejected = base64 != null && new org.json.JSONObject(base64).optBoolean("cancelled");
+                Response r = newFixedLengthResponse(rejected ? Response.Status.FORBIDDEN : Response.Status.INTERNAL_ERROR,
+                    "application/json", base64 != null ? base64 : "{\"error\":\"empty_download\"}");
                 addCorsHeaders(r);
                 return r;
             }
@@ -710,11 +716,16 @@ public class LanSyncPlugin extends Plugin {
 
         private Response handleUpload(IHTTPSession session) throws Exception {
             // 读取请求体
-            int contentLength = 0;
+            long contentLength = 0;
             try {
-                contentLength = Integer.parseInt(
-                    session.getHeaders().getOrDefault("content-length", "0").trim());
+                contentLength = Long.parseLong(session.getHeaders().get("content-length").trim());
             } catch (Exception ignore) {}
+            if (contentLength <= 0) {
+                Response r = newFixedLengthResponse(Response.Status.LENGTH_REQUIRED, "application/json",
+                    "{\"error\":\"content_length_required\"}");
+                addCorsHeaders(r);
+                return r;
+            }
             if (contentLength > MAX_BODY_SIZE) {
                 Response r = newFixedLengthResponse(Response.Status.PAYLOAD_TOO_LARGE, "application/json",
                     "{\"error\":\"body_too_large\"}");
@@ -729,21 +740,26 @@ public class LanSyncPlugin extends Plugin {
 
             // NanoHTTPD 将 multipart 文件存为临时文件，key 为表单字段名（客户端用 'file'）
             String tmpFilePath = files.get("file");
-            if (tmpFilePath == null) {
-                // 兼容：某些 NanoHTTPD 版本用 "files" 作为 key
-                tmpFilePath = files.get("postData");
-            }
-            if (tmpFilePath == null) {
+            if (tmpFilePath == null || tmpFilePath.isEmpty()) {
                 Response r = newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
                     "{\"error\":\"no_file_uploaded\"}");
                 addCorsHeaders(r);
                 return r;
             }
 
-            // 读取临时文件为 byte[]
-            java.nio.file.Path tmpPath = java.nio.file.Paths.get(tmpFilePath);
-            byte[] zipBytes = java.nio.file.Files.readAllBytes(tmpPath);
-            try { java.nio.file.Files.deleteIfExists(tmpPath); } catch (Exception ignore) {}
+            // API 22-25 使用 java.io；临时文件由 NanoHTTPD 在请求结束时统一释放。
+            File tmpFile = new File(tmpFilePath);
+            long size = tmpFile.length();
+            if (size <= 0 || size > MAX_BODY_SIZE) {
+                Response r = newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
+                    "{\"error\":\"invalid_file_size\"}");
+                addCorsHeaders(r);
+                return r;
+            }
+            byte[] zipBytes = new byte[(int) size];
+            try (DataInputStream input = new DataInputStream(new FileInputStream(tmpFile))) {
+                input.readFully(zipBytes);
+            }
 
             // 对端设备名：客户端 multipart 附带 name 字段（配对码废除后用于接收确认框展示）
             String senderName = session.getParms().get("name");
@@ -768,23 +784,24 @@ public class LanSyncPlugin extends Plugin {
         private String callJsAndWait(String tag, String requestId, String js) throws Exception {
             CountDownLatch latch = new CountDownLatch(1);
             pendingLatches.put(requestId, latch);
-
-            bridge.eval(js, null);
-
-            if (!latch.await(JS_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            try {
+                if (server != this) throw new Exception("Server stopped");
+                bridge.eval(js, null);
+                if (!latch.await(JS_TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw new Exception("JS timeout: " + tag);
+                String result = pendingResults.get(requestId);
+                if (result == null) throw new Exception("Server stopped");
+                return result;
+            } finally {
                 pendingLatches.remove(requestId);
                 pendingResults.remove(requestId);
-                throw new Exception("JS timeout: " + tag);
             }
-
-            pendingLatches.remove(requestId);
-            return pendingResults.remove(requestId);
         }
 
         // ── CORS ─────────────────────────────────────────────────────
 
         private void addCorsHeaders(Response r) {
             r.setChunkedTransfer(false);
+            r.addHeader("Cache-Control", "no-store");
             r.addHeader("Access-Control-Allow-Origin", "*");
             r.addHeader("Access-Control-Allow-Private-Network", "true");
             r.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");

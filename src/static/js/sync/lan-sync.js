@@ -10,13 +10,12 @@
  *
  * 服务端 JS 桥梁（仅 APK，被 NanoHTTPD 通过 evaluateJs 调用）：
  *   - _handleInfo(requestId)           → 收集设备信息 → deliverResult
- *   - _handleDownload(mode, books, id)  → generateZipBytes → base64 → deliverResult
+ *   - _handleDownload(mode, books, id, ip) → 确认发送 → generateZipBytes → base64 → deliverResult
  *   - _handleUpload(base64Zip, id, senderName) → 接收确认 → importFromZip → deliverResult
  *   - _onDeviceFound(json)             → NSD 发现回调 → 转发给 discover handler
  *
  * 依赖：
  *   - BK.SyncCore.generateZipBytes / importFromZip (sync-core.js)
- *   - BKShelf.all (shelf.js)
  *   - Capacitor.Plugins.LanSync (仅 APK)
  *
  * 挂载：window.BK.LanSync
@@ -25,6 +24,8 @@
     'use strict';
 
     var _discoverHandler = null;
+    var _pendingConfirm = null;
+    var _serverStopped = false;
 
     /**
      * 提取可用于 URL 的 host：IPv6 字面量必须加方括号（其他情况原样返回）
@@ -42,8 +43,16 @@
     }
 
     function _buildUrl(ip, port) {
-        port = parseInt(port, 10) || 18080;
-        return 'http://' + formatHost(ip) + ':' + port;
+        // 扫码、手输和发现都走同一边界。只接受 IP 字面量，不跟随重定向到其他主机。
+        var host = formatHost(ip);
+        var n = Number(port || 18080);
+        var invalid = new Error('请使用局域网 IP 和有效端口，或改用扫码直连');
+        if (!Number.isInteger(n) || n < 1 || n > 65535) throw invalid;
+        if (!/^(?:\d{1,3}\.){3}\d{1,3}$|^\[[a-f\d:.]+\]$/i.test(host)) throw invalid;
+        var url;
+        try { url = new URL('http://' + host + ':' + n); } catch (_) { throw invalid; }
+        if (!/^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|\[::1\]$|\[(?:f[cd][a-f\d]{2}|fe[89ab][a-f\d]):)/i.test(url.hostname)) throw invalid;
+        return url.origin;
     }
 
     /**
@@ -79,10 +88,16 @@
 
         startServer: function () {
             if (!this.isAvailable()) return Promise.reject(new Error('仅 APK 端可用'));
-            return win.Capacitor.Plugins.LanSync.startServer();
+            _serverStopped = false;
+            return win.Capacitor.Plugins.LanSync.startServer().catch(function (err) {
+                _serverStopped = true;
+                throw err;
+            });
         },
 
         stopServer: function () {
+            _serverStopped = true;
+            if (_pendingConfirm) _pendingConfirm.close();
             if (!this.isAvailable()) return Promise.reject(new Error('仅 APK 端可用'));
             return win.Capacitor.Plugins.LanSync.stopServer();
         },
@@ -94,22 +109,25 @@
 
         // ── 客户端（APK + PWA）─────────────────────────────────────────
 
-        connect: function (ip, port) {
+        connect: async function (ip, port) {
             var url = _buildUrl(ip, port) + '/info';
-            return win.fetch(url).then(function (res) {
+            return win.fetch(url, { cache: 'no-store', redirect: 'error', credentials: 'omit' }).then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.json();
             });
         },
 
-        pull: function (ip, port, opts) {
+        pull: async function (ip, port, opts) {
             opts = opts || {};
             var mode = opts.mode || 'data';
             var booksParam = opts.books ? '&books=' + win.encodeURIComponent(opts.books.join(',')) : '';
             var url = _buildUrl(ip, port) + '/download?mode=' + win.encodeURIComponent(mode) + booksParam;
 
-            return win.fetch(url).then(function (res) {
-                if (!res.ok) throw new Error('HTTP ' + res.status);
+            return win.fetch(url, { cache: 'no-store', redirect: 'error', credentials: 'omit' }).then(function (res) {
+                if (!res.ok) {
+                    if (res.status === 403) throw new Error('对方拒绝发送或不允许此网络访问');
+                    throw new Error('HTTP ' + res.status);
+                }
                 return res.arrayBuffer();
             }).then(function (buffer) {
                 if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.importFromZip) {
@@ -119,7 +137,8 @@
             });
         },
 
-        push: function (ip, port, opts) {
+        push: async function (ip, port, opts) {
+            var url = _buildUrl(ip, port) + '/upload';
             opts = opts || {};
             var mode = opts.mode || 'data';
             var bookIds = opts.books || [];
@@ -134,9 +153,9 @@
                 var form = new FormData();
                 form.append('file', new Blob([zipBytes], { type: 'application/zip' }), 'sync.zip');
                 form.append('name', _getDeviceName());
-                var url = _buildUrl(ip, port) + '/upload';
                 return win.fetch(url, {
                     method: 'POST',
+                    redirect: 'error', credentials: 'omit',
                     body: form
                 }).then(function (res) {
                     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -156,7 +175,9 @@
         stopDiscovery: function () {
             _discoverHandler = null;
             if (!this.isAvailable()) return Promise.reject(new Error('仅 APK 端可用'));
-            return win.Capacitor.Plugins.LanSync.stopDiscover();
+            // 老 APK 没有 stopDiscover，stopServer 仍会清理发现。
+            var plugin = win.Capacitor.Plugins.LanSync;
+            return plugin.stopDiscover ? plugin.stopDiscover() : Promise.resolve();
         },
 
         // 被 Java NSD DiscoveryListener 通过 evaluateJs 调用（仅 APK）
@@ -173,85 +194,59 @@
         // ── JS 桥（被 Java evaluateJs 调用，仅 APK）──────────────────
 
         _handleInfo: function (requestId) {
+            // 设备发现无需同意，不能在此返回书名或 ID。保留空数组兼容旧客户端。
             var info = {
                 name: _getDeviceName(),
                 version: (win.BK_APP_VERSION || ''),
                 books: []
             };
 
-            if (win.BKShelf && typeof win.BKShelf.all === 'function') {
-                var shelf = win.BKShelf.all();
-                for (var i = 0; i < shelf.length; i++) {
-                    var rec = shelf[i];
-                    if (rec) {
-                        var bid = rec.bookId || rec.id;
-                        if (bid) info.books.push({ id: bid, title: rec.title || bid });
-                    }
-                }
-            }
-
             var json = JSON.stringify(info);
             _deliverResult(requestId, json);
         },
 
-        _handleDownload: function (mode, booksStr, requestId) {
-            var bookIds = [];
-            if (booksStr) {
-                bookIds = booksStr.split(',').filter(function (s) { return s; });
-            }
-            // 无指定书籍时导出全部
-            if (!bookIds.length && win.BKShelf && typeof win.BKShelf.all === 'function') {
-                var shelf = win.BKShelf.all();
-                for (var i = 0; i < shelf.length; i++) {
-                    var rec = shelf[i];
-                    if (rec) {
-                        var bid = rec.bookId || rec.id;
-                        if (bid) bookIds.push(bid);
-                    }
-                }
-            }
-
+        _handleDownload: function (mode, booksStr, requestId, remoteIp) {
             if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.generateZipBytes) {
                 _deliverResult(requestId, JSON.stringify({ error: 'generateZipBytes 未就绪' }));
                 return Promise.resolve();
             }
 
-            // SyncCore 签名：generateZipBytes(mode, { bookIds })；bookIds 空时其内部自动从书架收集全部
-            return win.BK.SyncCore.generateZipBytes(mode || 'data', { bookIds: bookIds }).then(function (bytes) {
-                var base64 = _bytesToBase64(bytes);
-                _deliverResult(requestId, base64);
+            mode = mode === 'full' ? 'full' : 'data';
+            return _askTransferConfirm(remoteIp, mode).then(function (accepted) {
+                if (!accepted) {
+                    _deliverResult(requestId, JSON.stringify({ cancelled: true, error: '对方拒绝发送' }));
+                    return;
+                }
+                // 未指定书籍时由 SyncCore 收集全部。
+                var bookIds = booksStr ? booksStr.split(',').filter(Boolean) : [];
+                return win.BK.SyncCore.generateZipBytes(mode, { bookIds: bookIds }).then(function (bytes) {
+                    _deliverResult(requestId, _bytesToBase64(bytes));
+                });
             }).catch(function (err) {
                 _deliverResult(requestId, JSON.stringify({ error: err.message }));
             });
         },
 
         _handleUpload: function (base64Zip, requestId, senderName) {
-            var buffer;
-            try {
-                buffer = _base64ToArrayBuffer(base64Zip);
-            } catch (e) {
-                _deliverResult(requestId, JSON.stringify({ success: 0, failed: 0, errors: ['base64 解码失败'] }));
-                return Promise.resolve();
-            }
-
             if (!win.BK || !win.BK.SyncCore || !win.BK.SyncCore.importFromZip) {
                 _deliverResult(requestId, JSON.stringify({ success: 0, failed: 0, errors: ['importFromZip 未就绪'] }));
                 return Promise.resolve();
             }
 
             // 接收确认：去除配对码后，接收确认框作为唯一安全网（防误收/恶意推送）
-            return _askReceiveConfirm(senderName).then(function (accepted) {
+            return _askTransferConfirm(senderName).then(function (accepted) {
                 if (!accepted) {
                     _deliverResult(requestId, JSON.stringify({ success: 0, failed: 0, errors: ['接收被拒绝'], cancelled: true }));
                     return;
                 }
+                var buffer = _base64ToArrayBuffer(base64Zip);
                 return win.BK.SyncCore.importFromZip(buffer).then(function (result) {
                     _deliverResult(requestId, JSON.stringify(result));
-                }).catch(function (err) {
-                    _deliverResult(requestId, JSON.stringify({
-                        success: 0, failed: 0, errors: [err.message || String(err)]
-                    }));
                 });
+            }).catch(function (err) {
+                _deliverResult(requestId, JSON.stringify({
+                    success: 0, failed: 0, errors: [err.message || String(err)]
+                }));
             });
         }
     };
@@ -282,11 +277,12 @@
     }
 
     function _bytesToBase64(bytes) {
-        var binary = '';
-        for (var i = 0; i < bytes.length; i++) {
-            binary += String.fromCharCode(bytes[i]);
+        if (bytes.byteLength > 50 * 1024 * 1024) throw new Error('传输包超过 50 MiB，请仅同步阅读数据');
+        var chunks = [];
+        for (var i = 0; i < bytes.length; i += 8192) {
+            chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
         }
-        return win.btoa(binary);
+        return win.btoa(chunks.join(''));
     }
 
     function _base64ToArrayBuffer(base64) {
@@ -299,25 +295,28 @@
     }
 
     /**
-     * 弹接收确认框：去除配对码后作为接收端唯一安全网（防误收/恶意推送）。
+     * 本机确认来自局域网的推送或拉取请求。
      * 返回 Promise<boolean>：接受→true，拒绝/取消/超时→false。
-     * @param {string} [senderName] 对端设备名（Java 上传链路从 multipart name 字段解析）
+     * @param {string} [senderName] 对端设备名或 IP
+     * @param {string} [mode] 拉取请求的导出范围，省略则为推送请求
      */
-    function _askReceiveConfirm(senderName) {
+    function _askTransferConfirm(senderName, mode) {
         return new Promise(function (resolve) {
-            if (!win.BK || !win.BK.openDialog) {
+            if (_serverStopped || _pendingConfirm || !win.BK || !win.BK.openDialog) {
                 // 弹窗系统不可用（理论不该发生）→ 保守拒绝
                 resolve(false);
                 return;
             }
             var shown = senderName ? _esc(senderName) : '';
+            var desc = mode ? (shown || '其他设备') + ' 请求获取本机' + (mode === 'full' ? '全部数据（含书籍文件）' : '阅读数据') :
+                (shown ? '来自「' + shown + '」的传输数据' : '收到一条传输数据');
             var html =
                 '<div class="lan-sync-code-dialog">' +
-                '  <div class="lan-sync-code-dialog-title">接收传输？</div>' +
-                '  <div class="lan-sync-code-dialog-desc">' + (shown ? '来自「' + shown + '」的传输数据' : '收到一条传输数据') + '</div>' +
+                '  <div class="lan-sync-code-dialog-title">' + (mode ? '允许对方拉取？' : '接收传输？') + '</div>' +
+                '  <div class="lan-sync-code-dialog-desc">' + desc + '</div>' +
                 '  <div class="lan-sync-code-dialog-actions">' +
                 '    <button class="lan-sync-code-dialog-cancel">拒绝</button>' +
-                '    <button class="lan-sync-code-dialog-ok">接收</button>' +
+                '    <button class="lan-sync-code-dialog-ok">' + (mode ? '发送' : '接收') + '</button>' +
                 '  </div>' +
                 '</div>';
             var dlg = win.BK.openDialog({
@@ -334,6 +333,9 @@
                 return;
             }
             var settled = false;
+            _pendingConfirm = dlg;
+            // 在原生桥 90 秒的等待期限前结束确认，避免请求超时后才误点接收。
+            var timer = setTimeout(function () { _done(false); }, 60000);
             /**
              * @param {boolean} ok
              * @param {boolean} [fromOnClose] true=由 onClose 触发（back 键/点遮罩），此时不可再调 dlg.close()
@@ -341,6 +343,8 @@
             function _done(ok, fromOnClose) {
                 if (settled) return;
                 settled = true;
+                clearTimeout(timer);
+                _pendingConfirm = null;
                 resolve(ok);
                 if (!fromOnClose) {
                     try { dlg.close(); } catch (e) {}

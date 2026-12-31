@@ -1,6 +1,10 @@
 'use strict';
 Object.assign(BKHighlight, {
         // ─── 数据 CRUD ────────────────────────────────────────────
+        _touchHighlight: function (h) {
+            h.updatedAt = window.BK && window.BK.SyncData ? window.BK.SyncData.nextChangeTime(h) : Date.now();
+        },
+
         addHighlight: function (color, underline) {
             var range = this._pendingRange;
             if (!range) return null;
@@ -52,6 +56,7 @@ Object.assign(BKHighlight, {
             if (!h) return;
             if (changes.color     !== undefined) h.color     = changes.color;
             if (changes.underline !== undefined) h.underline = changes.underline;
+            this._touchHighlight(h);
             var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
                 if (self.getPageKey() === pageKey) self.restoreHighlights(true);
@@ -62,9 +67,11 @@ Object.assign(BKHighlight, {
         },
 
         removeHighlight: function (id) {
+            var removed = this.highlights.find(function (h) { return h.id === id && !h._paired; });
             this.highlights = this.highlights.filter(function (h) { return h.id !== id; });
             var self = this, pageKey = this.getPageKey();
             this.saveHighlights().then(function () {
+                if (removed && window.BK && window.BK.SyncData) window.BK.SyncData.recordHighlightDeletion(pageKey, id, removed);
                 if (self.getPageKey() === pageKey) self.restoreHighlights(true);
                 try { document.dispatchEvent(new CustomEvent('marks-changed')); } catch (e) {}
             }).catch(function () {
@@ -77,6 +84,7 @@ Object.assign(BKHighlight, {
             if (!h) return;
             h.color     = null;
             h.underline = false;
+            this._touchHighlight(h);
             if (!h.note) {
                 this.removeHighlight(id);
                 return;
@@ -94,6 +102,7 @@ Object.assign(BKHighlight, {
             var h = this.highlights.find(function (x) { return x.id === id; });
             if (!h) return;
             h.note = text || '';
+            this._touchHighlight(h);
             if (!h.note && !h.color && !h.underline) {
                 this.removeHighlight(id);
                 return;
@@ -114,7 +123,7 @@ Object.assign(BKHighlight, {
         clearAllHighlightsForce: function () {
             this.highlights = [];
             this.clearAllMarks();
-            return BKStorage.clear();
+            return BKStorage.getAllPages().then(function (pages) { return BKStorage.clear(pages); });
         },
 
 });

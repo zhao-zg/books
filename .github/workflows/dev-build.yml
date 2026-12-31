@@ -17,12 +17,12 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: dev-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  # 所有分支共用同一组滚动产物；两个通道分别串行，推送热更不打断安装包。
   dev-web:
+    concurrency:
+      group: dev-site-publish
+      cancel-in-progress: false
     name: 热更开发版（dev-site）
     if: ${{ github.event_name == 'push' || inputs.mode != 'apk' }}
     runs-on: ubuntu-latest
@@ -107,6 +107,10 @@ jobs:
             --run-number "${{ github.run_number }}" \
             --commit "${GITHUB_SHA:0:8}" \
             --stage-dir devsite
+      - name: 防止旧任务覆盖开发版热更
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/check_dev_publish.py web
       - name: 发布到 dev-site 分支
         uses: peaceiris/actions-gh-pages@v3
         with:
@@ -119,6 +123,9 @@ jobs:
           commit_message: '开发版热更 ${{ github.run_number }} (${{ github.sha }})'
 
   dev-apk:
+    concurrency:
+      group: dev-apk-publish
+      cancel-in-progress: false
     name: 安装包开发版（dev 预发布）
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'web' }}
     # 被调用的可复用工作流声明了 contents/deployments/actions: write，

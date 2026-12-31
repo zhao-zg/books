@@ -238,6 +238,11 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
   function saveReadingPosition(bookId, page) {
     if (!bookId || !page) return;
     try {
+      var sync = win.BK && win.BK.SyncData;
+      if (sync && sync.saveReadingPosition && _pdfCurrentBookId === bookId) {
+        sync.saveReadingPosition(bookId, 'bk_pdf_pos:' + bookId, String(page));
+        return;
+      }
       localStorage.setItem('bk_pdf_pos:' + bookId, String(page));
     } catch (e) {}
   }
@@ -357,16 +362,15 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
    */
   function addBookmark(bookId, page, title) {
     if (!bookId || !page) return;
-    if (!_pdfBookmarks[bookId]) _pdfBookmarks[bookId] = [];
     // 避免重复
-    var existing = _pdfBookmarks[bookId];
+    var existing = getBookmarks(bookId);
     for (var i = 0; i < existing.length; i++) {
       if (existing[i].page === page) return;
     }
     existing.push({
       page: page,
       title: title || ('第 ' + page + ' 页'),
-      timestamp: Date.now()
+      timestamp: _afterDeletion(bookId, 'pdfBookmarks', page)
     });
     _saveBookmarksToStorage(bookId);
   }
@@ -379,11 +383,22 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
     var arr = _pdfBookmarks[bookId];
     for (var i = arr.length - 1; i >= 0; i--) {
       if (arr[i].page === page) {
-        arr.splice(i, 1);
-        break;
+        var removed = arr.splice(i, 1)[0];
+        if (_saveBookmarksToStorage(bookId) && win.BK && win.BK.SyncData) {
+          win.BK.SyncData.recordDeletion(bookId, 'pdfBookmarks', page, removed);
+        }
+        return;
       }
     }
-    _saveBookmarksToStorage(bookId);
+  }
+
+  // 撤销或重新添加同页书签时，更新必须晚于本机已知的删除（含同毫秒操作）。
+  function _afterDeletion(bookId, type, id) {
+    try {
+      var deleted = win.BK && win.BK.SyncData && win.BK.SyncData.mergeTombstones(bookId)[type];
+      if (deleted && deleted[id]) return Math.max(Date.now(), deleted[id] + 1);
+    } catch (e) {}
+    return Date.now();
   }
 
   /**
@@ -409,7 +424,7 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
       if (arr[i].page === page) {
         var trimmed = (title || '').trim();
         arr[i].title = trimmed || ('第 ' + page + ' 页');
-        arr[i].timestamp = Date.now();
+        arr[i].timestamp = win.BK && win.BK.SyncData ? win.BK.SyncData.nextChangeTime(arr[i]) : Date.now();
         _saveBookmarksToStorage(bookId);
         return true;
       }
@@ -433,7 +448,8 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
   function _saveBookmarksToStorage(bookId) {
     try {
       localStorage.setItem('bk_pdf_bm:' + bookId, JSON.stringify(_pdfBookmarks[bookId] || []));
-    } catch (e) {}
+      return true;
+    } catch (e) { return false; }
   }
 
   // ==================== 页码标签 ====================
@@ -461,10 +477,9 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
 
   function addHighlight(bookId, highlight) {
     if (!bookId || !highlight) return;
-    if (!_pdfHighlights[bookId]) _pdfHighlights[bookId] = [];
     highlight.id = 'hl_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
     highlight.timestamp = Date.now();
-    _pdfHighlights[bookId].push(highlight);
+    getHighlights(bookId).push(highlight);
     _saveHighlightsToStorage(bookId);
     return highlight.id;
   }
@@ -473,9 +488,13 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
     if (!bookId || !hlId || !_pdfHighlights[bookId]) return;
     var arr = _pdfHighlights[bookId];
     for (var i = arr.length - 1; i >= 0; i--) {
-      if (arr[i].id === hlId) { arr.splice(i, 1); break; }
+      if (arr[i].id !== hlId) continue;
+      var removed = arr.splice(i, 1)[0];
+      if (_saveHighlightsToStorage(bookId) && win.BK && win.BK.SyncData) {
+        win.BK.SyncData.recordDeletion(bookId, 'pdfHighlights', hlId, removed);
+      }
+      return;
     }
-    _saveHighlightsToStorage(bookId);
   }
 
   /**
@@ -484,11 +503,11 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
    */
   function restoreHighlight(bookId, hl) {
     if (!bookId || !hl || !hl.id || !hl.page || !hl.rects || !hl.color) return false;
-    if (!_pdfHighlights[bookId]) _pdfHighlights[bookId] = [];
-    var arr = _pdfHighlights[bookId];
+    var arr = getHighlights(bookId);
     for (var i = 0; i < arr.length; i++) {
       if (arr[i].id === hl.id) return false; // 已存在，不重复
     }
+    hl.updatedAt = _afterDeletion(bookId, 'pdfHighlights', hl.id);
     arr.push(hl);
     _saveHighlightsToStorage(bookId);
     return true;
@@ -503,6 +522,7 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
     for (var i = 0; i < arr.length; i++) {
       if (arr[i].id === hlId) {
         arr[i].note = note || '';
+        arr[i].updatedAt = win.BK && win.BK.SyncData ? win.BK.SyncData.nextChangeTime(arr[i]) : Date.now();
         _saveHighlightsToStorage(bookId);
         return true;
       }
@@ -532,7 +552,8 @@ var PRERENDER_ADJACENT = 3;   // 预渲染相邻页数（前后各 3 页），�
   function _saveHighlightsToStorage(bookId) {
     try {
       localStorage.setItem('bk_pdf_hl:' + bookId, JSON.stringify(_pdfHighlights[bookId] || []));
-    } catch (e) {}
+      return true;
+    } catch (e) { return false; }
   }
 
   // ==================== 抽屉互斥工具 ====================

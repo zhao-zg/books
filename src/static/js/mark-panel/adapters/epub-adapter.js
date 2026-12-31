@@ -780,16 +780,21 @@
 
             remove: function (id) {
                 if (!win.BKStorage) return Promise.resolve();
-                return win.BKStorage.getAllPages().then(function (pages) {
+                var currentBookId = _getCurrentBookId();
+                return win.BKStorage.getAllPages(true).then(function (pages) {
                     var promises = [];
                     (pages || []).forEach(function (page) {
-                        var changed = false;
+                        // 标记 ID 可能在其他书中重复，删除范围与列表保持一致。
+                        if (currentBookId && page.key.indexOf('/' + currentBookId + '/') !== 0) return;
+                        var removed;
                         var remaining = (page.highlights || []).filter(function (hl) {
-                            if (hl.id === id) { changed = true; return false; }
+                            if (hl.id === id) { removed = hl; return false; }
                             return true;
                         });
-                        if (changed) {
-                            promises.push(win.BKStorage.setPage(page.key, remaining));
+                        if (removed) {
+                            promises.push(win.BKStorage.setPage(page.key, remaining, true).then(function () {
+                                if (win.BK.SyncData) win.BK.SyncData.recordHighlightDeletion(page.key, id, removed);
+                            }));
                         }
                     });
                     return Promise.all(promises);

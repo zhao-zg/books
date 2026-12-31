@@ -40,10 +40,8 @@
             _store = {
                 getItem: function (key) {
                     return Promise.resolve().then(function () {
-                        try {
-                            var all = JSON.parse(localStorage.getItem('bk_highlights') || '{}');
-                            return all[key] || null;
-                        } catch (e) { return null; }
+                        var all = JSON.parse(localStorage.getItem('bk_highlights') || '{}');
+                        return all[key] || null;
                     });
                 },
                 setItem: function (key, val) {
@@ -55,17 +53,22 @@
                 },
                 clear: function () {
                     return Promise.resolve().then(function () {
-                        try { localStorage.removeItem('bk_highlights'); } catch (e) {}
+                        localStorage.removeItem('bk_highlights');
                     });
                 }
             };
             return Promise.resolve();
         }
 
-        function getPage(pathname) {
+        function getPage(pathname, strict) {
+            if (!_store) init();
             return _store.getItem(pathname).then(function (arr) {
+                if (strict && arr != null && !Array.isArray(arr)) throw new Error('划线数据格式错误');
                 return Array.isArray(arr) ? arr : [];
-            }).catch(function () { return []; });
+            }).catch(function (e) {
+                if (strict) throw e;
+                return [];
+            });
         }
 
         function setPage(pathname, arr, rejectOnFailure) {
@@ -75,36 +78,45 @@
             });
         }
 
-        function clear() {
-            return _store ? _store.clear().catch(function (e) {
+        function clear(removedPages) {
+            return _store ? _store.clear().then(function () {
+                if (!removedPages || !window.BK || !window.BK.SyncData) return;
+                removedPages.forEach(function (page) {
+                    page.highlights.forEach(function (hl) {
+                        window.BK.SyncData.recordHighlightDeletion(page.key, hl.id, hl);
+                    });
+                });
+            }).catch(function (e) {
                 console.error('[划线] 清除失败:', e);
             }) : Promise.resolve();
         }
 
         /** 获取所有存储键（供笔记汇总遍历使用） */
-        function getAllKeys() {
-            if (!_store) return Promise.resolve([]);
-            if (_store.keys) return _store.keys().catch(function () { return []; });
+        function getAllKeys(strict) {
+            if (!_store) init();
+            if (_store.keys) return _store.keys().catch(function (e) {
+                if (strict) throw e;
+                return [];
+            });
             // localStorage 降级
             return Promise.resolve().then(function () {
                 try {
                     return Object.keys(JSON.parse(localStorage.getItem('bk_highlights') || '{}'));
-                } catch (e) { return []; }
+                } catch (e) {
+                    if (strict) throw e;
+                    return [];
+                }
             });
         }
 
         /** 获取所有页的划线数据（供笔记汇总使用） */
-        function getAllPages() {
-            return getAllKeys().then(function (keys) {
-                var pages = [];
-                var promises = keys.map(function (key) {
-                    return _store.getItem(key).then(function (arr) {
-                        if (Array.isArray(arr) && arr.length) {
-                            pages.push({ key: key, highlights: arr });
-                        }
-                    }).catch(function () {});
-                });
-                return Promise.all(promises).then(function () { return pages; });
+        function getAllPages(strict) {
+            return getAllKeys(strict).then(function (keys) {
+                return Promise.all(keys.map(function (key) {
+                    return getPage(key, strict).then(function (arr) {
+                        return arr.length ? { key: key, highlights: arr } : null;
+                    });
+                })).then(function (pages) { return pages.filter(Boolean); });
             });
         }
 

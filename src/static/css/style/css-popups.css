@@ -22,6 +22,14 @@
     touch-action: auto;
 }
 .bk-dialog-mask.show .bk-dialog { transform: scale(1); }
+/* 更新弹框动态追加开发区，整框可滚动，保留更新日志的内部滚动。 */
+[id^="hotDialog"] > .bk-dialog, .hot-mask > .hot-dialog {
+    max-height: 80vh; max-height: min(80vh, 100%);
+    overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+[id^="hotDialog"] > .bk-dialog > * { flex-shrink: 0; }
+.bk-dialog > .bk-dialog-title.hot-dev-tap-target, .hot-dialog > .hot-title.hot-dev-tap-target { padding-inline: 38px; }
+.hot-dev-zone .hot-dev-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .bk-dialog-title {
     font-size: var(--text-lg); font-weight: 600;
     color: var(--heading, #111);

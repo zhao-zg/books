@@ -121,6 +121,7 @@
             var r = state.lastResult;
             var t = formatSyncTime(state.lastSyncTs);
             var counts = '拉取 ' + (r.pulled || 0) + ' · 推送 ' + (r.pushed || 0);
+            if (r.skipped) counts += ' · 跳过 ' + r.skipped + '（缺少原书时请先导入完整包）';
             return '上次同步 ' + t + '，' + counts;
         }
         return '尚未同步过';
@@ -266,7 +267,7 @@
         try {
             if (win.WebDavManager && typeof win.WebDavManager.getAllConfigs === 'function') {
                 configs = win.WebDavManager.getAllConfigs() || [];
-                activeCfg = win.WebDavManager.getActiveConfig ? win.WebDavManager.getActiveConfig() : null;
+                activeCfg = _getActiveWebdavConfig();
             }
         } catch (e) { /* 配置读取失败 → 空列表 */ }
 
@@ -290,12 +291,12 @@
             return;
         }
 
-        var options = '';
+        var options = '<option value="">不启用同步</option>';
         for (var i = 0; i < configs.length; i++) {
             var c = configs[i];
             var label = c.name || c.url;
             var sel = (c.id === activeId) ? ' selected' : '';
-            options += '<option value="' + _esc(c.id) + '"' + sel + '>' + _esc(label) + '</option>';
+            options += '<option value="' + _esc(c.id).replace(/"/g, '&quot;') + '"' + sel + '>' + _esc(label) + '</option>';
         }
 
         // 删除入口：仅对非预置的激活配置显示（过滤后这里都是私人配置）
@@ -307,7 +308,7 @@
             '<div class="dsc-row">' +
             '  <div class="dsc-row-main">' +
             '    <div class="dsc-row-title">同步服务器</div>' +
-            '    <div class="dsc-row-desc">仅私人 WebDAV 可同步，公共书库不可作为同步目标</div>' +
+            '    <div class="dsc-row-desc">选中后，退出阅读时自动同步阅读数据，不上传书籍正文。请在所有设备上使用新版。</div>' +
             '  </div>' +
             '  <button class="dsc-btn" id="dscWebdavAddBtn">添加</button>' +
             '</div>' +
@@ -321,13 +322,13 @@
         var select = holder.querySelector('#dscWebdavSelect');
         if (select) select.onchange = function (e) {
             try {
-                if (win.WebDavManager && win.WebDavManager.setActiveConfig) {
-                    win.WebDavManager.setActiveConfig(e.target.value);
-                    _toast('已切换同步服务器');
-                    _refreshSyncState();
+                if (win.WebDavManager && win.WebDavManager.setSyncConfig) {
+                    win.WebDavManager.setSyncConfig(e.target.value);
+                    _toast(e.target.value ? '已切换同步服务器' : '已停用同步');
                     _renderWebdavConfig();
+                    _refreshSyncState();
                 }
-            } catch (err) { _toast('切换失败：' + (err.message || err)); }
+            } catch (err) { _renderWebdavConfig(); _toast('切换失败：' + (err.message || err)); }
         };
         var delBtn = holder.querySelector('#dscWebdavDelBtn');
         if (delBtn) delBtn.onclick = function () { _confirmDeleteActiveConfig(); };
@@ -368,7 +369,7 @@
             '    <div class="bk-wdu-section">' +
             '      <div class="bk-wdu-label">起始目录（可选）</div>' +
             '      <input class="bk-field" id="dscAddPath" placeholder="/（根目录）" />' +
-            '      <div class="bk-wdu-hint">仅私人服务器可作同步目标，公共书库预设不可选</div>' +
+            '      <div class="bk-wdu-hint">保存后启用退书自动同步。请使用自己的 HTTPS WebDAV，勿填写公共书库。</div>' +
             '    </div>' +
             '  </div>' +
             '  <div class="bk-wdu-footer">' +
@@ -386,7 +387,7 @@
         for (var i = 0; i < closeBtns.length; i++) closeBtns[i].onclick = closeDlg;
 
         var saveBtn = el.querySelector('[data-action="dsc-add-save"]');
-        if (saveBtn) saveBtn.onclick = function () {
+        if (saveBtn) saveBtn.onclick = async function () {
             var url = _safeInput(el, '#dscAddUrl');
             if (!url) { _toast('请填写 WebDAV 地址'); return; }
             var cfg = buildServerConfig(
@@ -396,21 +397,22 @@
                 _safeInput(el, '#dscAddPass'),
                 _safeInput(el, '#dscAddPath')
             );
-            if (!win.WebDavManager || !win.WebDavManager.saveConfig) {
+            if (!win.WebDavManager || !win.WebDavManager.saveSyncConfig || !win.STMNSyncDav) {
                 _toast('配置服务未就绪');
                 return;
             }
             try {
-                var saved = win.WebDavManager.saveConfig(cfg);
-                // 保存后置为激活，便于直接同步
-                if (win.WebDavManager.setActiveConfig) {
-                    win.WebDavManager.setActiveConfig(saved.id || saved.url);
-                }
+                // 密码首尾空格可能是凭据的一部分，不能随其他输入字段一起 trim。
+                cfg.password = el.querySelector('#dscAddPass').value;
+                win.STMNSyncDav.validate(cfg, cfg.startPath || '');
+                _setBtnBusy(saveBtn, true, '保存中…');
+                await win.WebDavManager.saveSyncConfig(cfg);
             } catch (err) {
+                _setBtnBusy(saveBtn, false);
                 _toast('保存失败：' + (err && err.message ? err.message : err));
                 return;
             }
-            closeDlg();
+            if (el.isConnected) closeDlg();
             _toast('已保存同步服务器');
             _renderWebdavConfig();
             _refreshSyncState();
@@ -450,7 +452,7 @@
     /** 删除当前激活的服务器配置（预置不可删；win.BK.openDialog 确认弹窗，禁用原生 confirm） */
     function _confirmDeleteActiveConfig() {
         var active = null;
-        try { active = win.WebDavManager.getActiveConfig ? win.WebDavManager.getActiveConfig() : null; } catch (e) { /* ignore */ }
+        active = _getActiveWebdavConfig();
         if (!active) { _toast('未选中服务器'); return; }
         if (active.preset) { _toast('预置服务器不可删除'); return; }
         if (!win.BK || !win.BK.openDialog) { _toast('弹窗组件未就绪'); return; }
@@ -627,14 +629,16 @@
             _toast('同步失败：' + (err && err.message ? err.message : err));
         }).finally(function () {
             if (btn) _setBtnBusy(btn, false);
+            _renderSyncState(T.getSyncState ? T.getSyncState() : null, !!_getActiveWebdavConfig());
         });
     }
 
     /** 读激活 WebDAV 配置（未配置返回 null） */
     function _getActiveWebdavConfig() {
         try {
-            if (win.WebDavManager && typeof win.WebDavManager.getActiveConfig === 'function') {
-                return win.WebDavManager.getActiveConfig() || null;
+            if (win.WebDavManager && typeof win.WebDavManager.getSyncConfig === 'function') {
+                var cfg = win.WebDavManager.getSyncConfig();
+                return isSyncServer(cfg) ? cfg : null;
             }
         } catch (e) { /* ignore */ }
         return null;
@@ -659,11 +663,6 @@
         _unsubscribeSyncState();
         _unsubSyncState = T.onSyncStateChange(function (st) {
             _renderSyncState(st, !!_getActiveWebdavConfig());
-            // 同步结束（running false）时刷新「立即同步」按钮
-            if (!st.running) {
-                var btn = panelEl && panelEl.querySelector('[data-action="sync-now"]');
-                if (btn) _setBtnBusy(btn, false);
-            }
         });
     }
 
@@ -678,6 +677,11 @@
         var el = panelEl && panelEl.querySelector('#dscSyncState');
         if (!el) return;
         el.textContent = syncStateText(state, hasConfig);
+        var busy = !!(state && state.running);
+        panelEl.querySelector('[data-action="sync-now"]').disabled = busy || !hasConfig;
+        panelEl.querySelectorAll('#dscWebdavConfig button, #dscWebdavConfig select').forEach(function (item) {
+            item.disabled = busy;
+        });
     }
 
     // ── 区块 4：局域网 ────────────────────────────────────────────────

@@ -358,6 +358,7 @@
     <script src="vendor/jsqr.min.js" defer></script>
     <script src="js/sync/lan-sync-webrtc.js" defer></script>
     <script src="js/sync/lan-sync-webrtc-ui.js" defer></script>
+    <script src="js/shared/sync/dav.js" defer></script>
     <script src="js/sync/sync-webdav.js" defer></script>
     <script src="js/sync/sync-webdav-trigger.js" defer></script>
     <script src="js/export/export-pdf-annotated.js" defer></script>
@@ -467,7 +468,7 @@
         './js/import-manager/import-markdown.js','./js/import-manager/import-pdf.js','./js/import-manager/import-storage.js',
         './js/import-manager/import-zip.js',
         './js/import-manager/import-orchestrator.js',
-        './js/sync/webdav-config.js',
+        './js/sync/webdav-config.js','./js/shared/sync/dav.js',
         './js/webdav-manager.js',
         './js/webdav-upload.js',
         './js/open-file-handler.js',
@@ -711,8 +712,6 @@
             console.log('[页面记忆] isApp=true hasRestored=' + hasRestored + ' curHash="' + curHash + '" curHashIsMain=' + curHashIsMain);
             if(hasRestored||!curHashIsMain){
                 sessionStorage.setItem('bk_has_restored','true');
-                console.log('[页面记忆] 已恢复或当前非主页，直接 initHomePage');
-                if(window.BKNavStack)window.BKNavStack.initHomePage();
                 return;
             }
             var lastPage=localStorage.getItem('bk_last_page');
@@ -748,17 +747,14 @@
                         }
                         sessionStorage.setItem('bk_has_restored','true');
                         sessionStorage.setItem('bk_restore_scroll','true');
-                        if(window.BK&&window.BK.backStack&&window.BK.backStack.skipNext)window.BK.backStack.skipNext();
                         console.log('[页面记忆] 恢复至 lastHash="' + lastHash + '"');
-                        window.location.hash=lastHash;
-                        if(window.BKNavStack)window.BKNavStack.initHomePage();
+                        // 路由器启动时统一补齐阅读页的返回落点，不异步触发 popstate。
+                        window.history.replaceState(null,'',lastHash);
                         return;
                     }
                 }
             }
             sessionStorage.setItem('bk_has_restored','true');
-            console.log('[页面记忆] 无历史页或已在主页，initHomePage');
-            if(window.BKNavStack)window.BKNavStack.initHomePage();
         }catch(e){console.error('[页面记忆]',e);}
     })();
 
