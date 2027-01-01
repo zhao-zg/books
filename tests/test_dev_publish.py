@@ -72,7 +72,19 @@ class DevPublishTests(unittest.TestCase):
         android = yaml.safe_load((ROOT / apk['uses']).read_bytes())
         # PyYAML 的 YAML 1.1 解析器将 on 识别为 True。
         triggers = android.get('on', android.get(True))
-        self.assertNotIn('dev_build', (triggers['workflow_dispatch'] or {}).get('inputs', {}))
+        self.assertEqual(set(dev.get('on', dev.get(True))), {'workflow_dispatch'})
+        for job, mode in ((web, 'web'), (apk, 'apk')):
+            self.assertIn("github.ref_type == 'branch'", job['if'])
+            self.assertIn("inputs.mode == 'both'", job['if'])
+            self.assertIn("inputs.mode == '%s'" % mode, job['if'])
+        self.assertEqual(set(triggers), {'push', 'workflow_call'})
+        self.assertEqual(triggers['push'], {'tags': ['v[0-9]+.[0-9]+.[0-9]+']})
+        site = android['jobs']['deploy-site']
+        self.assertEqual(site['needs'], 'build')
+        self.assertIn('!inputs.dev_build', site['if'])
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", site['if'])
+        deploy = yaml.safe_load((ROOT / site['uses']).read_bytes())
+        self.assertEqual(set(deploy.get('on', deploy.get(True))), {'workflow_call'})
         steps = android['jobs']['build']['steps']
         for step in steps:
             if 'refs/tags/' in step.get('if', ''):

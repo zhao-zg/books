@@ -34,13 +34,15 @@ AIGC:
 # .github/ — CI/CD 与发布
 
 ## OVERVIEW
-4 个 GitHub Actions workflow + 发布流程文档 + 代码规范文件。
+
+普通分支推送不发布。开发版仅通过 `dev-build.bat` 或手动运行 `dev-build.yml` 发布（`web` 热更、`apk` 安装包、`both` 两者）。正式版仅通过 `release.bat` 推送版本标签，签名 APK 发布成功后再部署同一提交的站点与热更。
+5 个 GitHub Actions workflow + 发布流程文档 + 代码规范文件。
 
 ## WORKFLOWS
 | 文件 | 触发 | 职责 |
 |------|------|------|
 | `android-release-offline.yml` | push tag `v*` | 主发布：生成网站 → 混淆 app-update 子文件 → 构建签名 APK → GitHub Release |
-| `deploy.yml` | push main | 部署静态网站到 Cloudflare Pages |
+| `deploy.yml` | 正式 Release 成功后调用 | 部署静态网站到 Cloudflare Pages |
 | `auto-download.yml` | 定时/手动 | 自动下载 resource 文件 |
 | `test-cloudflare.yml` | 手动 | 测试 Cloudflare Pages 构建 |
 

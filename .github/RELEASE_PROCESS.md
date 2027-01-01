@@ -57,7 +57,7 @@ AIGC:
 # - 根据版本号与最近 APK tag 判定热更/包更
 # - 校验并提交当前版本号（app_config.json）与 changelog
 # - 推送分支，并创建、推送 tag vX.Y.Z（热更也会打 tag，由 CI 构建同名 APK 供跨基础线/新装用户包更）
-# - 分支推送触发 deploy.yml 构建并发布站点（含 output/hot/），tag 触发 Android CI 构建签名 APK
+# - 分支推送不发布；tag 触发签名 APK 发布，成功后调用 deploy.yml 部署同一版本站点（含 output/hot/）
 
 # 也可单独递增版本号（供分步/脚本使用，之后在 release.bat 中选 3 发布当前版本）：
 # python scripts/bump_version.py hot   # 热更：第三段 +1
@@ -150,7 +150,7 @@ npm run android:dev
 
 # 2. 提交版本文件与 changelog 并推送分支（自动判定热更/包更）
 # 热更与包更都会创建并推送 tag vX.Y.Z：
-# 分支推送触发 deploy.yml 构建并发布站点热更清单
+# 普通分支推送不发布，正式 Release 成功后才部署站点热更清单
 # tag 触发 CI 构建同名 APK（热更版本供跨基础线/新装用户一步包更到最新）
 
 # 3. 等待 GitHub Actions 完成
@@ -221,7 +221,7 @@ A: 解压 APK 查看 `assets/output/js/app-update/` 目录下的 JS 文件，应
 
 开发通道不依赖正式 tag / 版本号提升，产物与正式通道完全隔离：
 
-- **热更开发版**：push 到默认分支时 `dev-build.yml` 自动构建，发布到 `dev-site` 分支（`raw.githubusercontent.com/<owner>/<repo>/dev-site/hot/release.json`，并自动回退 `config.yaml` 里的 `github_mirrors` 前缀）。版本格式 `X.Y.(1000+run_number)-dev.<run>.<sha8>`。
+- **热更开发版**：手动运行 `dev-build.yml`（`web` 或 `both`）时构建，发布到 `dev-site` 分支（`raw.githubusercontent.com/<owner>/<repo>/dev-site/hot/release.json`，并自动回退 `config.yaml` 里的 `github_mirrors` 前缀）。版本格式 `X.Y.(1000+run_number)-dev.<run>.<sha8>`。
 - **安装包开发版**：在 GitHub Actions 手动运行 `开发版构建（热更 / 包更）`，`mode` 选 `both` 或 `apk`；它会复用现有 Android 构建工作流（`dev_build: true`），把 `<App>-dev.apk` 与 `dev-apk.json` 覆盖上传到名为 `dev` 的预发布（不是正式 Release，`releases/latest` 不受影响）。
 - **本地触发脚本**：项目根目录 `dev-build.bat`（等价于 `python scripts/dev_build.py`）——交互选择 `both / apk / web`，经 GitHub CLI（`gh`）触发 `dev-build.yml`（需先 `gh auth login`，并把改动提交推送到远端；CI 构建的是远端分支内容）。支持 `--mode apk`、`--wait`（等待构建结束）、`--download`（下载 `dev` 预发布的 `<App>-dev.apk` 与 `dev-apk.json` 到项目根目录）、`--dry-run`（只打印命令）。
 - **App 内入口**：打开「检查更新」弹框后，**连续点击弹框顶部标题文字 10 下**（每下间隔 ≤ 800ms），弹框底部出现「开发者选项（GitHub 开发版）」：可「更新热更开发版」「更新安装包开发版」（仅 APK）「恢复正式版」；再次连点 10 下或点「隐藏开发选项」可收起。解锁状态保存在本机 `hot_dev_unlocked`。

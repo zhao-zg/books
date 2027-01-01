@@ -1,25 +1,8 @@
 name: 构建并部署到 Cloudflare Pages 和 GitHub Pages
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'resource/ysz/**'
-      - 'resource/books/**'
-      - 'process_ysz_books.py'
-      - 'ysz_to_md.py'
-      - 'src/**'
-      - 'scripts/**'
-      - 'functions/**'
-      - 'main.py'
-      - 'config.yaml'
-      - 'config.json'
-      - 'app_config.json'
-      - 'changelog.json'
-      - 'requirements.txt'
-      - '.github/workflows/deploy.yml'
-  workflow_dispatch:
+  # 仅供正式 Release 成功后调用，检出同一标签提交。
+  workflow_call:
 
 # 同一时刻只允许一个部署实例运行，新的会取消旧的，避免 gh-pages 推送冲突
 concurrency:
@@ -245,7 +228,7 @@ jobs:
             RELEASE_INFO=$(curl -sf \
               -H "Authorization: token $GH_TOKEN" \
               -H "Accept: application/vnd.github.v3+json" \
-              "https://api.github.com/repos/${{ github.repository }}/releases/latest" 2>/dev/null || echo "{}")
+              "https://api.github.com/repos/${{ github.repository }}/releases/tags/${GITHUB_REF_NAME}" 2>/dev/null || echo "{}")
             
             if [ "$RELEASE_INFO" != "{}" ] && [ -n "$RELEASE_INFO" ]; then
               echo "✅ GitHub API 请求成功（第 $attempt 次）"

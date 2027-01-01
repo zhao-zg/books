@@ -3,9 +3,8 @@ name: 构建离线版APK
 on:
   push:
     tags:
-      - 'v*.*.*'
-  # 独立运行仅用于正式构建；开发包统一从 dev-build.yml 调用，共用同一 run_number。
-  workflow_dispatch:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  # 开发包仅由手动开发版工作流调用。
   workflow_call:
     inputs:
       dev_build:
@@ -20,6 +19,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ inputs.dev_build || (github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     
     steps:
@@ -981,18 +981,9 @@ jobs:
           - 要求：安卓 5.1 或更高版本（API 22+）
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    
-    - name: 触发网站重新部署（包含 APK）
-      if: ${{ !inputs.dev_build && startsWith(github.ref, 'refs/tags/v') }}
-      run: |
-        echo "🔄 触发 deploy.yml 重新部署（APK 已上传到 Release）..."
-        
-        # 触发 workflow_dispatch
-        # concurrency 已配置 cancel-in-progress: true，即使与 push 触发的实例并发也不会冲突
-        curl -X POST \
-          -H "Accept: application/vnd.github.v3+json" \
-          -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-          "https://api.github.com/repos/${{ github.repository }}/actions/workflows/deploy.yml/dispatches" \
-          -d '{"ref":"main"}'
-        
-        echo "✓ 已触发网站重新部署"
+
+  deploy-site:
+    needs: build
+    if: ${{ !inputs.dev_build && github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v') }}
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit

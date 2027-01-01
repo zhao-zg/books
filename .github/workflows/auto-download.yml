@@ -88,7 +88,7 @@ jobs:
         run: |
           if [ "${{ steps.check_changes.outputs.has_changes }}" == "true" ]; then
             echo "✅ 成功下载并提交新资源"
-            echo "ℹ️ 新资源已提交，部署将由 deploy.yml 自动触发"
+            echo "ℹ️ 新资源已提交，等待手动发布开发版或正式版"
             echo "📱 APK 打包需手动打版本 tag 触发"
           else
             echo "ℹ️ 没有新资源需要更新"

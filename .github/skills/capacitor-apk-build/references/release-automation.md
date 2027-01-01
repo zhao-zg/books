@@ -21,7 +21,7 @@
 - 当前基础包大于 tag 但 `Z != 0`、版本回退或没有可用 tag：报错退出，重新运行 `release.bat` 选 2 包更，或先用 `scripts/bump_version.py apk` 调整版本。
 - 无 tag 时按首次发布处理（包更）。
 
-热更与包更都会推送分支并创建/推送 tag：分支推送由 `deploy.yml` 自动构建并发布 `output/hot/`；tag 触发 Android workflow 构建同名签名 APK。
+普通分支推送不发布。开发版仅通过 `dev-build.bat` 或手动运行 `dev-build.yml` 发布（`web` 热更、`apk` 安装包、`both` 两者）。正式版仅通过 `release.bat` 推送版本标签，签名 APK 发布成功后再部署同一提交的站点与热更。
 
 ## Version Code Calculation
 
@@ -37,14 +37,15 @@ VERSION_CODE=$(python3 scripts/version_code.py "$VERSION")
 ```
 热更：release.bat 选 1（内部调用 bump_version.py hot）→ 提交并推送分支 + tag vX.Y.Z
   ↓
-deploy.yml → Cloudflare Pages + GitHub Pages（含 output/hot/）
 android-release-offline.yml（tag 触发，构建同名 APK 供跨基础线/新装用户包更）
+  ↓
+deploy.yml（workflow_call，含 output/hot/）
 
 包更：release.bat 选 2（内部调用 bump_version.py apk）→ 提交并推送分支 + tag vX.Y.Z
   ↓
 android-release-offline.yml（构建签名 APK，创建 Release）
   ↓
-deploy.yml（workflow_dispatch 或分支推送）
+deploy.yml（workflow_call）
 ```
 
 > AI生成

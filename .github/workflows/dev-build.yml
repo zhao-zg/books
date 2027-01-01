@@ -1,11 +1,6 @@
 name: 开发版构建（热更 / 包更）
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
   workflow_dispatch:
     inputs:
       mode:
@@ -18,13 +13,13 @@ permissions:
   contents: write
 
 jobs:
-  # 所有分支共用同一组滚动产物；两个通道分别串行，推送热更不打断安装包。
+  # 所有分支共用同一组滚动产物；两个通道分别串行，手动热更不打断安装包。
   dev-web:
     concurrency:
       group: dev-site-publish
       cancel-in-progress: false
     name: 热更开发版（dev-site）
-    if: ${{ github.event_name == 'push' || inputs.mode != 'apk' }}
+    if: ${{ github.ref_type == 'branch' && (inputs.mode == 'both' || inputs.mode == 'web') }}
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -112,7 +107,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/check_dev_publish.py web
       - name: 发布到 dev-site 分支
-        uses: peaceiris/actions-gh-pages@v3
+        uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./devsite
@@ -127,7 +122,7 @@ jobs:
       group: dev-apk-publish
       cancel-in-progress: false
     name: 安装包开发版（dev 预发布）
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'web' }}
+    if: ${{ github.ref_type == 'branch' && (inputs.mode == 'both' || inputs.mode == 'apk') }}
     # 被调用的可复用工作流声明了 contents/deployments/actions: write，
     # 调用方必须同时授予这三项，否则整条工作流会在启动前直接 startup_failure
     permissions:

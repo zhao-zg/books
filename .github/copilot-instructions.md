@@ -17,7 +17,7 @@ AIGC:
 
 - **技术栈**：Python 3 生成器 + Jinja2 模板 + Capacitor 6（Android 壳）
 - **构建命令**：`python main.py`（重新生成 `output/` 全部静态文件）
-- **发布**：直接运行 `.\release.bat`，按提示选择 1 热更 / 2 包更 / 3 不改版本号（1/2 由脚本调用 `scripts/bump_version.py` 递增版本；按版本号与最近 APK tag 自动判定热更或包更，均推送分支并创建、推送 tag；分支推送由 deploy.yml 发布站点热更，tag 由 CI 构建同名签名 APK）
+- **发布**：直接运行 `.\release.bat`，按提示选择 1 热更 / 2 包更 / 3 不改版本号（1/2 由脚本调用 `scripts/bump_version.py` 递增版本；按版本号与最近 APK tag 自动判定热更或包更，均推送分支并创建、推送 tag；普通推送不发布，tag 触发签名 APK 发布，成功后调用 deploy.yml 部署同一版本站点）
   见 [.github/RELEASE_PROCESS.md](.github/RELEASE_PROCESS.md)
 
 ## 项目架构
