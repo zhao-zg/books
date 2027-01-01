@@ -773,7 +773,7 @@ function installDialogHost(choice) {
   const opens = [];
   global.CX = {
     openDialog(o) {
-      const rec = { html: o.html || '', clicked: null, mask: null, closed: false };
+      const rec = { html: o.html || '', clicked: null, mask: null, closed: false, progress: [] };
       opens.push(rec);
       const listeners = [];
       let pendingAuto = null;
@@ -816,7 +816,10 @@ function installDialogHost(choice) {
         set innerHTML(v) { rec.html = String(v || ''); },
         addEventListener(type, fn) { if (type === 'click') { listeners.push(fn); scheduleAuto(); } },
         removeEventListener(type, fn) { if (type === 'click') { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); } },
-        querySelector() { return null; },
+        querySelector(selector) {
+          if (selector === '#hotProgressText') return { set textContent(text) { rec.progress.push(text); } };
+          return null;
+        },
         get isConnected() { return !rec.closed; }
       };
       rec.mask = mask;
@@ -899,16 +902,17 @@ test('重新下载（PWA）：先下到暂存桶校验，再切换并清理；�
   global.location = { origin: 'https://example.com', reload() {} };
   const opens = installDialogHost('confirm');
   let untouchedWhileDownloading = false;
+  const origFetch = global.fetch;
   const fetched = installFetchMock(manifestText, html, {
     onFile: () => {
       // 下载阶段正式版本桶必须还是旧内容（写入的是暂存桶）
       untouchedWhileDownloading = store.get('hot-sg-0.6.7')._map.get('https://example.com/index.html') === oldRes;
     }
   });
-  const origFetch = global.fetch;
   try {
     const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
     const I = hot._internal;
+    await I.writeHotMeta({ app: 'sg', activeVersion: '0.6.7' });
     const res = await I.reapplyUpdate('https://example.com/', release, { activeVersion: '0.6.7' });
     assert.strictEqual(res.status, 'restarting');
 
@@ -918,13 +922,13 @@ test('重新下载（PWA）：先下到暂存桶校验，再切换并清理；�
     assert.ok(opens[0].html.includes('预计下载：16 B（1 个文件）'), '预计下载量/文件数应与清单一致');
 
     // 下载阶段写的是独立暂存桶：正式桶在下载时仍是旧内容，暂存桶确实被打开/写入
-    assert.ok(openedCaches.includes('hot-sg-0.6.7-stage'), '下载阶段应使用独立暂存桶');
+    assert.ok(openedCaches.includes('hot-sg-0.6.7-alt'), '下载阶段应使用独立暂存桶');
     assert.ok(untouchedWhileDownloading, '下载期间正式版本桶不应被改动');
 
-    // 全量重新下载（走网络校验），暂存桶在切换后删除，正式桶重建
+    // 全量重新下载后，暂存桶原地生效，避免先删后拷中途失败破坏现有版本。
     assert.ok(fetched.some((f) => f.url.includes('index.html') && f.cache === 'no-cache'));
-    assert.ok(!store.has('hot-sg-0.6.7-stage'), '暂存桶应在切换后删除');
-    const finalMap = store.get('hot-sg-0.6.7')._map;
+    assert.ok(!store.has('hot-sg-0.6.7'), '切换后只清理旧桶');
+    const finalMap = store.get('hot-sg-0.6.7-alt')._map;
     const newRes = finalMap.get('https://example.com/index.html');
     assert.ok(newRes, '新版本桶应包含重新下载的 index.html');
     assert.strictEqual(await newRes.text(), html);
@@ -936,6 +940,8 @@ test('重新下载（PWA）：先下到暂存桶校验，再切换并清理；�
 
     const meta = await I.readHotMeta();
     assert.strictEqual(meta.activeVersion, '0.6.7');
+    assert.strictEqual(meta.activeCache, 'hot-sg-0.6.7-alt');
+    assert.strictEqual((await I.getAdapter().readLocalManifest()).version, '0.6.7');
     assert.strictEqual(meta.pendingVersion, '');
     assert.strictEqual(meta.bootPending, true);
   } finally {
@@ -949,8 +955,8 @@ test('重新下载（PWA）：选“彻底重装”时额外清空全部缓存�
   const store = installTestCaches(['hot-meta', 'hot-sg-0.6.6', 'hot-sg-0.6.7', 'cx-main-0.6.7', 'bk-data-0.6.7']);
   global.location = { origin: 'https://example.com', reload() {} };
   installDialogHost('extra');
-  installFetchMock(manifestText, html);
   const origFetch = global.fetch;
+  installFetchMock(manifestText, html);
   try {
     const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
     global.localStorage.setItem('bk_pwa_version', '0.6.7');
@@ -959,7 +965,7 @@ test('重新下载（PWA）：选“彻底重装”时额外清空全部缓存�
     assert.ok(!store.has('cx-main-0.6.7'), '彻底重装应清掉业务缓存');
     assert.ok(!store.has('bk-data-0.6.7'), '彻底重装应清掉安装包缓存');
     assert.ok(!store.has('hot-sg-0.6.6'));
-    assert.ok(store.has('hot-sg-0.6.7'));
+    assert.ok(store.has('hot-sg-0.6.7-alt'));
     assert.ok(store.has('hot-meta'));
     assert.strictEqual(global.localStorage.getItem('bk_pwa_version'), null);
   } finally {
@@ -975,13 +981,14 @@ test('重新下载（PWA）：下载失败只丢弃暂存桶，当前版本与�
   store.get('hot-sg-0.6.7')._map.set('https://example.com/index.html', new Response(oldHtml, { headers: { 'Content-Type': 'text/html' } }));
   global.location = { origin: 'https://example.com', reload() {} };
   installDialogHost('confirm');
-  installFetchMock(manifestText, '<html>new</html>', { failFile: true });
   const origFetch = global.fetch;
+  const fetched = installFetchMock(manifestText, '<html>new</html>', { failFile: true });
   try {
     const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
     const res = await hot._internal.reapplyUpdate('https://example.com/', release, { activeVersion: '0.6.7' });
     assert.strictEqual(res.status, 'error');
-    assert.ok(!store.has('hot-sg-0.6.7-stage'), '失败的暂存桶应被丢弃');
+    assert.strictEqual(fetched.filter(f => f.url.includes('index.html')).length, 2, '文件下载失败只自动重试一次');
+    assert.ok(!store.has('hot-sg-0.6.7-alt'), '失败的暂存桶应被丢弃');
     assert.ok(store.has('hot-sg-0.6.7'), '当前版本桶不能被删除');
     assert.strictEqual(await store.get('hot-sg-0.6.7')._map.get('https://example.com/index.html').text(), oldHtml);
     assert.ok(store.has('hot-sg-0.6.6'), '失败时旧热更缓存也不应清理');
@@ -998,15 +1005,15 @@ test('重新下载（PWA）：确认框取消则不下载、不动缓存', async
   const store = installTestCaches(['hot-meta', 'hot-sg-0.6.7']);
   global.location = { origin: 'https://example.com', reload() {} };
   installDialogHost('cancel');
-  const fetched = installFetchMock(manifestText, '<html>new</html>');
   const origFetch = global.fetch;
+  const fetched = installFetchMock(manifestText, '<html>new</html>');
   try {
     const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
     const res = await hot._internal.reapplyUpdate('https://example.com/', release, { activeVersion: '0.6.7' });
     assert.strictEqual(res.status, 'cancelled');
     assert.ok(!fetched.some((f) => f.url.includes('index.html')), '取消后不应下载文件');
     assert.ok(store.has('hot-sg-0.6.7'));
-    assert.ok(!store.has('hot-sg-0.6.7-stage'));
+    assert.ok(!store.has('hot-sg-0.6.7-alt'));
   } finally {
     global.fetch = origFetch;
     delete global.CX;
@@ -1209,7 +1216,7 @@ test('手动检查已是最新（PWA）：点“重新下载”走确认并完�
     assert.strictEqual(res.reinstall, true);
     assert.ok(opens.some((o) => /已是最新版本/.test(o.html)), '应弹出已是最新版本弹框');
     assert.ok(opens.some((o) => /data-hot="extra"/.test(o.html)), '应弹出重新下载确认框');
-    assert.ok(fetched.some((f) => f.url.includes('/index.html?v=')), '应实际重新下载文件');
+    assert.ok(fetched.some((f) => f.url.includes('/index.html?v=') && new URL(f.url).searchParams.get('__hot') === '1'), 'PWA 重新下载必须明确标记为热更请求');
     const meta = await hot._internal.readHotMeta();
     assert.strictEqual(meta.activeVersion, '0.6.7');
   } finally {
@@ -1295,7 +1302,8 @@ test('重新下载（PWA）：多文件并发下载不超过并发上限，全�
       current++;
       peak = Math.max(peak, current);
       hits[rel.path] = (hits[rel.path] || 0) + 1;
-      await new Promise((r) => setTimeout(r, 5));
+      // 故意让第一个文件最后完成，验证计数而不是下标。
+      await new Promise((r) => setTimeout(r, rel.path === 'index.html' ? 60 : 5));
       current--;
       done++;
       const buf = Buffer.from(rel.body, 'utf8');
@@ -1312,35 +1320,42 @@ test('重新下载（PWA）：多文件并发下载不超过并发上限，全�
     assert.ok(peak <= 3, `并发不能超过配置上限 3，实际 ${peak}`);
     assert.strictEqual(peak, 3, '应按 3 路并发下载');
     for (const f of files) assert.strictEqual(hits[f.path], 1, `文件应只下载一次: ${f.path}`);
-    const finalMap = store.get('hot-sg-0.6.7')._map;
+    const progress = opens.find(o => o.html.includes('hotProgressBar')).progress;
+    const counts = progress.filter(s => /^正在下载 /.test(s)).map(s => Number(s.match(/下载 (\d+)\//)[1]));
+    assert.deepStrictEqual(counts, [0, 1, 2, 3, 4, 5]);
+    assert.match(progress.at(-2), /校验离线资源 5\/5 · 99%/);
+    assert.match(progress.at(-1), /就绪 · 100%/);
+    const finalMap = store.get('hot-sg-0.6.7-alt')._map;
     for (const f of files) assert.ok(finalMap.has('https://example.com/' + f.path), `新桶应包含 ${f.path}`);
     assert.ok(finalMap.has('https://example.com/hot/manifest.json'));
-    assert.ok(!store.has('hot-sg-0.6.7-stage'));
+    assert.ok(!store.has('hot-sg-0.6.7'));
   } finally {
     global.fetch = origFetch;
     delete global.CX;
   }
 });
 
-test('重新下载（PWA）：切换正式桶写入失败时，丢弃后重试一轮并成功', async () => {
+test('重新下载（PWA）：提交清单写入失败时，保留当前桶，丢弃后重试一轮并成功', async () => {
   const { html, manifestText, release } = pwaFixture();
   const store = installTestCaches(['hot-meta', 'hot-sg-0.6.7']);
   const oldRes = new Response('<html>old</html>', { headers: { 'Content-Type': 'text/html' } });
   store.get('hot-sg-0.6.7')._map.set('https://example.com/index.html', oldRes);
   global.location = { origin: 'https://example.com', reload() {} };
   installDialogHost('confirm');
+  const origFetch = global.fetch;
   const fetched = installFetchMock(manifestText, html);
   let failPutOnce = true;
   const origOpen = global.caches.open;
   global.caches.open = async function (name) {
     const c = await origOpen.call(global.caches, name);
-    if (name === 'hot-sg-0.6.7' && !c.__failWrapped) {
+    if (name === 'hot-sg-0.6.7-alt' && !c.__failWrapped) {
       const origPut = c.put.bind(c);
       c.put = async function (req, res) {
         const key = typeof req === 'string' ? req : req.url;
-        if (failPutOnce && key.includes('index.html')) {
+        if (failPutOnce && key.includes('hot/manifest.json')) {
           failPutOnce = false;
-          throw new Error('模拟写入正式桶失败');
+          assert.strictEqual(store.get('hot-sg-0.6.7')._map.get('https://example.com/index.html'), oldRes);
+          throw new Error('模拟写入暂存清单失败');
         }
         return origPut(req, res);
       };
@@ -1348,19 +1363,19 @@ test('重新下载（PWA）：切换正式桶写入失败时，丢弃后重试�
     }
     return c;
   };
-  const origFetch = global.fetch;
   try {
     const hot = loadModule({ platform: 'web', app: 'sg', version: '0.6.7', baseLine: '0.6' });
+    await hot._internal.writeHotMeta({ app: 'sg', activeVersion: '0.6.7' });
     const res = await hot._internal.reapplyUpdate('https://example.com/', release, { activeVersion: '0.6.7' });
     assert.strictEqual(res.status, 'restarting');
     // 第一轮切换失败 → 丢弃暂存桶 → 第二轮重新下载全部文件并重新提交成功
     assert.strictEqual(fetched.filter((f) => f.url.includes('index.html')).length, 2, '切换失败后应重新下载并重试一次');
-    const finalMap = store.get('hot-sg-0.6.7')._map;
+    const finalMap = store.get('hot-sg-0.6.7-alt')._map;
     const finalRes = finalMap.get('https://example.com/index.html');
     assert.ok(finalRes, '重试后正式桶应包含新文件');
     assert.strictEqual(await finalRes.text(), html);
     assert.ok(finalMap.has('https://example.com/hot/manifest.json'));
-    assert.ok(!store.has('hot-sg-0.6.7-stage'));
+    assert.ok(!store.has('hot-sg-0.6.7'));
     const meta = await hot._internal.readHotMeta();
     assert.strictEqual(meta.activeVersion, '0.6.7');
     assert.strictEqual(meta.pendingVersion, '');
@@ -1401,6 +1416,7 @@ test('弹框 DOM 交互（jsdom）：三按钮点击解析、遮罩关闭与进�
     const pmask = dom.window.document.querySelector('.hot-mask');
     assert.ok(pmask && pmask.textContent.includes('正在下载 1/2 · 50%'));
     assert.strictEqual(pmask.querySelector('#hotProgressBar').style.width, '50%');
+    assert.strictEqual(pmask.querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '50');
     let cancelled = false;
     progress.onCancel(() => { cancelled = true; });
     pmask.querySelector('button[data-hot="cancel"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -1831,7 +1847,7 @@ test('新基础包首启检查（原生）：同一基础线再次启动且自�
   }
 });
 
-test('新基础包首启检查：PWA 不触发该逻辑（仅原生端）', async () => {
+test('新基础包首启检查：普通网页不触发原生检查或离线安装', async () => {
   let releaseFetches = 0;
   const origFetch = global.fetch;
   global.fetch = async () => { releaseFetches++; return { ok: false, status: 404 }; };
@@ -1847,11 +1863,162 @@ test('新基础包首启检查：PWA 不触发该逻辑（仅原生端）', asyn
     global.localStorage.setItem('hot_seen_base_line', '0.7');
     await hot._internal.init();
     await new Promise((r) => setTimeout(r, 80));
-    assert.strictEqual(releaseFetches, 0, 'PWA 不触发新基础包首启检查');
+    assert.strictEqual(releaseFetches, 0);
   } finally {
     global.fetch = origFetch;
     delete global.CX;
   }
+});
+
+// 使用与浏览器一致的 Response.body、Service Worker 消息和 Cache Storage 键。
+function standaloneFixture(t, options = {}) {
+  const saved = ['navigator', 'location', 'CX', 'fetch', 'caches', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(global, k)]);
+  t.after(() => {
+    for (const [k, desc] of saved) {
+      if (desc) Object.defineProperty(global, k, desc); else delete global[k];
+    }
+  });
+  const store = installTestCaches([]);
+  const messages = [], requests = [];
+  const sw = { controller: { postMessage: m => messages.push(m) } };
+  Object.defineProperty(global, 'navigator', { configurable: true, value: { standalone: true, serviceWorker: sw } });
+  let reloads = 0;
+  global.location = { origin: 'https://example.com', reload() { reloads++; } };
+  const opens = installDialogHost('later');
+  const { release, html, manifestText } = pwaFixture();
+  global.fetch = async (url, opts) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    if (path === '/hot/release.json') return new Response(JSON.stringify(release));
+    if (path === '/hot/manifest.json') return new Response(manifestText);
+    if (path === '/index.html') return new Response(html, { headers: { 'content-type': 'text/html' } });
+    throw new Error('非预期请求 ' + path);
+  };
+  const hot = loadModule({ platform: 'web', autoCheckDefault: false, bootSettleMs: 1, cleanupDelayMs: 5,
+    cleanupRetryMs: 5, cleanupMaxRetries: 1, fetchTimeoutMs: 1000, ...options });
+  return { sw, hot, I: hot._internal, store, messages, opens, requests, release, html, manifestText, reloads: () => reloads };
+}
+
+test('PWA 独立首启：关闭自动检查仍安装，等 SW 就绪、展示进度、直接离线生效，重开不重复', async t => {
+  const fx = standaloneFixture(t);
+  const { I, sw, opens, requests } = fx;
+  const controller = sw.controller;
+  sw.controller = null;
+  let ready;
+  sw.ready = new Promise(resolve => { ready = resolve; });
+  await I.init();
+  await makeWaitFor()(() => opens.length > 0, 1000);
+  assert.match(opens[0].html, /正在安装离线资源/);
+  assert.deepStrictEqual(requests, []);
+  sw.controller = controller;
+  ready();
+  // 与自动启动并发时必须共用同一次下载。
+  assert.strictEqual((await I.preparePwa()).status, 'done');
+  assert.deepStrictEqual(requests, ['/hot/release.json', '/hot/manifest.json', '/index.html']);
+  assert.ok(opens[0].progress.some(s => /1\/1 · 95%\n16 B \/ 16 B · .*\/s/.test(s)));
+  assert.match(opens[0].progress.at(-1), /离线资源已就绪 · 100%/);
+  assert.strictEqual(opens[0].closed, true);
+  assert.ok(fx.messages.some(msg => msg.type === 'HOT_META_CHANGED'));
+  assert.strictEqual(fx.reloads(), 0);
+  const meta = await I.readHotMeta();
+  assert.strictEqual(meta.activeCache, 'hot-sg-0.6.7');
+  assert.strictEqual(meta.bootPending, false);
+  assert.strictEqual((await I.preparePwa()).status, 'installed');
+  assert.strictEqual(opens.length, 1);
+  assert.strictEqual(requests.length, 3);
+  // 兼容没有 activeCache 字段、只按版本命名的老缓存。
+  delete meta.activeCache;
+  await I.writeHotMeta(meta);
+  assert.strictEqual((await I.preparePwa()).status, 'installed');
+  fx.store.get('hot-sg-0.6.7')._map.delete('https://example.com/index.html');
+  assert.strictEqual((await I.preparePwa()).status, 'done');
+  assert.strictEqual((await I.readHotMeta()).activeCache, 'hot-sg-0.6.7-alt');
+  assert.strictEqual(requests.length, 6, '资源缺失后应重新安装');
+});
+
+test('PWA 首装：接收大文件时显示字节进度，可中途取消，不写完成标记', async t => {
+  const { I, hot, html, store, opens } = standaloneFixture(t);
+  const fetch = global.fetch;
+  let aborted = 0;
+  global.fetch = async (url, opts) => {
+    if (!url.includes('/index.html?')) return fetch(url, opts);
+    return new Response(new ReadableStream({ start(controller) {
+      opts.signal.addEventListener('abort', () => { aborted++; controller.error(new Error('取消')); });
+      setTimeout(() => controller.enqueue(Buffer.from(html.slice(0, 8))), 100);
+    } }));
+  };
+  const task = I.preparePwa();
+  await makeWaitFor()(() => opens[0]?.progress.some(s => /0\/1 · 48%\n8 B \/ 16 B/.test(s)), 1500);
+  assert.strictEqual(hot.cancel(), true);
+  assert.strictEqual((await task).status, 'cancelled');
+  assert.strictEqual(aborted, 1);
+  assert.strictEqual(await I.readHotMeta(), null);
+  assert.ok(!store.has('hot-sg-0.6.7'));
+  assert.strictEqual(opens.length, 1);
+  assert.ok(!opens[0].progress.some(s => s.includes('100%')));
+});
+
+test('PWA 首装：断流超时只重试一次，允许稍后重试且不会误报成功', async t => {
+  const { I, opens, store } = standaloneFixture(t, { fetchTimeoutMs: 50 });
+  const fetch = global.fetch;
+  let attempts = 0;
+  global.fetch = async (url, opts) => {
+    if (!url.includes('/index.html?')) return fetch(url, opts);
+    attempts++;
+    return new Response(new ReadableStream({ start(controller) {
+      opts.signal.addEventListener('abort', () => controller.error(new Error('超时')));
+    } }));
+  };
+  assert.strictEqual((await I.preparePwa()).status, 'error');
+  assert.strictEqual(attempts, 2);
+  assert.match(opens[1].html, /请求超时/);
+  assert.match(opens[1].html, /重试/);
+  assert.strictEqual(await I.readHotMeta(), null);
+  assert.ok(!store.has('hot-sg-0.6.7'));
+  assert.ok(!opens[0].progress.some(s => s.includes('100%')));
+});
+
+test('PWA 重装：提交元数据持续失败，不删除旧版，不提前显示 100%', async t => {
+  const { I, opens, store, release } = standaloneFixture(t);
+  const active = 'hot-sg-0.6.7-alt';
+  await I.writeHotMeta({ app: 'sg', activeVersion: '0.6.7', activeCache: active });
+  await (await global.caches.open(active)).put('https://example.com/index.html', new Response('旧版'));
+  store.get('hot-meta').put = async () => { throw new Error('元数据不可写'); };
+  const res = await I.reapplyUpdate('https://example.com/', release, { activeVersion: '0.6.7' }, { skipConfirm: true });
+  assert.strictEqual(res.status, 'error');
+  assert.strictEqual((await I.readHotMeta()).activeCache, active);
+  assert.strictEqual(await (await store.get(active).match('https://example.com/index.html')).text(), '旧版');
+  assert.ok(!store.has('hot-sg-0.6.7'));
+  assert.ok(!opens[0].progress.some(s => s.includes('100%')));
+});
+
+test('PWA 增量更新：从备用桶复用未变内容，延迟重启可离线生效，回滚保留正确的桶', async t => {
+  const { I, store, requests, opens, html } = standaloneFixture(t);
+  const old = 'hot-sg-0.6.7-alt';
+  const cache = await global.caches.open(old);
+  const js = 'window.offline = 1;';
+  const same = { path: 'js/app.js', size: js.length, sha256: sha(js) };
+  const manifest = { schema: 1, app: 'sg', version: '0.6.8', files: [same, { path: 'index.html', size: html.length, sha256: sha(html) }] };
+  await cache.put('https://example.com/js/app.js', new Response(js));
+  await cache.put('https://example.com/index.html', new Response('old'));
+  await cache.put('https://example.com/hot/manifest.json', new Response(JSON.stringify({ ...manifest, version: '0.6.7',
+    files: [same, { path: 'index.html', size: 3, sha256: sha('old') }] })));
+  await I.writeHotMeta({ app: 'sg', activeVersion: '0.6.7', activeCache: old });
+  const ap = I.getAdapter();
+  const diff = I.computeDiff(await ap.readLocalManifest(), manifest, '0.6.7');
+  const res = await I.performUpdate('https://example.com/', { version: '0.6.8' }, manifest, diff, await ap.getState());
+  assert.strictEqual(res.status, 'done');
+  assert.deepStrictEqual(requests, ['/index.html']);
+  assert.match(opens[0].progress[0], /复用本地资源 1\/1 · 10%/);
+  assert.match(opens[0].progress[1], /正在下载 0\/1 · 10%/);
+  assert.strictEqual((await I.readHotMeta()).activeCache, old);
+  await I.init();
+  assert.strictEqual((await I.readHotMeta()).activeVersion, '0.6.8');
+  await ap.cleanup();
+  assert.ok(store.has(old));
+  await ap.rollback();
+  assert.strictEqual((await I.readHotMeta()).activeCache, old);
+  assert.strictEqual((await I.preparePwa()).status, 'installed');
 });
 
 // ===========================================================================

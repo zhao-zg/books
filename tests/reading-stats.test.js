@@ -185,6 +185,28 @@ describe('BKStats.countAllReadChapters 已读章节计数', () => {
     assert.equal(S.countAllReadChapters(books), 4 + 3 + 1);
   });
 
+  test('正文与出处交替时按目录位置统计，续读仍使用原章号', () => {
+    const book = { id: 'paired', chapter_count: 4, chapter_order: [1, 3, 2, 4] };
+    localStorage.setItem('bk_progress:paired', '3');
+    assert.equal(S.chapterPosition(book, 3), 2);
+    assert.equal(S.countAllReadChapters([book]), 2);
+    assert.equal(_isChapterReadByScroll('paired', 2, book), false);
+    assert.equal(_isChapterReadByScroll('paired', 3, book), true);
+    localStorage.setItem('bk_chapter_read:paired/2', '1');
+    assert.equal(S.countAllReadChapters([book]), 3);
+    localStorage.setItem('bk_progress:paired', '2');
+    assert.equal(S.countAllReadChapters([book]), 3);
+  });
+
+  test('缺页留号不占已读篇数，尾章号大于篇数仍计入', () => {
+    const book = { id: 'partial', chapter_count: 3, chapter_order: [1, 4, 5] };
+    localStorage.setItem('bk_progress:partial', '4');
+    localStorage.setItem('bk_chapter_read:partial/5', '1');
+    assert.equal(_chapterNumberAt(book, 2), 4);
+    assert.equal(_isChapterReadByScroll('partial', 2, book), false);
+    assert.equal(S.countAllReadChapters([book]), 3);
+  });
+
   test('BKShelf 标记读完的书按全部章节计', () => {
     localStorage.setItem('bk_chapter_read:book-d/2', '1');
     win.BKShelf = { isRead: (id) => id === 'book-d' };

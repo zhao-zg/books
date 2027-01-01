@@ -195,27 +195,6 @@
                 });
         }
         window.BKDownloadApk = downloadApk;
-
-        // 安装到桌面（被「我的」页面调用）
-        window.BK.installPWA = window.BK.installPWA || function() {
-            var p = window._pwaInstallPrompt;
-            if (!p) return;
-            window._pwaInstallPrompt = null;
-            p.prompt();
-            p.userChoice.then(function() {
-                var installBtn = document.getElementById('meInstallBtn');
-                if (installBtn) installBtn.style.display = 'none';
-            });
-        };
-
-        // PWA 安装提示拦截（全局只注册一次）
-        if (!window._pwaPromptCaptured) {
-            window._pwaPromptCaptured = true;
-            window.addEventListener('beforeinstallprompt', function(e) {
-                e.preventDefault();
-                window._pwaInstallPrompt = e;
-            });
-        }
     }
 
     // 清除数据对话框
@@ -408,6 +387,7 @@
                 '    <textarea class="bk-feedback-textarea" id="bkFeedbackText" maxlength="' + MAX_LEN + '" placeholder="请描述您遇到的问题或建议…" style="margin-top:14px"></textarea>',
                 '    <div class="bk-feedback-count" id="bkFeedbackCount">0/' + MAX_LEN + '</div>',
                 '    <div class="bk-feedback-tip">请先确认已是最新版本，部分问题在新版中已修复。</div>',
+                window.SharedTTS && window.SharedTTS.openDiagnostics ? '    <div class="bk-feedback-diag">朗读没声音？试试 <button type="button" id="bkFeedbackTtsDiagBtn">朗读诊断</button></div>' : '',
                 isCapacitor ? '    <div class="bk-feedback-diag" id="bkFeedbackFontDiag">🔤 <span>字体显示不对？试试</span><button type="button" id="bkFeedbackFontDiagBtn">字体诊断</button></div>' : '',
                 '    <div class="bk-feedback-status" id="bkFeedbackStatus"></div>',
                 '  </div>',
@@ -427,6 +407,11 @@
 
         var closeBtn = document.getElementById('bkFeedbackClose');
         if (closeBtn) closeBtn.addEventListener('click', dlg.close);
+
+        var ttsDiagEntry = dlg.mask.querySelector('#bkFeedbackTtsDiagBtn');
+        if (ttsDiagEntry) ttsDiagEntry.addEventListener('click', function() {
+            window.SharedTTS.openDiagnostics(window.BK, 'bk');
+        });
 
         // ── 字体诊断入口（仅 APK + SystemFont 插件可用时显示，参考 cx）──
         // 打开字体诊断弹窗（原生系统字体注册表 + 注入状态），返回键回到反馈。

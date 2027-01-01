@@ -275,7 +275,7 @@
         var readChCount = 0;
         var cc = book2.chapter_count || 0;
         for (var _rni = 1; _rni <= cc; _rni++) {
-          if (_isChapterReadByScroll(rec2.bookId, _rni)) readChCount++;
+          if (_isChapterReadByScroll(rec2.bookId, _chapterNumberAt(book2, _rni), book2)) readChCount++;
         }
         var pct = (cc > 0 && readChCount > 0) ? Math.round(readChCount / cc * 100) : 0;
         subText = pct > 0 ? ('已读 ' + pct + '%') : '未读';

@@ -44,9 +44,26 @@ function fixture(t, overrides = {}) {
   const fetch = overrides.fetch || (async () => new Response(payload));
   new Function('window', 'document', 'fetch', 'alert', 'console', code)(win, document, fetch,
     () => calls.push('alert'), { warn() {}, error() {}, log() {} });
-  const run = () => win.AppUpdate.downloadDevApk(meta, { url, mirrors: ['https://mirror.test/'] });
+  const run = () => win.AppUpdate.downloadDevApk({ ...meta, ...overrides.meta }, { url, mirrors: ['https://mirror.test/'] });
   return { run, calls, back: () => host.back(), cancel: () => document.querySelector('button').click() };
 }
+
+test('开发版安装包文件名或校验信息无效时不下载', async t => {
+  for (const meta of [{ file: '../bad.apk' }, { file: 'a\\b.apk' }, { size: 0 }, { sha256: '' }]) {
+    let requests = 0;
+    const env = fixture(t, { meta, fetch: async () => { requests++; return new Response(payload); } });
+    assert.equal((await env.run()).status, 'error');
+    assert.equal(requests, 0);
+    assert.deepEqual(env.calls, ['alert']);
+  }
+});
+
+test('原生版本读取失败时仍优先显示实际热更版本', async () => {
+  const win = { Capacitor: { Plugins: { App: { async getInfo() { throw Error('unavailable'); } } } },
+    CXHotUpdate: { getState: async () => ({ activeVersion: '1.2.3' }) } };
+  const getVersion = new Function('window', 'localStorage', read('app-update/au-ui.js') + '\nreturn getCurrentApkVersion;')(win, { getItem: () => '1.2.0' });
+  assert.equal(await getVersion(), '1.2.3');
+});
 
 test('取消按钮中断下载，不尝试下一线路，不弹失败提示', async t => {
   const started = deferred();

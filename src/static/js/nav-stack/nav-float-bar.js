@@ -8,7 +8,8 @@
     var _ttsEl = null;
     var _timer = null;
     var HIDE_DELAY = 7000;
-    var _ttsSyncCleanup = null;
+    var _ttsHost = null;
+    var _syncTtsControls = null;
     var _ttsBarVisible = false;   // 浮动朗读栏当前是否显示
     var _ttsActive = false;       // 朗读栏是否已激活（用户开启过朗读，需随底栏出现）
 
@@ -179,6 +180,8 @@
         el.innerHTML = html;
         // 重新挂载朗读栏（避免被 innerHTML 清空），朗读栏作为底栏子元素随其收起
         if (_ttsEl && _ttsEl.parentNode !== _bottomEl) _bottomEl.appendChild(_ttsEl);
+        var play = document.getElementById('playPauseBtn');
+        _setFloatPlayState(!!play && play.classList.contains('bk-playing'));
     }
 
     function _bindBottomEvents() {
@@ -247,36 +250,14 @@
         _ttsActive = _ttsBarVisible;
 
         if (_ttsBarVisible) {
-            // 确保 TTS 已初始化
-            // 注意：不再取消隐藏 #bottomControlBar —— 它是隐藏宿主(display:none)，
-            // 仅供 speech.js 绑定事件；可见 UI 由 syncTtsContent() 克隆到 .bk-float-tts-bar。
-            // 若设 display='' 会导致原始宿主栏在页面底部可见，与浮动克隆栏重叠。
-            if (window.BKSpeech && window.BKSpeech.init) {
-                window.BKSpeech.init({
-                    getElements: function() {
-                        var container = document.getElementById('chapterContent');
-                        if (!container) return [];
-                        var els = [];
-                        var paragraphs = container.querySelectorAll('.bk-paragraph, .bk-quote-content, .bk-heading, .bk-code, li');
-                        for (var pi = 0; pi < paragraphs.length; pi++) {
-                            els.push({ el: paragraphs[pi] });
-                        }
-                        return els;
-                    }
-                });
-            }
-            // 注意：内嵌 #bkTtsPanel 已移除（设计稿 3:410 仅一个悬浮播放器）；
-            // #bottomControlBar 保留为隐藏宿主供 speech.js 绑定
-
-            // 显示浮动 TTS 栏（作为底栏子元素，随底栏定位/收起）
+            // 仅镜像隐藏宿主，重新展开不能中断播放或覆盖渲染器提供的整章稿源。
             syncTtsContent();
             if (_ttsEl) _ttsEl.classList.add('show');
         } else {
             // 隐藏浮动 TTS 栏
             if (_ttsEl) _ttsEl.classList.remove('show');
             _ttsBarVisible = false;
-            // 停止克隆进度条轮询，避免悬挂的定时器持续写已分离的节点
-            if (_ttsSyncCleanup) { _ttsSyncCleanup(); _ttsSyncCleanup = null; }
+            releaseTtsContent();
 
             // 收起嵌入式 TTS 控制栏
             var ttsPanel = document.getElementById('bottomControlBar');
@@ -328,19 +309,33 @@
     }
 
 
+    function releaseTtsContent() {
+        var host = _ttsHost;
+        _ttsHost = _syncTtsControls = null;
+        if (host) host.querySelector('.progress-bar').dispatchEvent(new Event('pointercancel'));
+        if (_ttsEl) _ttsEl.textContent = '';
+    }
+
+    document.addEventListener('bk:speech-update', function(e) {
+        if (e.target !== getTtsBar()) return;
+        _setFloatPlayState(e.detail.playing);
+        if (!_ttsBarVisible) return;
+        if (e.detail.init || _ttsHost !== e.target) syncTtsContent();
+        else if (_syncTtsControls) _syncTtsControls();
+    });
+
     function syncTtsContent() {
         var orig = getTtsBar();
         if (!orig) return false;
         var el = ensureTtsEl();
 
         var cloned = orig.cloneNode(true);
+        cloned.removeAttribute('id');
         // 清除克隆节点的 display:none —— 原始 #bottomControlBar 是隐藏宿主(display:none)，
         // cloneNode 会复制内联 style，若不清除克隆体也会 display:none → 高度 0 → 朗读栏不可见。
         if (cloned.style.display === 'none') cloned.style.display = '';
         var withId = cloned.querySelectorAll('[id]');
         for (var i = 0; i < withId.length; i++) withId[i].removeAttribute('id');
-
-        if (_ttsSyncCleanup) { _ttsSyncCleanup(); _ttsSyncCleanup = null; }
 
         var origProgress  = document.getElementById('progressBar');
         var origTime      = document.getElementById('speechTime');
@@ -350,88 +345,34 @@
         var cloneTime      = cloned.querySelector('.speech-time');
         var cloneRate      = cloned.querySelector('.control-select');
         var cloneBtns      = cloned.querySelectorAll('.control-btn');
-        var isSeekingClone = false;
-
-        var observers = [];
-        var intervals = [];
-        if (origProgress && cloneProgress) {
-          // 修复：input[type=range] 的 .value 属性赋值不会触发 attribute 变更，
-          // 原 MutationObserver 捕获不到 → 改用轮询把原进度条的值同步到可见克隆，否则进度条不动
-          // 同时同步 style.background（进度填充渐变色）
-          var progPoll = setInterval(function () {
-            if (!isSeekingClone) {
-              cloneProgress.value = origProgress.value;
-              cloneProgress.style.background = origProgress.style.background;
+        var clonePP = cloned.querySelector('.play-pause-btn');
+        _ttsHost = orig;
+        _syncTtsControls = function() {
+            cloneProgress.value = origProgress.value;
+            cloneProgress.style.background = origProgress.style.background;
+            cloneTime.textContent = origTime.textContent;
+            cloneRate.value = origRate.value;
+            var label = origPlayPause.getAttribute('aria-label');
+            if (clonePP.getAttribute('aria-label') !== label) {
+                clonePP.innerHTML = origPlayPause.innerHTML;
+                clonePP.setAttribute('aria-label', label);
+                clonePP.classList.toggle('bk-playing', origPlayPause.classList.contains('bk-playing'));
             }
-          }, 200);
-          intervals.push(progPoll);
-        }
-        if (origTime && cloneTime) {
-            var timeIdx = observers.length;
-            observers.push(new MutationObserver(function() {
-                cloneTime.textContent = origTime.textContent;
-            }));
-            observers[timeIdx].observe(origTime, { childList: true, characterData: true, subtree: true });
-        }
-        if (origRate && cloneRate) {
-            var rateIdx = observers.length;
-            observers.push(new MutationObserver(function() {
-                cloneRate.value = origRate.value;
-            }));
-            observers[rateIdx].observe(origRate, { attributes: true, attributeFilter: ['value'] });
-        }
-        if (origPlayPause) {
-            var ppIdx = observers.length;
-            observers.push(new MutationObserver(function() {
-                var clonePP = cloned.querySelector('.play-pause-btn');
-                if (clonePP) clonePP.innerHTML = origPlayPause.innerHTML;
-                // 同步顶栏播放按钮状态
-                var isPlaying = origPlayPause.classList.contains('bk-playing') ||
-                    !!(document.querySelector('.bk-playing'));
-                _setFloatPlayState(isPlaying);
-            }));
-            // 监听 childList（innerHTML 结构变更）+ attributes（style.display 切换播放/暂停图标）
-            observers[ppIdx].observe(origPlayPause, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
-        }
-        _ttsSyncCleanup = function() {
-          for (var j = 0; j < observers.length; j++) observers[j].disconnect();
-          for (var k = 0; k < intervals.length; k++) clearInterval(intervals[k]);
         };
+        _syncTtsControls();
 
         if (cloneProgress && origProgress) {
-            cloneProgress.addEventListener('touchstart', function() {
-                isSeekingClone = true;
-                origProgress.dispatchEvent(new Event('touchstart'));
-            });
-            cloneProgress.addEventListener('mousedown', function() {
-                isSeekingClone = true;
-                origProgress.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-            });
-            cloneProgress.addEventListener('input', function() {
-                origProgress.value = cloneProgress.value;
-                origProgress.dispatchEvent(new Event('input', { bubbles: true }));
-            });
-            cloneProgress.addEventListener('change', function() {
-                origProgress.value = cloneProgress.value;
-                origProgress.dispatchEvent(new Event('change', { bubbles: true }));
-            });
-            cloneProgress.addEventListener('touchend', function() {
-                origProgress.dispatchEvent(new Event('touchend'));
-                isSeekingClone = false;
-            });
-            cloneProgress.addEventListener('mouseup', function() {
-                origProgress.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-                isSeekingClone = false;
+            ['input', 'change', 'pointercancel', 'touchcancel', 'blur'].forEach(function(type) {
+                cloneProgress.addEventListener(type, function() {
+                    if (!cloned.isConnected) return;
+                    if (type === 'input' || type === 'change') origProgress.value = cloneProgress.value;
+                    origProgress.dispatchEvent(new Event(type));
+                });
             });
         }
         if (cloneRate && origRate) {
-            // ★ 启动/打开朗读栏时，把隐藏宿主的倍速值强制同步到克隆体。
-            // 宿主 value 由 speech.js 启动时从 localStorage 异步赋值，
-            // 对 <select> 用 JS 赋值 .value 不会触发 value attribute 变更，
-            // 下面的 MutationObserver 捕获不到 → 克隆体停留在默认 1x，显示错误。
-            // 这里显式赋值一次保证重启后倍率显示正确。
-            cloneRate.value = origRate.value;
             cloneRate.addEventListener('change', function() {
+                if (!cloned.isConnected) return;
                 origRate.value = cloneRate.value;
                 origRate.dispatchEvent(new Event('change', { bubbles: true }));
             });
@@ -439,6 +380,7 @@
         for (var b = 0; b < cloneBtns.length; b++) {
             (function(cloneBtn, idx) {
                 cloneBtn.addEventListener('click', function() {
+                    if (!cloned.isConnected) return;
                     var origBtns = orig.querySelectorAll('.control-btn');
                     if (origBtns[idx]) {
                         // ★ 用 bubbles:false 派发 click，避免编程触发的 click 冒泡到 document，
@@ -517,7 +459,7 @@
         if (ttsPanel) {
             if (ttsPanel.style.display !== 'none') ttsPanel.style.display = 'none';
         }
-        if (_ttsSyncCleanup) { _ttsSyncCleanup(); _ttsSyncCleanup = null; }
+        releaseTtsContent();
     }
 
     // 立即隐藏（无滑出动画）：供系统/硬件返回键调用，避免顶栏残留到下一界面

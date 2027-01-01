@@ -3,7 +3,7 @@
 """
 统一书籍数据构建脚本
 
-直接读取 resource/ysz/ 下的 122 个 txt 原始缓存文件，
+直接读取 resource/ysz/ 下的 txt 缓存文件和补录稿，
 复用 process_ysz_books.py 的解析逻辑（Zo.txt 目录骨架 + HTML/MD 内容提取），
 输出 ysz JSON + 索引到 output/zl-merged/（前端 DataManager 消费）。
 
@@ -41,6 +41,7 @@ from process_ysz_books import (
     parse_zo_index,
     build_content_lookup,
     assemble_books,
+    chapter_index_fields,
     sanitize_text,
     clean_chapter_title,
     SERIES_TITLE_MAP,
@@ -504,11 +505,13 @@ def build_all(input_dir: Path, books_src_dir: Path, merged_dir: Path,
 
             # 系列索引条目
             ch_count = len(book_data.get('chapters', []))
+            chapter_fields = chapter_index_fields(book_data)
             index_entry = {
                 'id': book_id,
                 'title': book_data.get('title', ''),
                 'chapter_count': ch_count,
                 'series': series_id,
+                **chapter_fields,
             }
             if 'group' in book_data:
                 index_entry['group'] = book_data['group']
@@ -534,6 +537,7 @@ def build_all(input_dir: Path, books_src_dir: Path, merged_dir: Path,
                 'series': series_id,
                 'chapter_count': ch_count,
                 'format': 'md',  # 书城书内容为清洗后纯文本，视为 markdown
+                **chapter_fields,
             }
             if 'group' in book_data:
                 book_index_entry['group'] = book_data['group']

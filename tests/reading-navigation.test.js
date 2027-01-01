@@ -22,6 +22,57 @@ function load(win, path) {
   win.document.body.appendChild(script);
 }
 
+test('书城区分目录总数和实收篇数，首次下载不强制打开缺失的第 1 章', async (t) => {
+  const dom = setup('<body><div id="homeView"></div></body>');
+  t.after(() => dom.window.close());
+  const win = dom.window;
+  const book = { id: 'guide', series: 'sy_auto', title: '圣经导读', chapter_count: 3,
+    catalog_chapter_count: 62, chapter_order: [49, 58, 62] };
+  const paths = [];
+  Object.assign(win, {
+    _zlBooks: [book], _zlDownloadedIds: [], _zlSeries: [], _zlDmReady: true,
+    escText: String, escAttr: String, _getSeriesColor: () => '', _coverHTML: () => '',
+    _sourceLabel: () => '', _sourceBadgeHTML: () => '', getReadingProgress: () => 0,
+    BKRenderer: { claimDownloadNavigate() {}, isClaimedDownloadNavigate: () => true },
+    DataManager: { downloadBook: async () => {} }, BKRouter: { navigate: path => paths.push(path) },
+    setTimeout: fn => fn()
+  });
+  load(win, ['renderer', 'renderer-city-helpers.js']);
+  const card = data => win._buildBookCard(data, { cityBook: true });
+  assert.match(card(book), /已收录 3\/62 章/);
+  assert.match(card({ ...book, catalog_chapter_count: undefined }), /共 3 章/);
+  win._handleBookClick(book.id, book.series);
+  await Promise.resolve();
+  assert.deepEqual(paths, ['guide']);
+  win.getReadingProgress = () => 58;
+  win._handleBookClick(book.id, book.series);
+  assert.deepEqual(paths, ['guide', 'guide/58']);
+});
+
+test('乱序书首次阅读从目录首篇开始，保留指向末篇的旧进度', async (t) => {
+  const dom = setup('<body><div id="app"></div></body>');
+  t.after(() => dom.window.close());
+  const win = dom.window;
+  const paths = [];
+  for (const name of ['_doResync', '_onResyncClick', '_findBookById', '_initTocDrawerEvents',
+    '_bindResyncHandler', '_coverHTML', '_getSeriesColor', 'renderContentItem', 'showApp',
+    '_stopReadTimeSession', 'stopScrollTracking', '_removeReadingShortcuts', '_exitSplitMode', '_cleanupPdfCache']) {
+    win[name] = () => {};
+  }
+  Object.assign(win, {
+    getApp: () => win.document.getElementById('app'), _getUniqueChapters: chapters => chapters,
+    loadBook: async () => ({ chapters: [{ number: 2 }, { number: 3 }, { number: 1 }] }),
+    BKRouter: { navigateReplace: path => paths.push(path) }
+  });
+  load(win, ['renderer', 'renderer-api.js']);
+  for (const progress of [0, 1, 99]) {
+    win.getReadingProgress = () => progress;
+    win.BKRenderer.renderChapterList('book');
+    await Promise.resolve();
+  }
+  assert.deepEqual(paths, ['book/2', 'book/1', 'book/2']);
+});
+
 test('重新渲染后监听当前页面，而不是已移除的旧轮播页面', () => {
   const dom = setup('<body class="bk-reading-page"><div id="bkReadingProgress"></div><div id="carouselPageCurr"></div></body>');
   const win = dom.window;

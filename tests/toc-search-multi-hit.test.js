@@ -66,6 +66,36 @@ function makeIndexMap() {
   };
 }
 
+test('出处显示为第 2 条，目录、搜索和书签仍指向原路由章号', async (t) => {
+  const chapters = [1, 3, 2, 4].map((number, i) => ({
+    number, title: ['创造', '创造(出处)', '亚当', '亚当(出处)'][i]
+  }));
+  const indexMap = { bookA: { chapters: chapters.map(ch => ({
+    n: ch.number, t: ch.title, c: ch.number === 3 ? '出处正文' : '其他'
+  })) } };
+  const env = createEnv({ book: { chapters }, indexMap });
+  t.after(env.close);
+  const { win } = env;
+  const adapter = win.BK.MarkPanelAdapters.EpubAdapter;
+  win.__bkCurrentPath = 'bookA/3';
+  const items = await adapter.toc.getItems();
+  assert.equal(items[1].num, 2);
+  assert.equal(items[1].chapterNum, 3);
+  assert.equal(items[1].isActive, true);
+  const results = await env.search('出处');
+  assert.deepEqual(Array.from(results, r => [r.num, r.chapterNum]), [[2, 3], [4, 4], [2, 3]]);
+  let target;
+  win.BKRouter = { navigate: path => { target = path; } };
+  adapter.toc.navigate(items[2]);
+  assert.equal(target, 'bookA/2');
+  win.BKBookmark = { getAll: async () => [{ id: 'old', chapterNum: 2, bookId: 'bookA', path: 'bookA/2' }] };
+  win.BKStats = { chapterPosition: (id, n) => chapters.findIndex(ch => ch.number === n) + 1 };
+  const [bookmark] = await adapter.bookmark.getItems();
+  assert.equal(bookmark.subtitle, '第3章');
+  assert.equal(bookmark.path, 'bookA/2');
+  assert.equal(bookmark.chapterNum, 2);
+});
+
 test('同一章的多次正文命中逐条返回，且命中位置可区分', async () => {
   const env = createEnv({ book: makeBook(), indexMap: makeIndexMap() });
 

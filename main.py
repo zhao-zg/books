@@ -597,6 +597,8 @@ def copy_static_images(config: dict, output_dir: str):
 
 def main():
     """主函数"""
+    from scripts.check_tts import check_tts, check_tts_bundle
+    check_tts()
     # 确保 stdout 使用 UTF-8
     if hasattr(sys.stdout, 'reconfigure'):
         try:
@@ -853,6 +855,7 @@ def main():
         if removed:
             print(f"✓ 已清理旧热更产物: {', '.join(removed)}")
         _hot = build_hot_release(_books_root, 'books', _out)
+        check_tts_bundle(_out)
         print(f"✓ 热更清单已生成: {_hot['version']} files={_hot['fileCount']} "
               f"total={_hot['totalSize'] / 1048576:.2f}MB")
     except Exception as e:

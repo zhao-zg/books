@@ -5,10 +5,24 @@
   // 同一路由也可能先退出再重开；旧请求不能改写新页面、进度或历史。
   var _viewGeneration = 0;
 
+  // 轮播复用同一组控件，切章也必须替换稿源；不要从懒渲染的首屏反推正文。
+  function _initChapterSpeech(bookId, chapter) {
+    if (!win.BKSpeech) return;
+    if (!chapter) return win.BKSpeech.destroy();
+    win.BKSpeech.init({
+      chapter: chapter,
+      pageKey: bookId + '/' + chapter.number,
+      title: chapter.title || '第' + chapter.number + '章',
+      artist: BKRenderer._currentBookTitle,
+      notify: _toast
+    });
+  }
+
   // 公共退出阅读视图：清理资源 + 移除阅读页标记 + 同步进度条清零
   // （5 处退出路径统一调用，避免未来新增路径漏掉进度条清零）
   function _exitReadingView() {
     _viewGeneration++;
+    if (win.BKSpeech) win.BKSpeech.destroy();
     _stopReadTimeSession();
     stopScrollTracking();
     _removeReadingShortcuts();
@@ -161,11 +175,9 @@
       // 环境判断（与 themePanel 一致的可见性规则，避免「点了没反应」的无效行）
       var ua = navigator.userAgent;
       var isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-      var isNativeApp = isCapacitor;
-      var isPwaStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone;
       var isAndroid = /Android/i.test(ua);
-      var isIOS = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
-      var isStandalone = (window.navigator.standalone === true) || window.matchMedia('(display-mode: standalone)').matches;
+      var isStandalone = window.BK && window.BK.isStandalonePWA ? window.BK.isStandalonePWA()
+        : navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
       var canUpdate = isCapacitor || (isStandalone && ('caches' in window));
 
       var html = '<div class="bk-settings-page">';
@@ -206,9 +218,8 @@
       // 应用（按环境显示，避免无效行）
       html += '<div class="bk-settings-section">';
       html += '<div class="bk-settings-section-title">应用</div>';
-      if (!isNativeApp && !isPwaStandalone) {
-        html += '<button class="bk-settings-row" data-action="install-pwa"><span class="bk-row-icon">📲</span><span class="bk-row-label">发送桌面</span><span class="bk-row-arrow">›</span></button>';
-        html += '<div class="cache-status" id="meInstallStatus" style="display:none"></div>';
+      if (win.BK && win.BK.canInstallPWA && win.BK.canInstallPWA()) {
+        html += '<button class="bk-settings-row" id="installBtn" data-action="install-pwa"><span class="bk-row-icon">📲</span><span class="bk-row-label">发送桌面</span><span class="bk-row-arrow">›</span></button>';
       }
       if (isAndroid && !isCapacitor) {
         html += '<button class="bk-settings-row" data-action="android-apk"><span class="bk-row-icon">📱</span><span class="bk-row-label">安卓APK</span><span class="bk-row-arrow">›</span></button>';
@@ -268,13 +279,7 @@
             } else if (action === 'clear-data') {
               if (win.BK && win.BK.clearData) win.BK.clearData();
             } else if (action === 'install-pwa') {
-              var st = document.getElementById('meInstallStatus');
-              function setSt(msg, cls) { if (st) { st.textContent = msg; st.className = 'cache-status' + (cls ? ' ' + cls : ''); st.style.display = ''; } }
-              if (win.BK && win.BK.installPWA) { win.BK.installPWA(); return; }
-              var p = win._pwaInstallPrompt;
-              if (p) { win._pwaInstallPrompt = null; p.prompt(); return; }
-              if (isIOS && !isStandalone) { setSt('请点击浏览器底部「分享」按钮，选择「添加到主屏幕」'); return; }
-              setSt('当前环境暂不支持自动安装，请用浏览器菜单添加到主屏幕', 'error');
+              win.BK.installPWA();
             } else if (action === 'android-apk') {
               var apkSt = document.getElementById('meApkStatus');
               if (apkSt) apkSt.style.display = '';
@@ -651,16 +656,10 @@
         if (generation !== _viewGeneration) return;
         var chapters = _getUniqueChapters(book.chapters || []);
 
-        // 有阅读进度则恢复到上次章节，否则从第 1 章开始
+        // 补录后章号 1 可能是末篇；首次阅读或进度失效时按目录顺序打开首篇。
         var progress = getReadingProgress(bookId);
-        var chNum = progress > 0 ? progress : (chapters.length === 1 ? (chapters[0].number || 1) : 1);
-
-        // 校验章节号有效，避免非法进度导致找不到章
-        var valid = false;
-        for (var _vi = 0; _vi < chapters.length; _vi++) {
-          if (chapters[_vi].number === chNum) { valid = true; break; }
-        }
-        if (!valid) chNum = chapters.length ? (chapters[0].number || 1) : 1;
+        var chNum = progress > 0 && chapters.some(function (ch) { return ch.number === progress; })
+          ? progress : (chapters[0] && chapters[0].number) || 1;
 
         // 替换中转条目，防止系统返回又自动打开阅读页。
         if (win.BKRouter) {
@@ -685,6 +684,7 @@
       if (_carouselNavigating) return;
 
       var generation = ++_viewGeneration;
+      if (win.BKSpeech) win.BKSpeech.destroy();
       stopScrollTracking();
       _removeReadingShortcuts();
       showApp();
@@ -796,28 +796,7 @@
           _retryCheckScrollCompletion(0);
         }
 
-        // 初始化 TTS
-        if (win.BKSpeech) {
-          if (win.BKSpeech.cancel) win.BKSpeech.cancel();
-          if (win.BKSpeech.init) {
-            win.BKSpeech.init({
-              getElements: function() {
-                var container = document.getElementById('chapterContent');
-                if (!container) return [];
-                var els = [];
-                var paragraphs = container.querySelectorAll('.bk-paragraph, .bk-quote-content, .bk-heading, .bk-code, li');
-                for (var pi = 0; pi < paragraphs.length; pi++) {
-                  // 懒渲染下跳过隐藏占位块内的空元素（visibility:hidden 的块无内容）
-                  var el = paragraphs[pi];
-                  var block = el.closest ? el.closest('.bk-lazy-block') : null;
-                  if (block && block.style && block.style.visibility === 'hidden') continue;
-                  els.push({ el: el });
-                }
-                return els;
-              }
-            });
-          }
-        }
+        _initChapterSpeech(bookId, chapter);
 
         // 恢复划线
         if (win.BKHighlight && win.BKHighlight.rendoHighlights) {

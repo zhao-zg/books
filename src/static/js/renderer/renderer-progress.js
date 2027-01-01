@@ -5,6 +5,11 @@
   // 章节滚动完成阈值：滚动到 80% 以上算读完该章
   var _CHAPTER_READ_THRESHOLD = 0.80;
 
+  // 目录位置从 1 开始；进度和书架遍历时要还原为持久章号。
+  function _chapterNumberAt(book, position) {
+    return book.chapter_order ? book.chapter_order[position - 1] : position;
+  }
+
   /**
    * 计算当前章节滚动完成比例 (0~1)。
    * 滚动容器为 carousel page 元素，比较 scrollTop / (scrollHeight - clientHeight)。
@@ -27,11 +32,17 @@
    * 从 bk_chapter_read:<bookId>/<chNum> 读取标记。
    * 向后兼容：若无新标记但旧 bk_progress 覆盖该章节，视为已读。
    */
-  function _isChapterReadByScroll(bookId, chNum) {
+  function _isChapterReadByScroll(bookId, chNum, book) {
     try {
       if (localStorage.getItem('bk_chapter_read:' + bookId + '/' + chNum) === '1') return true;
-      // 旧数据兼容：bk_progress 记录了用户读到的最大章号，chNum <= 该值则视为已读
+      // 旧进度存的是路由章号；正文和出处交替时不能直接比较章号大小。
       var oldProgress = parseInt(localStorage.getItem('bk_progress:' + bookId) || '0', 10);
+      if (!oldProgress) return false;
+      if (!book && typeof _findBookById === 'function') book = _findBookById(bookId);
+      if (book && book.chapter_order) {
+        var position = _chapterPosition(book, chNum);
+        return position > 0 && position <= _chapterPosition(book, oldProgress);
+      }
       return chNum <= oldProgress;
     } catch(e) { return false; }
   }
@@ -46,8 +57,7 @@
   }
 
   /**
-   * 计算某本书实际读完的章节数（基于滚动完成标记）。
-   * 返回最大已读章节号（0 = 无已读章节）。
+   * 返回目录中最靠后的已读章节号（0 = 无已读章节）。
    */
   function _getMaxReadChapter(bookId) {
     var maxRead = 0;
@@ -56,8 +66,9 @@
       var cc = (book && book.chapter_count) || 0;
       // 从高到低找最近一个已读章节
       for (var n = cc; n >= 1; n--) {
-        if (_isChapterReadByScroll(bookId, n)) {
-          maxRead = n;
+        var num = _chapterNumberAt(book, n);
+        if (_isChapterReadByScroll(bookId, num, book)) {
+          maxRead = num;
           break;
         }
       }
@@ -147,12 +158,13 @@
       // 本机或其他端明确「移回在读」后，旧的章节进度不能在书架重绘时撤销该操作。
       var rec = win.BKShelf && win.BKShelf.get && win.BKShelf.get(bookId);
       if (rec && rec.finished === false && rec.finishedUpdatedAt) return;
-      var cc = (_findBookById(bookId) || {}).chapter_count || 0;
+      var book = _findBookById(bookId) || {};
+      var cc = book.chapter_count || 0;
       if (cc <= 0) return;
       // 需要每一个章节都读满阈值才算全书已读
       var allRead = true;
       for (var n = 1; n <= cc; n++) {
-        if (!_isChapterReadByScroll(bookId, n)) {
+        if (!_isChapterReadByScroll(bookId, _chapterNumberAt(book, n), book)) {
           allRead = false;
           break;
         }
@@ -179,7 +191,7 @@
         // 检查是否有任意章节的已读标记（无则直接跳过，避免无效全遍历）
         var hasAny = false;
         for (var n = 1; n <= cc; n++) {
-          if (_isChapterReadByScroll(b.id, n)) { hasAny = true; break; }
+          if (_isChapterReadByScroll(b.id, _chapterNumberAt(b, n), b)) { hasAny = true; break; }
         }
         if (hasAny) _checkBookCompletion(b.id);
       }

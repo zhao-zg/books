@@ -1,11 +1,10 @@
 /* PWA 安装横幅 — Soft Nordic（Ardot 设计稿 22:4）
    beforeinstallprompt 触发时在底部展示可关闭的安装提示条。
-   与 theme-toggle.js 设置页"安装"按钮共享同一个 beforeinstallprompt 事件：
-   任一方调用 prompt() 后置空 window._pwaInstallPrompt，另一方安全 no-op。 */
+   与「我的」共用首页捕获的安装事件，不保留第二份引用。 */
 (function () {
   'use strict';
   var DISMISS_KEY = 'bk_pwa_banner_dismissed';
-  var banner = null, promptEvt = null;
+  var banner = null;
 
   function dismissed() { try { return localStorage.getItem(DISMISS_KEY) === '1'; } catch (e) { return false; } }
   function ready(fn) { if (document.readyState !== 'loading') fn(); else document.addEventListener('DOMContentLoaded', fn); }
@@ -31,7 +30,7 @@
         '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>' +
       '</button>';
     document.body.appendChild(banner);
-    banner.querySelector('.bk-pwa-banner-install').addEventListener('click', doInstall);
+    banner.querySelector('.bk-pwa-banner-install').addEventListener('click', window.BK.installPWA);
     banner.querySelector('.bk-pwa-banner-close').addEventListener('click', dismiss);
   }
 
@@ -44,26 +43,13 @@
 
   function dismiss() { try { localStorage.setItem(DISMISS_KEY, '1'); } catch (e) {} hide(); }
 
-  function doInstall() {
-    var p = promptEvt || window._pwaInstallPrompt;
-    if (!p) { hide(); return; }
-    promptEvt = null; window._pwaInstallPrompt = null;
-    try { p.prompt(); } catch (e) { hide(); return; }
-    var choice = (p.userChoice) ? p.userChoice : Promise.resolve();
-    choice.then(function () { hide(); })['catch'](function () { hide(); });
-  }
-
-  function onBeforeInstallPrompt(e) {
-    e.preventDefault();
-    promptEvt = e;
-    if (dismissed()) return;
-    show();
-  }
-  function onAppInstalled() { promptEvt = null; window._pwaInstallPrompt = null; hide(); }
-
   ready(function () {
-    build();
-    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-    window.addEventListener('appinstalled', onAppInstalled);
+    if (!window.BK || !window.BK.hasInstallPrompt) return;
+    window.BK.refreshInstallBanner = function() {
+      if (dismissed() || !window.BK.hasInstallPrompt()) return hide();
+      if (!banner) build();
+      show();
+    };
+    window.BK.refreshInstallBanner();
   });
 })();

@@ -483,7 +483,9 @@
                 header.className = 'bk-mp-outline-header';
                 var numEl = document.createElement('div');
                 numEl.className = 'bk-mp-outline-chapter';
-                numEl.textContent = '第 ' + chNum + ' 章';
+                var position = win.BKStats && win.BKStats.chapterPosition
+                    ? win.BKStats.chapterPosition(bookId, chNum) : chNum;
+                numEl.textContent = '第 ' + position + ' 章';
                 header.appendChild(numEl);
                 if (chTitle) {
                     var titleEl = document.createElement('div');

@@ -24,49 +24,53 @@ const CACHE_NAME = 'bk-main';
 const DATA_CACHE_PREFIX = 'bk-data-';
 const HOT_META_CACHE = 'hot-meta';
 const HOT_META_KEY = 'https://hot.local/meta';
-let _hotMetaCache = null;
-let _hotMetaLoadedAt = 0;
-
+// 只合并并发读取，不跨请求保留旧值；即使刷新早于消息送达也能读到新桶。
+let pendingHotMeta = null;
 async function readHotMeta(force) {
-  if (!force && _hotMetaCache && (Date.now() - _hotMetaLoadedAt) < 2000) return _hotMetaCache;
-  try {
-    const cache = await caches.open(HOT_META_CACHE);
-    const res = await cache.match(HOT_META_KEY);
-    _hotMetaCache = res ? await res.json() : null;
-  } catch (e) { _hotMetaCache = null; }
-  _hotMetaLoadedAt = Date.now();
-  return _hotMetaCache;
+  if (!force && pendingHotMeta) return pendingHotMeta;
+  const pending = (async () => {
+    try {
+      const res = await caches.match(HOT_META_KEY, { cacheName: HOT_META_CACHE });
+      return res ? await res.json() : null;
+    } catch (e) { return null; }
+  })();
+  pendingHotMeta = pending;
+  try { return await pending; }
+  finally { if (pendingHotMeta === pending) pendingHotMeta = null; }
 }
 
 function activeHotCacheFromMeta(meta) {
-  if (meta && meta.app && meta.activeVersion) return 'hot-' + meta.app + '-' + meta.activeVersion;
-  return '';
+  if (!meta || meta.app !== 'books' || !meta.activeVersion) return '';
+  const name = 'hot-' + meta.app + '-' + meta.activeVersion;
+  if (meta.activeCache == null) return name;
+  return meta.activeCache === name || meta.activeCache === name + '-alt' ? meta.activeCache : '';
 }
 
-/** 当前激活的统一热更桶（hot-<app>-<version>）优先查找；目录请求兼容 index.html 别名 */
-async function matchHotCache(request, normalizedUrl) {
-  const meta = await readHotMeta();
-  const hotName = activeHotCacheFromMeta(meta);
-  if (!hotName) return null;
-  const candidates = [];
-  if (normalizedUrl) candidates.push(normalizedUrl);
-  if (request) candidates.push(request);
+// 同一桶内先查完所有入口别名，不能跨桶全局匹配到未确认热更或半成品安装包。
+async function matchCached(request, normalizedUrl) {
+  async function matchBucket(cacheName) {
+    const options = { cacheName };
+    try {
+      return await caches.match(request, options) || await caches.match(normalizedUrl, options)
+        || (normalizedUrl.endsWith('/') && await caches.match(normalizedUrl + 'index.html', options));
+    } catch (e) { return null; }
+  }
+  const hotName = activeHotCacheFromMeta(await readHotMeta(request.mode === 'navigate'));
+  const hot = hotName && await matchBucket(hotName);
+  if (hot) return hot;
+  const bundle = await getActiveBundle();
+  return (bundle && await matchBucket(bundle.name)) || await matchBucket(CACHE_NAME);
+}
+
+async function offlineNavigation() {
   try {
-    const path = new URL(request.url).pathname;
-    const url = new URL(request.url);
-    if (path.endsWith('/')) candidates.push(url.origin + path + 'index.html');
-    else if (path.endsWith('/index.html')) candidates.push(url.origin + path.slice(0, -10));
+    const root = self.registration.scope;
+    const fallback = await matchCached(root, root);
+    if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
   } catch (e) {}
-  try {
-    const cache = await caches.open(hotName);
-    for (const cand of candidates) {
-      try {
-        const hit = await cache.match(cand);
-        if (hit) return hit;
-      } catch (e) {}
-    }
-  } catch (e) {}
-  return null;
+  return new Response(getOfflineHTML(), {
+    headers: { 'Content-Type': 'text/html; charset=utf-8' }
+  });
 }
 
 // SW 迁移老用户时专用的安装包前缀：与老页面进度条写入的 bk-data-* 隔离，
@@ -280,13 +284,7 @@ self.addEventListener('install', event => {
           if (!existing) {
             // v3 统一热更已启用（hot-meta 有 activeVersion）时，应用资源由 hot-app-ver 桶提供，
             // 不做旧安装包迁移（否则每次部署新版本 SW 都会后台全量下载核心资源）
-            let hotActive = '';
-            try {
-              // 用全局 caches.match 读取，避免 caches.open 创建空的 hot-meta 桶
-              const metaRes = await caches.match(HOT_META_KEY);
-              const meta = (metaRes && typeof metaRes.json === 'function') ? await metaRes.json() : null;
-              if (meta && meta.app && meta.activeVersion) hotActive = 'hot-' + meta.app + '-' + meta.activeVersion;
-            } catch (e) {}
+            const hotActive = activeHotCacheFromMeta(await readHotMeta(true));
             if (!hotActive) {
               migrated = await migrateLegacyCache();
               installFailed = !migrated;
@@ -418,6 +416,8 @@ self.addEventListener('fetch', event => {
     if (requestUrl.origin !== self.location.origin) return;
     // 统一热更发布文件（release/manifest）始终走网络，不缓存
     if (requestUrl.pathname.indexOf('/hot/') !== -1) return;
+    // 禁用 HTTP 缓存可能将 no-cache 改写为 reload，热更下载仍必须直连网络。
+    if (request.mode !== 'navigate' && requestUrl.searchParams.get('__hot') === '1') return;
     // PWA 旧引导壳部署在 /app/（引导 SW scope），业务 SW 不得拦截
     if (/(^|\/)app(\/|$)/.test(requestUrl.pathname)) return;
 
@@ -453,28 +453,13 @@ self.addEventListener('fetch', event => {
       return;
     }
 
-    // ── 版本/目录文件：网络优先，离线时才降级缓存 ─────────────────────
+    // 版本与配置探测失败时不能返回旧 JSON 或首页 HTML。
     if (isNetworkOnly(request.url)) {
       event.respondWith((async () => {
         try {
           return await fetch(request, { cache: 'no-store' });
         } catch (e) {
-          try {
-          // navigation 请求失败：先尝试根路径 + 原始/规范化 URL 缓存兜底
-          // ★ 伪装页污染的缓存条目不作为兑底
-          const fallback = (await caches.match('./'))
-            || (await caches.match(request))
-            || (await caches.match(normalizedUrl));
-          if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
-          } catch (cacheErr) {
-            // 缓存查询也失败，继续往下
-          }
-          // 缓存也没有 → navigation 返回离线页面，其他请求 503
-          if (request.mode === 'navigate') {
-            return new Response(getOfflineHTML(), {
-              headers: { 'Content-Type': 'text/html; charset=utf-8' }
-            });
-          }
+          if (request.mode === 'navigate') return offlineNavigation();
           return new Response('Network error', { status: 503 });
         }
       })());
@@ -486,27 +471,10 @@ self.addEventListener('fetch', event => {
     // 因此不会被命中，页面在整个安装期间继续用旧包（切换是原子的）。
     event.respondWith((async () => {
       try {
-        // 1. 统一热更桶优先（用户确认后激活的 hot-<app>-<version>）
-        let cached = null;
-        try {
-          cached = await matchHotCache(request, normalizedUrl);
-        } catch (e) {}
-        // 2. 应用安装包（bk-data-*，取版本最高且有完成标记的包）
-        if (!cached) {
-          try {
-            const bundle = await getActiveBundle();
-            if (bundle) {
-              cached = (await bundle.cache.match(request)) || (await bundle.cache.match(normalizedUrl));
-            }
-          } catch (e) {}
-        }
-        // 3. 运行时缓存（bk-main：图片 / 字体 / 按需资源）
-        if (!cached) {
-          cached = await caches.match(request) || await caches.match(normalizedUrl);
-        }
+        const cached = await matchCached(request, normalizedUrl);
         if (cached) {
-          if (request.mode === 'navigate') {
-            // 页面导航：真页面 HTML 与伪装页 HTML 同为 text/html，需读 body 区分
+          if (request.mode === 'navigate' || normalizedUrl === self.registration.scope) {
+            // 根入口也可由 fetch 读取；仅此类 HTML 和页面导航例外，仍排除伪装页。
             if (!(await _isDisguiseHtml(cached))) return cached;
             console.warn('[SW] 缓存命中但为伪装页，丢弃走网络:', request.url);
           } else if ((cached.headers.get('content-type') || '').indexOf('text/html') === -1) {
@@ -550,17 +518,7 @@ self.addEventListener('fetch', event => {
       } catch (err) {
         // 缓存和网络都失败 → navigation 先尝试根路径缓存兜底（cache key 可能是 './'）
         // ★ 伪装页污染的缓存条目不作为兑底
-        if (request.mode === 'navigate') {
-          try {
-            const hotFallback = await matchHotCache(request, normalizedUrl);
-            if (hotFallback && !(await _isDisguiseHtml(hotFallback))) return hotFallback;
-            const fallback = await caches.match('./');
-            if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
-          } catch (e) {}
-          return new Response(getOfflineHTML(), {
-            headers: { 'Content-Type': 'text/html; charset=utf-8' }
-          });
-        }
+        if (request.mode === 'navigate') return offlineNavigation();
         return new Response('', { status: 503, statusText: 'Offline' });
       }
     })());
@@ -593,9 +551,8 @@ self.addEventListener('message', event => {
     event.waitUntil(getActiveBundle());
   }
 
-  if (event.data.type === 'HOT_META_CHANGED') {
-    _hotMetaCache = null;
-    _hotMetaLoadedAt = 0;
+  if (event.data === 'HOT_META_CHANGED' || event.data.type === 'HOT_META_CHANGED') {
+    pendingHotMeta = null;
   }
 
   if (event.data.type === 'CLEAR_ALL_CACHES') {

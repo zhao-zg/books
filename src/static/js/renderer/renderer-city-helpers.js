@@ -99,7 +99,11 @@
       html += '<div class="book-caption bk-poster-card__caption">';
       html += '<div class="book-caption-title bk-poster-card__title">' + escText(book.title || '') + '</div>';
       html += '<div class="book-caption-meta bk-poster-card__meta">';
-      html += '<span class="book-caption-chapters">共 ' + chapterCount + ' 章</span>';
+      var catalogCount = Number(book.catalog_chapter_count);
+      var countText = catalogCount > chapterCount
+        ? '已收录 ' + chapterCount + '/' + catalogCount + ' 章'
+        : '共 ' + chapterCount + ' 章';
+      html += '<span class="book-caption-chapters">' + countText + '</span>';
       var srcBadge = _sourceBadgeHTML(book);
       if (srcBadge) html += srcBadge;
       html += '</div>';
@@ -225,7 +229,8 @@
           if (!win.BKRouter) return;
           var progress = getReadingProgress(bookId);
           if (progress > 0) win.BKRouter.navigate(bookId + '/' + progress);
-          else win.BKRouter.navigate(bookId + '/1');
+          // 补录书可能缺少原目录首篇，让书籍路由选择实际可读的首章。
+          else win.BKRouter.navigate(bookId);
         }, 400);
       })
       .catch(function (err) {

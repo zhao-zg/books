@@ -9,7 +9,7 @@
    *   <站点根>/hot/<manifest>     { schema:1, app, version, files:[{path,sha256,size}], totalSize }
    *
    * 约定：
-   *   - 客户端只请求 release.json 判断版本；用户确认后才拉 manifest 与差异文件。
+   *   - 已安装的客户端只请求 release.json 检查版本；独立 PWA 首次启动另行准备离线资源。
    *   - 原生端（Capacitor）版本号 X.Y.Z：X.Y 为安装包基线，Z 为热更号；
    *     远端基线大于本机基线 → 提示更新安装包；基线相同且 Z 更大 → 热更。
    *   - PWA 端没有安装包概念，统一按版本号大小决定是否热更（不受 minBase 影响）。
@@ -157,16 +157,19 @@
     var index = 0;
     var size = Math.min(Math.max(1, limit || 1), n);
     var workers = [];
+    var failure = null;
     for (var w = 0; w < size; w++) {
       workers.push((async function () {
-        while (true) {
+        while (!failure) {
           var idx = index++;
           if (idx >= n) return;
-          await worker(items[idx], idx);
+          try { await worker(items[idx], idx); }
+          catch (e) { failure = failure || e; }
         }
       })());
     }
-    return Promise.all(workers);
+    // 等已经开始的读写全部结束，再丢弃暂存桶或重试，避免迟到的写入污染下一轮。
+    return Promise.all(workers).then(function () { if (failure) throw failure; });
   }
 
   function parseSemver(v) {
@@ -466,11 +469,12 @@
       '.hot-title{font-size:17px;font-weight:600;margin:0 0 10px;}',
       '.hot-desc{font-size:14px;color:var(--text-muted,#666);margin:0 0 16px;white-space:pre-line;word-break:break-word;}',
       '.hot-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}',
-      '.hot-btn{min-width:84px;min-height:40px;border-radius:10px;border:1px solid var(--border,#ddd);background:transparent;color:var(--text,#222);font-size:14px;font-weight:500;cursor:pointer;padding:0 14px;}',
+      '.hot-btn{min-width:84px;min-height:44px;border-radius:10px;border:1px solid var(--border,#ddd);background:transparent;color:var(--text,#222);font-size:14px;font-weight:500;cursor:pointer;padding:0 14px;}',
       '.hot-btn.primary{background:var(--brand,#4f7cff);border-color:var(--brand,#4f7cff);color:#fff;}',
-      '.hot-progress{height:8px;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
-      '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);transition:width .2s;}',
-      '.hot-status{font-size:12px;color:var(--text-muted,#666);min-height:18px;word-break:break-all;}',
+      '.hot-progress{height:8px;flex:none;border-radius:4px;background:var(--border,#e5e5e5);overflow:hidden;margin:4px 0 12px;}',
+      '[data-hot="cancel"]:disabled{opacity:.5;cursor:default;}',
+      '.hot-bar{height:100%;width:0%;background:var(--brand,#4f7cff);}',
+      '.hot-status{font-size:13px;line-height:1.6;color:var(--text-muted,#666);min-height:3.2em;white-space:pre-line;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}',
       '.cx-dialog > .hot-progress,.bk-dialog > .hot-progress{margin:4px 16px 10px;}',
       '.cx-dialog > .hot-status,.bk-dialog > .hot-status{margin:0 16px;padding-bottom:6px;}',
       '.hot-cl{margin:0;padding:10px 16px 8px;border-top:1px solid var(--border,#e5e5e5);}',
@@ -634,8 +638,8 @@
           });
         } catch (e) { dlg = null; }
         if (dlg && dlg.mask) {
-          // BK.openDialog 不支持 noMaskDismiss：在捕获阶段拦截遮罩点击/触摸
-          if (prefix === 'bk' && opts.noMaskDismiss) {
+          // 部分 CX/BK 宿主不处理 noMaskDismiss，避免误触遮罩直接取消下载。
+          if (opts.noMaskDismiss) {
             var mask = dlg.mask;
             var block = function (e) {
               if (e && e.target === mask) {
@@ -647,6 +651,7 @@
               mask.addEventListener('click', block, true);
               mask.addEventListener('touchstart', block, true);
               mask.addEventListener('touchmove', block, true);
+              mask.addEventListener('touchend', block, true);
             } catch (e) {}
           }
           return { mask: dlg.mask, close: function () { try { dlg.close(); } catch (e) {} } };
@@ -827,7 +832,7 @@
     var cls = dialogClassNames(prefix);
     var html = '<div class="' + cls.dialog + '" role="dialog" aria-modal="true">' +
       '<div class="' + cls.title + '">' + escHtml(title) + '</div>' +
-      '<div class="hot-progress"><div class="hot-bar" id="hotProgressBar"></div></div>' +
+      '<div class="hot-progress" role="progressbar" aria-label="' + escHtml(title) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="hot-bar" id="hotProgressBar"></div></div>' +
       '<div class="hot-status" id="hotProgressText">' + escHtml(initialText || '') + '</div>' +
       '<div class="' + cls.actions + '"><button class="' + cls.cancel + '" data-hot="cancel" type="button">取消</button></div>' +
       '</div>';
@@ -844,17 +849,23 @@
     }, prefix);
     var barEl = overlay.mask.querySelector('#hotProgressBar');
     var textEl = overlay.mask.querySelector('#hotProgressText');
+    var cancelEl = overlay.mask.querySelector('[data-hot="cancel"]');
     overlay.mask.addEventListener('click', function (e) {
       var btn = findAction(e.target);
       if (btn && btn.getAttribute('data-hot') === 'cancel' && typeof cancelCb === 'function') cancelCb();
     });
     return {
-      update: function (text, pct) {
+      update: function (text, pct, detail) {
         var showPct = (typeof pct === 'number' && isFinite(pct));
         var clamped = showPct ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
-        if (textEl) textEl.textContent = (text || '') + (showPct ? (text ? ' · ' : '') + clamped + '%' : '');
-        if (barEl && showPct) barEl.style.width = clamped + '%';
+        if (textEl) textEl.textContent = (text || '') + (showPct ? (text ? ' · ' : '') + clamped + '%' : '') +
+          (detail ? '\n' + detail : '');
+        if (barEl && showPct) {
+          barEl.style.width = clamped + '%';
+          if (barEl.parentNode) barEl.parentNode.setAttribute('aria-valuenow', String(clamped));
+        }
       },
+      setCancellable: function (enabled) { if (cancelEl) cancelEl.disabled = !enabled; },
       onCancel: function (cb) { cancelCb = cb; },
       close: function () {
         if (finished) return;
@@ -868,7 +879,7 @@
   // 请求
   // ---------------------------------------------------------------------------
 
-  function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+  function fetchWithTimeout(url, options, timeoutMs, externalSignal, readBody) {
     return new Promise(function (resolve, reject) {
       if (externalSignal && externalSignal.aborted) { reject(makeCancelError()); return; }
       var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -894,7 +905,13 @@
         try { if (controller) controller.abort(); } catch (e) {}
         reject(new Error('请求超时'));
       }
-      timer = setTimeout(onTimeout, timeoutMs || FETCH_TIMEOUT_MS);
+      // 响应头不代表下载完成。收到数据时重新计时，慢速大文件可继续，断流仍可取消和超时。
+      function resetTimeout() {
+        if (finished) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(onTimeout, timeoutMs || FETCH_TIMEOUT_MS);
+      }
+      resetTimeout();
       if (externalSignal) {
         try { externalSignal.addEventListener('abort', onExternalAbort); } catch (e) {}
       }
@@ -915,6 +932,8 @@
         return;
       }
       Promise.resolve(p).then(function (res) {
+        if (!finished) return readBody ? readBody(res, resetTimeout) : res;
+      }).then(function (res) {
         if (finished) return;
         finished = true;
         cleanup();
@@ -971,9 +990,10 @@
   }
 
   async function fetchText(url, signal, label) {
-    var res = await fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, signal);
-    if (!res || !res.ok) throw new Error((label || '请求') + '失败: HTTP ' + (res ? res.status : '?'));
-    return await res.text();
+    return fetchWithTimeout(url, { cache: 'no-store' }, FETCH_TIMEOUT_MS, signal, function (res) {
+      if (!res || !res.ok) throw new Error((label || '请求') + '失败: HTTP ' + (res ? res.status : '?'));
+      return res.text();
+    });
   }
 
   async function fetchRelease(baseUrls, signal) {
@@ -1139,6 +1159,16 @@
     return 'hot-' + APP + '-' + version;
   }
 
+  // 无显式桶名的是旧版元数据；同版本重装交替使用两个桶，不能先删除在用的桶。
+  function hotBucket(meta, slot) {
+    var version = meta && meta[slot + 'Version'];
+    if (!version || meta.app !== APP) return '';
+    var name = hotCacheName(version);
+    var bucket = meta[slot + 'Cache'];
+    if (bucket == null || bucket === name) return name;
+    return bucket === name + '-alt' ? bucket : '';
+  }
+
   function originBase() {
     if (global.location && global.location.origin && global.location.origin !== 'null') return global.location.origin + '/';
     return '';
@@ -1152,13 +1182,37 @@
     return path;
   }
 
-  async function readHotMeta() {
+  async function readHotMeta(strict) {
     if (!hasCacheStorage()) return null;
     try {
       var cache = await global.caches.open(HOT_META_CACHE);
       var res = await cache.match(HOT_META_KEY);
       if (!res) return null;
-      return await res.json();
+      var meta = await res.json();
+      return meta && meta.app === APP ? meta : null;
+    } catch (e) {
+      // 清理或替换缓存时遇到读取异常必须停下，不能把暂时读不到当成没有活动版本。
+      if (strict) throw e;
+      return null;
+    }
+  }
+
+  // 首装只认本地已提交的清单和文件，不能把页面版本或从网络取回的清单当成已安装。
+  async function cachedManifest(meta, slot, checkFiles) {
+    var name = hotBucket(meta, slot);
+    if (!name) return null;
+    try {
+      var cache = await global.caches.open(name);
+      var res = await cacheMatchPath(cache, 'hot/manifest.json');
+      if (!res) return null;
+      var manifest = validateManifest(await res.json(), meta[slot + 'Version'], APP);
+      if (checkFiles) {
+        // 一次读取键列表即可发现浏览器清理或部分丢失，不必每次启动重读并哈希所有正文。
+        var keys = await cache.keys();
+        var paths = new Set(keys.map(function (req) { return req.url; }));
+        if (!manifest.files.every(function (file) { return paths.has(assetCacheKey(file.path)); })) return null;
+      }
+      return manifest;
     } catch (e) { return null; }
   }
 
@@ -1191,17 +1245,16 @@
     }, 60);
   }
 
-  function notifySW(msg) {
+  function notifySW(type) {
     try {
+      var msg = { type: type };
       var sw = global.navigator && global.navigator.serviceWorker;
       if (!sw) return;
       if (sw.controller) sw.controller.postMessage(msg);
-      if (typeof sw.getRegistrations === 'function') {
-        sw.getRegistrations().then(function (regs) {
-          for (var i = 0; i < regs.length; i++) {
-            if (regs[i].active) regs[i].active.postMessage(msg);
-            if (regs[i].waiting) regs[i].waiting.postMessage(msg);
-          }
+      if (typeof sw.getRegistration === 'function') {
+        sw.getRegistration().then(function (reg) {
+          if (reg && reg.active && reg.active !== sw.controller) reg.active.postMessage(msg);
+          if (reg && reg.waiting) reg.waiting.postMessage(msg);
         }).catch(function () {});
       }
     } catch (e) {}
@@ -1237,49 +1290,31 @@
       },
 
       readLocalManifest: async function () {
-        if (!hasCacheStorage()) return null;
-        var meta = (await readHotMeta()) || {};
-        if (meta.activeVersion) {
-          try {
-            var cache = await global.caches.open(hotCacheName(meta.activeVersion));
-            var res = await cacheMatchPath(cache, 'hot/manifest.json');
-            if (res) {
-              var m = validateManifest(await res.json(), BUILD_VERSION, APP);
-              return m;
-            }
-          } catch (e) {
-            // 忽略，尝试内置 manifest
-          }
-        }
-        try {
-          var base = originBase();
-          if (!base) return null;
-          var fetched = await fetchText(joinUrl(base, 'hot/manifest.json') + '?t=' + Date.now(), null, '本地 manifest');
-          var json = JSON.parse(fetched);
-          if (!json || json.version !== BUILD_VERSION) return null;
-          return validateManifest(json, BUILD_VERSION, APP);
-        } catch (e) {
-          return null;
-        }
+        return cachedManifest(await readHotMeta(), 'active', false);
       },
 
-      // opts.reinstall=true 时先写入独立暂存桶 hot-<app>-<ver>-stage，提交校验通过后再切换覆盖正式桶，
-      // 下载失败/取消不会影响当前正在使用的版本缓存
+      // 暂存期间 SW 只读 activeCache。校验结束后只切指针，避免重装复制中断破坏旧版。
       beginStage: async function (version, opts) {
         if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
-        var bucket = (opts && opts.reinstall) ? (hotCacheName(version) + '-stage') : hotCacheName(version);
+        var meta = await readHotMeta(true);
+        var reserved = ['active', 'pending', 'previous'].map(function (slot) { return hotBucket(meta, slot); });
+        var bucket = hotCacheName(version);
+        if (reserved.indexOf(bucket) >= 0 || (opts && opts.reinstall && !meta && (await global.caches.keys()).indexOf(bucket) >= 0)) {
+          bucket += '-alt';
+        }
+        if (reserved.indexOf(bucket) >= 0) throw new Error('该版本正在使用，请重启应用后再试');
         stageBuckets[version] = bucket;
-        try { await global.caches.delete(bucket); } catch (e) {}
+        await global.caches.delete(bucket);
         await global.caches.open(bucket);
       },
 
-      copyReuse: async function (version, items, activeVersion) {
+      copyReuse: async function (version, items, activeVersion, onProgress) {
         if (!hasCacheStorage() || !items || !items.length) return [];
         var meta = (await readHotMeta()) || {};
-        var targetName = hotCacheName(version);
+        var targetName = stageBuckets[version];
         var sourceCaches = [];
-        var activeHot = meta.activeVersion || activeVersion || '';
-        if (activeHot) sourceCaches.push(hotCacheName(activeHot));
+        var activeHot = hotBucket(meta, 'active');
+        if (activeHot && activeHot !== targetName) sourceCaches.push(activeHot);
         var keys = await global.caches.keys();
         for (var i = 0; i < keys.length; i++) {
           var k = keys[i];
@@ -1294,6 +1329,7 @@
           try { sourceCacheObjs.push(await global.caches.open(sourceCaches[c0])); } catch (e) {}
         }
         var handled = [];
+        var checked = 0;
         await runPool(items, LOCAL_CONCURRENCY, async function (item) {
           var found = null;
           for (var c = 0; c < sourceCacheObjs.length && !found; c++) {
@@ -1313,6 +1349,7 @@
             await target.put(assetCacheKey(item.path), makeBytesResponse(found.bytes, found.type));
             handled.push(item.path);
           }
+          if (onProgress) onProgress(++checked, items.length);
         });
         return handled;
       },
@@ -1323,14 +1360,15 @@
         await cache.put(assetCacheKey(item.path), makeBytesResponse(bytes, contentType));
       },
 
-      commit: async function (version, manifest) {
+      commit: async function (version, manifest, opts) {
         if (!hasCacheStorage()) throw new Error('当前环境不支持 Cache Storage');
-        var finalName = hotCacheName(version);
-        var stageName = stageBuckets[version] || finalName;
+        var stageName = stageBuckets[version];
+        if (!stageName) throw new Error('暂存缓存不存在');
         var stage = await global.caches.open(stageName);
         // 提交前逐文件复核暂存内容，避免写入不完整/损坏的版本（此时尚未触碰正式桶）
-        // 本地读/哈希并发执行：换版本时这里要复核整个清单（几百个文件），串行会卡在“正在提交更新…
+        // 本地读/哈希并发执行，按真正校验完成的文件数反馈进度。
         var files = (manifest && manifest.files) || [];
+        var verified = 0;
         await runPool(files, LOCAL_CONCURRENCY, async function (f) {
           var staged = await cacheMatchPath(stage, f.path);
           if (!staged) throw new Error('暂存文件缺失: ' + f.path);
@@ -1338,55 +1376,47 @@
           if (bytes.length !== f.size) throw new Error('暂存文件大小不符: ' + f.path);
           var hex = await sha256Hex(bytes);
           if (hex !== String(f.sha256 || '').toLowerCase()) throw new Error('暂存文件校验失败: ' + f.path);
+          if (opts && opts.onVerify) opts.onVerify(++verified, files.length);
         });
-        var finalCache = stage;
-        if (stageName !== finalName) {
-          // 独立暂存桶：全部校验通过后才替换正式桶，并把暂存文件切换过去
-          try { await global.caches.delete(finalName); } catch (e) {}
-          finalCache = await global.caches.open(finalName);
-          await runPool(files, LOCAL_CONCURRENCY, async function (fj) {
-            var src = await cacheMatchPath(stage, fj.path);
-            if (!src) throw new Error('暂存文件缺失: ' + fj.path);
-            var buf = new Uint8Array(await src.arrayBuffer());
-            var type = 'application/octet-stream';
-            try { type = (src.headers && src.headers.get && src.headers.get('content-type')) || type; } catch (e) {}
-            await finalCache.put(assetCacheKey(fj.path), makeBytesResponse(buf, type));
-          });
-        }
-        await finalCache.put(assetCacheKey('hot/manifest.json'), new Response(JSON.stringify(manifest), {
+        await stage.put(assetCacheKey('hot/manifest.json'), new Response(JSON.stringify(manifest), {
           headers: { 'Content-Type': 'application/json' }
         }));
-        var meta = (await readHotMeta()) || {};
+        var meta = (await readHotMeta(true)) || {};
         meta.app = APP;
         meta.baseVersion = BUILD_VERSION;
         meta.baseLine = BASE_LINE;
         meta.activeVersion = meta.activeVersion || '';
         meta.pendingVersion = version;
+        meta.pendingCache = stageName;
         meta.pendingAt = Date.now();
         meta.bootPending = !!meta.bootPending;
         await writeHotMeta(meta);
-        if (stageName !== finalName) {
-          try { await global.caches.delete(stageName); } catch (e) {}
-        }
         delete stageBuckets[version];
         notifySW('HOT_META_CHANGED');
       },
 
-      activate: async function (version) {
-        var meta = (await readHotMeta()) || {};
-        var prevHot = meta.activeVersion || '';
+      activate: async function (version, opts) {
+        var meta = (await readHotMeta(true)) || {};
+        var pending = hotBucket(meta, 'pending');
+        if (!pending || meta.pendingVersion !== version) throw new Error('待生效版本已改变，请重新检查更新');
+        var keepPrevious = meta.activeVersion && meta.activeVersion !== version && !(opts && opts.reinstall);
+        meta.previousCache = keepPrevious ? hotBucket(meta, 'active') : '';
+        meta.previousVersion = keepPrevious ? meta.activeVersion : '';
         meta.app = APP;
         meta.baseVersion = BUILD_VERSION;
         meta.baseLine = BASE_LINE;
         meta.activeVersion = version;
-        meta.previousVersion = (prevHot && prevHot !== version) ? prevHot : '';
+        meta.activeCache = pending;
         meta.pendingVersion = '';
-        meta.bootPending = true;
+        meta.pendingCache = '';
+        meta.bootPending = !(opts && opts.noReload);
         meta.bootAttempts = 0;
         meta.activeUpdatedAt = Date.now();
         await writeHotMeta(meta);
         notifySW('HOT_META_CHANGED');
-        reloadPage();
+        notifySW('SKIP_WAITING');
+        if (opts && opts.reinstall) await clearPwaOldCaches(version, opts.full);
+        if (meta.bootPending) reloadPage();
         return true;
       },
 
@@ -1408,14 +1438,7 @@
         if (!meta || !meta.bootPending) return false;
         var attempts = (parseInt(meta.bootAttempts, 10) || 0) + 1;
         if (attempts >= MAX_BOOT_ATTEMPTS) {
-          meta.activeVersion = meta.previousVersion || '';
-          meta.previousVersion = '';
-          meta.pendingVersion = '';
-          meta.bootPending = false;
-          meta.bootAttempts = 0;
-          await writeHotMeta(meta);
-          notifySW('HOT_META_CHANGED');
-          reloadPage();
+          await this.rollback();
           return 'rollback';
         }
         meta.bootAttempts = attempts;
@@ -1426,9 +1449,12 @@
       },
 
       rollback: async function () {
-        var meta = (await readHotMeta()) || {};
+        var meta = (await readHotMeta(true)) || {};
+        meta.activeCache = hotBucket(meta, 'previous');
         meta.activeVersion = meta.previousVersion || '';
+        meta.previousCache = '';
         meta.previousVersion = '';
+        meta.pendingCache = '';
         meta.pendingVersion = '';
         meta.bootPending = false;
         meta.bootAttempts = 0;
@@ -1440,11 +1466,9 @@
 
       cleanup: async function () {
         if (!hasCacheStorage()) return;
-        var meta = (await readHotMeta()) || {};
+        var meta = (await readHotMeta(true)) || {};
         var keep = {};
-        if (meta.activeVersion) keep[hotCacheName(meta.activeVersion)] = true;
-        if (meta.previousVersion) keep[hotCacheName(meta.previousVersion)] = true;
-        if (meta.pendingVersion) keep[hotCacheName(meta.pendingVersion)] = true;
+        ['active', 'previous', 'pending'].forEach(function (slot) { keep[hotBucket(meta, slot)] = true; });
         // 正在下载/提交的暂存桶也不能当陈旧缓存清理
         for (var sv in stageBuckets) {
           if (Object.prototype.hasOwnProperty.call(stageBuckets, sv)) {
@@ -1464,14 +1488,10 @@
         if (!hasCacheStorage()) return;
         var bucket = stageBuckets[version];
         delete stageBuckets[version];
-        // 重新下载使用独立暂存桶：丢弃时只删暂存桶，正式版本缓存保持不动
-        if (bucket && bucket !== hotCacheName(version)) {
-          try { await global.caches.delete(bucket); } catch (e) {}
-          return;
-        }
-        var meta = (await readHotMeta()) || {};
-        if (meta.activeVersion === version || meta.pendingVersion === version) return;
-        try { await global.caches.delete(hotCacheName(version)); } catch (e) {}
+        if (!bucket) return;
+        var meta = await readHotMeta(true);
+        if (['active', 'pending', 'previous'].some(function (slot) { return hotBucket(meta, slot) === bucket; })) return;
+        try { await global.caches.delete(bucket); } catch (e) {}
       }
     };
   }
@@ -1678,34 +1698,93 @@
     return false;
   }
 
-  async function performUpdate(base, release, manifest, diff, state, opts) {
-    var ap = getAdapter();
+  function startDownload(title, initialText) {
+    var progress = showProgressOverlay(title, initialText);
     var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    var op = { cancelled: false, committing: false, controller: controller };
+    var op = { cancelled: false, committing: false, controller: controller, progress: progress };
     currentOperation = op;
-    var progress = showProgressOverlay(
-      (opts && opts.progressTitle) ? opts.progressTitle : ('正在更新到 v' + release.version),
-      '准备下载…'
-    );
-    var dlStartedAt = 0;
     progress.onCancel(function () {
-      if (op.committing) return;
-      op.cancelled = true;
-      try { if (op.controller) op.controller.abort(); } catch (e) {}
-      progress.update('正在取消…', 0);
+      if (currentOperation === op) cancel();
     });
+    return op;
+  }
+
+  function endDownload(op) {
+    if (currentOperation === op) currentOperation = null;
+    try { op.progress.close(); } catch (e) {}
+  }
+
+  // 四端 SW 均放行显式 no-cache 的文件请求，避免被旧缓存拦截。大文件按流更新，
+  // 不支持 ReadableStream 的 WebView 仍用 arrayBuffer；任何情况下都要校验后才写入。
+  async function downloadFile(base, file, signal, onBytes) {
+    var url = joinUrl(base, file.path);
+    url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
+    // 浏览器禁用 HTTP 缓存时会把 no-cache 改为 reload，显式标记避免 SW 返回旧文件。
+    if (!isNativePlatform()) url += '&__hot=1';
+    var data = await fetchWithTimeout(url, { cache: 'no-cache' }, FETCH_TIMEOUT_MS, signal, async function (res, resetTimeout) {
+      if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
+      var bytes;
+      if (onBytes && res.body && typeof res.body.getReader === 'function') {
+        var reader = res.body.getReader();
+        bytes = new Uint8Array(file.size);
+        var received = 0;
+        while (true) {
+          var part = await reader.read();
+          if (part.done) break;
+          resetTimeout();
+          if (received + part.value.length > file.size) {
+            reader.cancel().catch(function () {});
+            throw new Error('文件大小不符: ' + file.path);
+          }
+          bytes.set(part.value, received);
+          received += part.value.length;
+          onBytes(received);
+        }
+        if (received !== file.size) throw new Error('文件大小不符: ' + file.path);
+      } else {
+        bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length !== file.size) throw new Error('文件大小不符: ' + file.path);
+      }
+      return { bytes: bytes, type: (res.headers && res.headers.get && res.headers.get('content-type')) || 'application/octet-stream' };
+    });
+    if (await sha256Hex(data.bytes) !== file.sha256) throw new Error('文件校验失败: ' + file.path);
+    return data;
+  }
+
+  // 同一站点的多个窗口不能同时重建或清理同一个版本桶。旧浏览器仍由页内 activeTask 互斥。
+  function withCacheLock(work) {
+    var locks = global.navigator && global.navigator.locks;
+    if (!isNativePlatform() && locks && typeof locks.request === 'function') {
+      return locks.request('hot-cache-' + APP, work);
+    }
+    return work();
+  }
+
+  async function performUpdate(base, release, manifest, diff, state, opts) {
+    return withCacheLock(function () { return writeUpdate(base, release, manifest, diff, state, opts || {}); });
+  }
+
+  async function writeUpdate(base, release, manifest, diff, state, opts) {
+    var ap = getAdapter();
+    var op = opts.installOperation || startDownload(opts.progressTitle || ('正在更新到 v' + release.version), '准备下载…');
+    var progress = op.progress;
+    var signal = op.controller && op.controller.signal;
+    var web = !isNativePlatform();
 
     try {
       for (var attempt = 0; attempt < 2; attempt++) {
-        await ap.beginStage(release.version, { reinstall: !!(opts && opts.reinstall) });
+        await ap.beginStage(release.version, { reinstall: !!opts.reinstall });
         if (op.cancelled) throw makeCancelError();
-        dlStartedAt = Date.now();
 
         var handled = [];
+        var downloadStart = 0;
         if (attempt === 0 && diff.reused.length && typeof ap.copyReuse === 'function') {
-          try {
-            handled = await ap.copyReuse(release.version, diff.reused, state.activeVersion);
-          } catch (e) { handled = []; }
+          handled = await ap.copyReuse(release.version, diff.reused, state.activeVersion, function (done, total) {
+            if (op.cancelled) throw makeCancelError();
+            // 增量包可能只下载一两个文件，先给本地复用阶段预留进度。
+            downloadStart = 10 * done / total;
+            progress.update('正在复用本地资源 ' + done + '/' + total, downloadStart);
+          });
           if (!Array.isArray(handled)) handled = [];
         }
 
@@ -1724,70 +1803,72 @@
         var totalBytes = 0;
         for (var t = 0; t < toDownload.length; t++) totalBytes += toDownload[t].size || 0;
         var downloaded = 0;
-        var index = 0;
-        var failure = null;
+        var completed = 0;
         var totalCount = toDownload.length;
+        var dlStartedAt = Date.now();
+        var lastPaint = 0;
+        var downloadEnd = web ? 95 : 99;
 
-        if (totalCount === 0) {
-          progress.update('正在提交更新…', 100);
-        }
-
-        var worker = async function () {
-          while (true) {
+        var renderDownload = function (force) {
+          var now = Date.now();
+          if (op.cancelled || (!force && now - lastPaint < 80)) return;
+          lastPaint = now;
+          var fraction = totalBytes ? downloaded / totalBytes : completed / totalCount;
+          var speed = Math.round(downloaded / Math.max(0.2, (now - dlStartedAt) / 1000));
+          progress.update((attempt ? '正在重新下载 ' : '正在下载 ') + completed + '/' + totalCount,
+            downloadStart + fraction * (downloadEnd - downloadStart),
+            formatBytes(downloaded) + ' / ' + formatBytes(totalBytes) + ' · ' + formatBytes(speed) + '/s');
+        };
+        if (totalCount) renderDownload(true);
+        await runPool(toDownload, CONCURRENCY, async function (file) {
+          var counted = 0;
+          function received(n) {
+            // 同一文件重试时，重复收到的字节既不重复累加，也不让进度倒退。
+            if (n <= counted || op.cancelled) return;
+            downloaded += n - counted;
+            counted = n;
+            renderDownload(false);
+          }
+          var data;
+          for (var retry = 0; ; retry++) {
             if (op.cancelled) throw makeCancelError();
-            if (failure) return;
-            var idx = index++;
-            if (idx >= totalCount) return;
-            var file = toDownload[idx];
             try {
-              var url = joinUrl(base, file.path);
-              url += (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + file.sha256.slice(0, 12);
-              // 必须用 no-cache（而非 no-store）：四端 SW 均约定放行页面显式标记 no-cache 的请求；
-              // 若被 SW 缓存优先拦截，会拿到旧版本的 js/css 导致“文件大小不符/文件校验失败”
-              var res = await fetchWithTimeout(url, { cache: 'no-cache' }, FETCH_TIMEOUT_MS, controller ? controller.signal : null);
-              if (!res || !res.ok) throw new Error('下载失败: ' + file.path + '（HTTP ' + (res ? res.status : '?') + '）');
-              var buf = await res.arrayBuffer();
-              var bytes = new Uint8Array(buf);
-              if (bytes.length !== file.size) throw new Error('文件大小不符: ' + file.path);
-              var hex = await sha256Hex(bytes);
-              if (hex !== file.sha256) throw new Error('文件校验失败: ' + file.path);
-              if (op.cancelled) throw makeCancelError();
-              var ct = 'application/octet-stream';
-              try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ct; } catch (e) {}
-              await ap.putStageFile(release.version, file, bytes, ct);
-              downloaded += bytes.length;
-              var pct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 99)) : 99;
-              var elapsed = Math.max(0.2, (Date.now() - dlStartedAt) / 1000);
-              var speed = Math.round(downloaded / elapsed);
-              progress.update('正在下载 ' + (idx + 1) + '/' + totalCount + ' · ' + formatBytes(downloaded) + ' / ' + formatBytes(totalBytes) + ' · ' + formatBytes(speed) + '/s', pct);
+              data = await downloadFile(base, file, signal, web ? received : null);
+              break;
             } catch (e) {
-              if (!failure) failure = e;
-              return;
+              if (!web || retry || op.cancelled || isCancelError(e)) throw e;
+              progress.update('下载中断，正在重试：' + file.path);
             }
           }
-        };
-
-        if (totalCount > 0) {
-          var workers = [];
-          var workerCount = Math.min(CONCURRENCY, totalCount);
-          for (var w = 0; w < workerCount; w++) workers.push(worker());
-          await Promise.all(workers);
           if (op.cancelled) throw makeCancelError();
-          if (failure) throw failure;
-        }
+          await ap.putStageFile(release.version, file, data.bytes, data.type);
+          downloaded += data.bytes.length - counted;
+          completed++;
+          renderDownload(true);
+        });
         if (op.cancelled) throw makeCancelError();
 
         op.committing = true;
-        progress.update(attempt === 0 ? '正在提交更新…' : '正在重新校验并提交…', 100);
+        progress.setCancellable(false);
+        progress.update(web ? '正在校验离线资源…' : '正在提交更新…', downloadEnd);
         try {
-          await ap.commit(release.version, manifest, { fromBase: !!(opts && opts.fromBase), reinstall: !!(opts && opts.reinstall) });
-          progress.close();
+          await ap.commit(release.version, manifest, {
+            fromBase: !!opts.fromBase, reinstall: !!opts.reinstall,
+            onVerify: function (done, total) {
+              progress.update('正在校验离线资源 ' + done + '/' + total, downloadEnd + 4 * done / total);
+            }
+          });
+          if (!opts.installOperation) {
+            progress.update('更新已就绪', 100);
+            if (web && typeof document !== 'undefined') await new Promise(function (resolve) { setTimeout(resolve, 300); });
+          }
           return { status: 'done' };
         } catch (commitErr) {
           op.committing = false;
+          progress.setCancellable(true);
           if (op.cancelled || isCancelError(commitErr)) throw commitErr;
-          try { await ap.discardStage(release.version); } catch (e2) {}
-          if (attempt === 0) {
+          if (attempt === 0 && commitErr && commitErr.name !== 'QuotaExceededError') {
+            try { await ap.discardStage(release.version); } catch (e2) {}
             progress.update('提交校验失败，正在重新下载全部文件…', 0);
             continue;
           }
@@ -1796,12 +1877,12 @@
       }
       throw new Error('更新重试次数已用尽');
     } catch (e) {
-      try { progress.close(); } catch (e2) {}
       try { await ap.discardStage(release.version); } catch (e2) {}
       if (op.cancelled || isCancelError(e)) return { status: 'cancelled' };
+      if (e && e.name === 'QuotaExceededError') return { status: 'error', error: '可用存储空间不足，请释放一些空间后重试。' };
       return { status: 'error', error: e && e.message ? e.message : String(e) };
     } finally {
-      currentOperation = null;
+      if (!opts.installOperation) endDownload(op);
     }
   }
 
@@ -2141,7 +2222,7 @@
     if (typeof meta.size !== 'number' || !isFinite(meta.size) || meta.size <= 0) throw new Error('dev-apk.json size 无效');
     if (typeof meta.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(meta.sha256)) throw new Error('dev-apk.json sha256 无效');
     if (meta.file !== undefined && meta.file !== null) {
-      if (typeof meta.file !== 'string' || !/\.apk$/i.test(meta.file)) throw new Error('dev-apk.json file 无效');
+      if (typeof meta.file !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.apk$/i.test(meta.file)) throw new Error('dev-apk.json file 无效');
     }
     return meta;
   }
@@ -2160,6 +2241,7 @@
         var json = null;
         try { json = JSON.parse(text); } catch (e) { throw new Error('dev-apk.json 解析失败'); }
         validateDevApkMeta(json);
+        if (json.file && json.file !== cfg.apkName) throw new Error('dev-apk.json 与配置的安装包文件名不匹配');
         return { meta: json, url: raw };
       } catch (e) {
         if (isCancelError(e)) throw e;
@@ -2335,6 +2417,7 @@
     var pState;
     try { pState = getAdapter().getState(); } catch (e) { pState = Promise.resolve(null); }
     Promise.resolve(pState).then(function (state) {
+      if (zone.isConnected === false || zone._hotDevData !== data) return;
       data.state = state || null;
       reconcileDevInstalled(state);
       var inst = getDevInstalled();
@@ -2781,7 +2864,9 @@
   // 清掉指定版本之外的旧缓存：full=false 只清热更桶（hot-<app>-*）；full=true 清掉全部业务/数据缓存
   async function clearPwaOldCaches(version, full) {
     var keep = {};
-    keep[hotCacheName(version)] = true;
+    var meta = await readHotMeta();
+    if (!meta || meta.activeVersion !== version || !hotBucket(meta, 'active')) return;
+    keep[hotBucket(meta, 'active')] = true;
     keep[HOT_META_CACHE] = true;
     try {
       if (global.caches && typeof global.caches.keys === 'function') {
@@ -2803,11 +2888,11 @@
     }
   }
 
-  async function finishReapply(result, ap, release, setStatus, failDialog) {
+  async function finishReapply(result, ap, release, setStatus, failDialog, activateOpts) {
     if (result && result.status === 'done') {
       setStatus('更新完成');
       try {
-        await ap.activate(release.version);
+        await ap.activate(release.version, activateOpts);
       } catch (e) {
         return failDialog('重启失败', e && e.message ? e.message : String(e));
       }
@@ -2902,11 +2987,7 @@
       reinstall: true,
       progressTitle: opts.progressTitle || ('正在重新下载 v' + release.version)
     });
-    if (pwaResult && pwaResult.status === 'done') {
-      // 新版本桶已切换并校验完成，再清理旧缓存；清理失败不影响新版本
-      try { await clearPwaOldCaches(release.version, full); } catch (e) {}
-    }
-    return finishReapply(pwaResult, ap, release, setStatus, failDialog);
+    return finishReapply(pwaResult, ap, release, setStatus, failDialog, { reinstall: true, full: full });
   }
 
   async function checkForUpdates(opts) {
@@ -3234,6 +3315,8 @@
   function cancel() {
     if (!currentOperation || currentOperation.committing) return false;
     currentOperation.cancelled = true;
+    currentOperation.progress.setCancellable(false);
+    currentOperation.progress.update('正在取消…');
     try { if (currentOperation.controller) currentOperation.controller.abort(); } catch (e) {}
     return true;
   }
@@ -3302,7 +3385,7 @@
           return;
         }
         var ap = getAdapter();
-        if (ap.cleanup) Promise.resolve(ap.cleanup()).catch(function () {});
+        if (ap.cleanup) Promise.resolve(withCacheLock(function () { return ap.cleanup(); })).catch(function () {});
       } catch (e) {
         if (attempts < CLEANUP_MAX_RETRY) {
           attempts++;
@@ -3313,18 +3396,126 @@
     setTimeout(run, CLEANUP_DELAY);
   }
 
+  function isStandalonePwa() {
+    if (isNativePlatform() || !global.navigator || !CFG.app || !CFG.version) return false;
+    var root = typeof document !== 'undefined' && document.documentElement;
+    if (root && root.classList && (root.classList.contains('cx-disguise') || root.classList.contains('bk-disguise'))) return false;
+    var host = APP === 'books' ? global.BK : global.CX;
+    if (host && typeof host.isStandalonePWA === 'function') return host.isStandalonePWA();
+    return global.navigator.standalone === true || !!(global.matchMedia && global.matchMedia('(display-mode: standalone)').matches);
+  }
+
+  // 页面负责注册 SW。注册失败时 ready 会一直 pending，不能永久挡住主界面。
+  function waitForPwaWorker(signal) {
+    var sw = global.navigator.serviceWorker;
+    if (!sw || !hasCacheStorage()) throw new Error('浏览器不支持离线存储，请检查站点权限。');
+    if (sw.controller) return;
+    if (!sw.ready) throw new Error('离线服务不可用，请检查浏览器设置。');
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { finish(new Error('离线服务启动超时，请联网后重试。')); }, FETCH_TIMEOUT_MS);
+      function abort() { finish(makeCancelError()); }
+      function finish(error) {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', abort);
+        if (error) reject(error); else resolve();
+      }
+      if (signal && signal.aborted) return abort();
+      if (signal) signal.addEventListener('abort', abort);
+      sw.ready.then(function () { finish(); }, finish);
+    });
+  }
+
+  async function installOfflineResources() {
+    var meta = await readHotMeta(true);
+    if (await cachedManifest(meta, 'active', true)) return { status: 'installed' };
+    if (meta && meta.pendingVersion && await cachedManifest(meta, 'pending', true)) return { status: 'pending' };
+    var op = startDownload('正在安装离线资源', '正在准备离线服务…');
+    var signal = op.controller && op.controller.signal;
+    try {
+      await waitForPwaWorker(signal);
+      if (op.cancelled) throw makeCancelError();
+      if (global.navigator.onLine === false) throw new Error('当前处于离线状态，请联网后重试。');
+      op.progress.update('正在获取资源清单…', 0);
+      var fetched = await fetchRelease(getBaseUrls(), signal);
+      var release = fetched.release;
+      var base = fetched.base;
+      if (compareSemver(release.version, BUILD_VERSION) < 0 ||
+          (meta && meta.activeVersion && compareSemver(release.version, meta.activeVersion) < 0)) {
+        throw new Error('服务器版本低于本机版本，请稍后重试。');
+      }
+      var manifest = await fetchManifest(release, base, signal);
+      if (op.cancelled) throw makeCancelError();
+      // 从旧页面首次进入时，准备离线资源可能同时涉及升级。仍需得到用户确认。
+      if (release.version !== BUILD_VERSION) {
+        endDownload(op);
+        var choice = await showActionDialog({
+          title: '安装离线资源并更新到 v' + release.version,
+          desc: '当前版本：v' + BUILD_VERSION + '\n需要下载 ' + formatBytes(manifest.totalSize) + '，完成后自动刷新。',
+          confirmText: '安装并更新', confirmValue: 'install', cancelText: '稍后', hideDevZone: true
+        });
+        if (choice !== 'install') return { status: 'cancelled' };
+        op = startDownload('正在安装离线资源', '准备下载…');
+      }
+      var diff = computeDiff(null, manifest);
+      var result = await writeUpdate(base, release, manifest, diff, {}, { installOperation: op });
+      if (result.status === 'error') throw new Error(result.error);
+      if (result.status !== 'done') return result;
+      // 首装通常就是当前页面的版本，直接启用离线桶，不刷新、不打断当前阅读。
+      await getAdapter().activate(release.version, { noReload: release.version === BUILD_VERSION });
+      writeLS(LS_LAST, String(Date.now()));
+      op.progress.update('离线资源已就绪', 100);
+      await new Promise(function (resolve) { setTimeout(resolve, 450); });
+      return { status: 'done', version: release.version };
+    } finally {
+      endDownload(op);
+    }
+  }
+
+  async function preparePwa() {
+    if (activeTask) return activeTask;
+    var task = (async function () {
+      while (true) {
+        try {
+          // 在锁内再次检查本地清单，另一窗口可能已经装好了。
+          return await withCacheLock(installOfflineResources);
+        } catch (e) {
+          if (isCancelError(e)) return { status: 'cancelled' };
+          var choice = await showActionDialog({
+            title: '离线资源安装未完成', desc: (e && e.message || String(e)) + '\n可稍后从「检查更新」重新下载。',
+            confirmText: '重试', confirmValue: 'retry', cancelText: '稍后', hideDevZone: true
+          });
+          if (choice !== 'retry') return { status: 'error' };
+        }
+      }
+    })();
+    activeTask = task;
+    activeTaskIsManual = true;
+    try {
+      var result = await task;
+      if (result.status === 'installed' && getAutoCheckSetting()) scheduleAutoCheck(AUTO_DELAY);
+      return result;
+    } finally {
+      if (activeTask === task) {
+        activeTask = null;
+        activeTaskIsManual = false;
+      }
+    }
+  }
+
   function onReady() {
     var started = false;
-    function markReady() {
+    async function markReady() {
       if (started) return;
       started = true;
       try {
         if (bootFailed) return;
         var ap = getAdapter();
         clearBootWatch();
-        if (ap.markBootOk) Promise.resolve(ap.markBootOk()).catch(function () {});
+        if (ap.markBootOk) await ap.markBootOk();
       } catch (e) {}
       scheduleStartupCleanup();
+      // 首次离线安装与自动检查更新是两件事。普通浏览器、原生壳和伪装页不下载离线包。
+      if (isStandalonePwa()) preparePwa().catch(function () {});
     }
     if (typeof document !== 'undefined' && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
       document.addEventListener('DOMContentLoaded', markReady, { once: true });
@@ -3334,7 +3525,7 @@
     if (startupBasePrompt) {
       startupBasePrompt = false;
       scheduleAutoCheck(AUTO_DELAY, { startupPrompt: true });
-    } else if (getAutoCheckSetting()) {
+    } else if (!isStandalonePwa() && getAutoCheckSetting()) {
       scheduleAutoCheck(AUTO_DELAY);
     }
   }
@@ -3344,11 +3535,19 @@
       var ap = getAdapter();
       var state = null;
       try { state = await ap.getState(); } catch (e) { state = null; }
-      if (state && state.pendingVersion && state.pendingVersion !== state.activeVersion) {
+      if (state && state.pendingVersion && (state.platform === 'web' || state.pendingVersion !== state.activeVersion)) {
         // 上次已下载并提交，等待下次启动生效
         try {
-          await ap.activate(state.pendingVersion);
-          return;
+          var meta = state.platform === 'web' ? await readHotMeta(true) : null;
+          if (state.platform !== 'web' || await cachedManifest(meta, 'pending', true)) {
+            await ap.activate(state.pendingVersion);
+            return;
+          }
+          if (meta && meta.pendingVersion === state.pendingVersion) {
+            meta.pendingVersion = '';
+            meta.pendingCache = '';
+            await writeHotMeta(meta);
+          }
         } catch (e) {}
       }
       if (state && state.bootPending && state.platform === 'web' && typeof ap.markBootFailed === 'function') {
@@ -3481,6 +3680,7 @@
       checkForUpdates: checkForUpdates,
       cancel: cancel,
       init: init,
+      preparePwa: preparePwa,
       scheduleStartupCleanup: scheduleStartupCleanup
     }
   };

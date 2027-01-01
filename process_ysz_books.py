@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 YSZ 书籍批量处理脚本
-处理 resource/ysz/ 下 122 个 txt 文件缓存，
+处理 resource/ysz/ 下的 txt 缓存和补录稿，
 提取纯文本内容，输出结构化 JSON 到 resource/zl-ysz/。
 """
 
@@ -13,6 +13,7 @@ import json
 import logging
 import argparse
 import shutil
+from collections import Counter
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
@@ -81,7 +82,8 @@ SERIES_ORDER = [
     'dfnc', 'sjzzz', 'gjczl', 'cddf', 'xpwy', 'smddz',
     'sldx', 'bbjh', 'jksc', 'hfqc', 'wypl', 'cjxl',
     'smddsf', 'xysl',
-    'hzjr', 'xlxl', 'sjrx',
+    'hzjr', 'xlxl', 'sjrx', 'qmsht', 'qcxl', 'jczz', 'slz', 'sldd',
+    'jjzd', 'jzjj', 'qfsw', 'xlcl',
     'sy_auto',
 ]
 
@@ -133,25 +135,44 @@ SY_AUTO_PROMOTE = {
     '清明上河图': 'qmsht',
 }
 
-# 需要拆分的 sy_auto 分组（每个 sub_group 独立成书，每个 item 独立成章）
-# key: Zo.txt 中的分组名称
-# value: dict with:
-#   filter_origin: 是否过滤 (出处) 篇（仅清明上河图需要）
-#   reserve_id: 是否在 sy_auto 中预留 id 位置（保持旧索引 id 不偏移）
-#     清明上河图 = False：旧代码 qmsht 特判时未递增 book_num
-#     其他 = True：旧代码中这些 group 走正常流程分配了 id
+# 拆分为多本书的分组；其中每条目录记录（含出处）独立成章。
 SPLIT_GROUPS = {
-    '清明上河图': {'filter_origin': True, 'reserve_id': False},
-    '结晶读经合辑': {'filter_origin': False, 'reserve_id': True},
-    '属灵书报及导读': {'filter_origin': False, 'reserve_id': True},
-    '十二篮子': {'filter_origin': False, 'reserve_id': True},
-    '基础造就': {'filter_origin': False, 'reserve_id': True},
-    '区服事实务手册': {'filter_origin': False, 'reserve_id': True},
-    '给寻求信徒之1000处极重要的经节': {'filter_origin': False, 'reserve_id': True},
-    '父母成全信息': {'filter_origin': False, 'reserve_id': True},
-    '牧养成全': {'filter_origin': False, 'reserve_id': True},
-    '管家成全训练': {'filter_origin': False, 'reserve_id': True},
-    '新路成全系列': {'filter_origin': False, 'reserve_id': True},
+    '清明上河图', '结晶读经合辑', '属灵书报及导读', '十二篮子', '基础造就',
+    '区服事实务手册', '给寻求信徒之1000处极重要的经节', '父母成全信息',
+    '牧养成全', '管家成全训练', '新路成全系列',
+}
+
+# 这些原来缺正文的书排在旧书之间。补录书用目录首键作固定后缀，不占用旧书的
+# 流水号；不能因为补回一本书就把后面所有书的书签、划线和阅读进度移到别的书。
+SY_AUTO_SUPPLEMENTS = {
+    '圣经电话号码': 'first-476', '圣经谜语': 'first-677', '滴灌牧养': 'dgmy',
+    '叫饥饿的得饱美食': 'first-366', '圣别生活系列': 'first-378',
+    '圣经导读': 'first-414', '圣经疑问的解答': 'first-477', '圣经鸟瞰': 'first-678',
+    '基督徒与政治': 'first-694', '基督徒生活的基本要素': 'first-705',
+    '基督徒的婚姻观': 'first-717',
+}
+
+# 原拾遗缓存缺页时才引用本地同篇原文。路径相对于 mana.stmn1.com/books/，
+# 多页合为一章时必须全部存在，不能把残页当成完整章节。来源见 resource/ysz/SUPPLEMENTS.md。
+SY_AUTO_ALIASES = {
+    # 叫饥饿的得饱美食（十二篮第四辑）
+    **{f'sy_auto-first-{365 + n}.md': (f'2/2041-4-{n}',) for n in range(1, 13)},
+    # 基督徒生活的基本要素：三册共 5 + 3 + 3 篇
+    'sy_auto-first-706.md': tuple(f'1/1044-{n}' for n in range(1, 6)),
+    'sy_auto-first-707.md': ('2/2404-1',),
+    'sy_auto-first-708.md': ('2/2404-2',),
+    'sy_auto-first-709.md': ('2/2091',),
+    'sy_auto-first-710.md': ('2/2092',),
+    'sy_auto-first-711.md': ('2/2083',),
+    'sy_auto-first-712.md': ('2/2088',),
+    'sy_auto-first-713.md': ('2/2041-1-12',),
+    'sy_auto-first-714.md': ('2/2041-9-7',),
+    'sy_auto-first-715.md': ('3/3156-6',),
+    'sy_auto-first-716.md': ('2/2082',),
+    # 基督徒的婚姻观：婚姻的基本原则、天上人间五则见证及末五篇
+    'sy_auto-first-720.md': ('2/990112',),
+    'sy_auto-first-727.md': tuple(f'2/2151-{n}' for n in range(1, 6)),
+    **{f'sy_auto-first-{728 + n}.md': (f'2/{990113 + n}',) for n in range(5)},
 }
 
 # 系列名 → Zo.txt 中的名称
@@ -843,7 +864,8 @@ def build_content_lookup(input_dir: Path) -> Dict[str, str]:
     key= 行分隔不同文档。
     """
     lookup = {}
-    txt_files = sorted(input_dir.glob('*.txt'))
+    # 先读补录稿；拿到原始缓存后，同名 key 自动改用原稿。
+    txt_files = sorted(input_dir.glob('*.txt'), key=lambda p: (not p.name.startswith('_sy_'), p.name))
     skipped = 0
 
     for txt_file in txt_files:
@@ -2015,6 +2037,21 @@ def _lookup_and_extract(url: str, lookup: Dict[str, str], is_markdown: bool = Fa
     """从查找表中获取内容并提取"""
     key = normalize_url(url)
     raw = lookup.get(key)
+    # 原包误将《神需要人》重复存入《学着作》；仅在两稿相同时用同册第八篇。
+    if key == 'sy_auto-first-373.md' and raw and raw == lookup.get('sy_auto-first-372.md'):
+        corrected = lookup.get('mana.stmn1.com/books/2/2041-4-8.html')
+        if corrected:
+            return extract_html_chapter(corrected)
+    if not raw and key in SY_AUTO_ALIASES:
+        parts = []
+        for path in SY_AUTO_ALIASES[key]:
+            page = extract_html_chapter(lookup.get(f'mana.stmn1.com/books/{path}.html', ''))
+            if not page:
+                return None
+            if len(SY_AUTO_ALIASES[key]) == 1:
+                return page
+            parts.append(f"## {page['title']}\n{page['content']}")
+        return {'title': '', 'content': '\n\n'.join(parts)}
     if not raw:
         return None
     if is_markdown or key.endswith('.md'):
@@ -2321,25 +2358,26 @@ def _assemble_sy_auto_series(data: dict, lookup: dict, verbose: bool,
     并添加 category 字段标记分组名称（用于子目录组织）。
     """
 
-    # 去重：标题+内容一致的独立条目只保留第一次出现
-    if 'items' in data:
-        data['items'] = _dedup_sy_auto_items(data['items'], lookup)
+    # 两种输出模式使用相同的目录和正文，不改变调用者传入的骨架。
+    standalone_items = _dedup_sy_auto_items(data.get('items', []), lookup)
 
     def _is_markdown_url(url: str) -> bool:
         return normalize_url(url).endswith('.md')
 
-    def _extract_items_to_books(items: list, series_id: str,
-                                start_num: int) -> Tuple[List[dict], int]:
-        """将条目列表转换为书籍列表"""
+    def _extract_items_to_books(items: list) -> Tuple[List[dict], int]:
+        """将信息拾遗独立条目转换为书籍列表。"""
         books = []
-        book_num = start_num
+        book_num = 0
         for item in items:
             is_md = _is_markdown_url(item['url'])
             extracted = _lookup_and_extract(item['url'], lookup, is_markdown=is_md)
             if extracted:
-                book_num += 1
-                book_id = f"{series_id}-{book_num:03d}"
                 title = item.get('title') or extracted.get('title', '')
+                if title in SY_AUTO_SUPPLEMENTS:
+                    book_id = 'sy_auto-' + SY_AUTO_SUPPLEMENTS[title]
+                else:
+                    book_num += 1
+                    book_id = f'sy_auto-{book_num:03d}'
                 # 尝试按 ## 拆分多章节（如问答类、殉道史类）
                 raw = lookup.get(normalize_url(item['url']))
                 sub_chapters = split_markdown_into_chapters(raw) if (is_md and raw) else []
@@ -2363,8 +2401,10 @@ def _assemble_sy_auto_series(data: dict, lookup: dict, verbose: bool,
                     'format': 'html',
                     'chapters': chapters,
                 })
+            elif item.get('title') in SY_AUTO_SUPPLEMENTS:
+                log.warning('信息拾遗《%s》缺少正文：%s', item['title'], item['url'])
             elif verbose:
-                log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
+                log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
         return books, book_num
 
     def _collect_group_items(group: dict) -> list:
@@ -2374,590 +2414,197 @@ def _assemble_sy_auto_series(data: dict, lookup: dict, verbose: bool,
             all_items.extend(_collect_group_items(sub))
         return all_items
 
-    def _is_origin_url(url: str) -> bool:
-        """判断 url 是否为 (出处) 篇：形如 'xxxa.md' 结尾"""
-        return bool(re.search(r'a\.md$', normalize_url(url).strip()))
-
-    def _collect_split_items(group: dict, filter_origin: bool = False) -> list:
-        """收集分组中所有 item（递归），可选过滤 (出处) 篇"""
-        items = []
-        for item in group.get('items', []):
-            if filter_origin and _is_origin_url(item.get('url', '')):
-                continue
-            items.append(item)
-        for sub in group.get('sub_groups', []):
-            items.extend(_collect_split_items(sub, filter_origin))
-        return items
-
-    # ── promote=False: 所有分组保留在 sy_auto，以 category 区分 ──
-    if not promote:
-        sy_books = []
-        book_num = 0
-        cat_counter = 0  # 全局分类 prefix 计数器（SPLIT_GROUPS 合并到 sy_auto）
-        
-        # 处理独立条目
-        for item in data.get('items', []):
-            is_md = _is_markdown_url(item['url'])
-            extracted = _lookup_and_extract(item['url'], lookup, is_markdown=is_md)
-            if extracted:
-                book_num += 1
-                book_id = f"sy_auto-{book_num:03d}"
-                title = item.get('title') or extracted.get('title', '')
-                # 尝试按 ## 拆分多章节（如问答类、殉道史类）
-                raw = lookup.get(normalize_url(item['url']))
-                sub_chapters = split_markdown_into_chapters(raw) if (is_md and raw) else []
-                if len(sub_chapters) > 1:
-                    chapters = []
-                    for sc in sub_chapters:
-                        chapters.append({
-                            'number': len(chapters) + 1,
-                            'title': sc['title'] or title,
-                            'content': sc['content'],
-                        })
-                else:
-                    chapters = [{
-                        'number': 1,
-                        'title': extracted.get('title', '') or title,
-                        'content': extracted['content'],
-                    }]
-                sy_books.append({
-                    'id': book_id,
-                    'title': sanitize_text(title),
-                    'format': 'html',
-                    'chapters': chapters,
-                })
-        
-        # 处理所有分组：每个 group 整体作为一本书，带 category 字段
-        # - group 直接 items → 各自成为一章
-        # - group 的 sub_group → 每个 sub_group 成为一章（内容合并其下所有 items）
-        for group in data.get('groups', []):
-            group_name = group.get('name', '')
-            sub_groups = group.get('sub_groups', [])
-            direct_items = group.get('items', [])
-
-            # ── 拆分特判：每个顶层 sub_group（板块）独立成书，
-            #    板块内递归收集所有 item 各自成章（清明上河图需过滤出处篇）
-            #    合并到 sy_auto，用 cat_counter 分配全局唯一 category_prefix
-            if group_name in SPLIT_GROUPS:
-                cfg = SPLIT_GROUPS[group_name]
-                filter_origin = cfg['filter_origin']
-
-                # group 直接条目 → 独立成书（如有）
-                if direct_items:
-                    cat_counter += 1
-                    chapters = []
-                    for item in direct_items:
-                        if filter_origin and _is_origin_url(item.get('url', '')):
-                            continue
-                        is_md = _is_markdown_url(item['url'])
-                        extracted = _lookup_and_extract(
-                            item['url'], lookup, is_markdown=is_md)
-                        if not extracted:
-                            if verbose:
-                                log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-                            continue
-                        chapters.append({
-                            'number': len(chapters) + 1,
-                            'title': extracted.get('title', '') or item.get('title', ''),
-                            'content': extracted['content'],
-                        })
-                    if chapters:
-                        book_num += 1
-                        sy_books.append({
-                            'id': f"sy_auto-{book_num:03d}",
-                            'title': sanitize_text(group_name),
-                            'format': 'html',
-                            'group': group_name,
-                            'category': group_name,
-                            'category_prefix': str(cat_counter),
-                            'chapters': chapters,
-                        })
-
-                # 每个顶层 sub_group → 检查是否有更深层子板块
-                # 有 ---- 层子板块：每个子板块独立成书（拆到更细粒度）
-                # 无 ---- 层子板块：整个 sub_group 成一本书
-                for board_idx, board in enumerate(sub_groups):
-                    board_name = board.get('name', '')
-                    board_subs = board.get('sub_groups', [])
-                    cat_counter += 1
-                    cat_prefix = str(cat_counter)
-
-                    if board_subs:
-                        # 有子板块：每个子板块独立成书
-                        for sub_board in board_subs:
-                            sub_board_name = sub_board.get('name', '')
-                            items = _collect_split_items(sub_board, filter_origin)
-                            if not items:
-                                continue
-                            chapters = []
-                            for item in items:
-                                is_md = _is_markdown_url(item['url'])
-                                extracted = _lookup_and_extract(
-                                    item['url'], lookup, is_markdown=is_md)
-                                if not extracted:
-                                    if verbose:
-                                        log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-                                    continue
-                                chapters.append({
-                                    'number': len(chapters) + 1,
-                                    'title': extracted.get('title', '') or item.get('title', ''),
-                                    'content': extracted['content'],
-                                })
-                            if chapters:
-                                book_num += 1
-                                sy_books.append({
-                                    'id': f"sy_auto-{book_num:03d}",
-                                    'title': sanitize_text(sub_board_name),
-                                    'format': 'html',
-                                    'group': group_name,
-                                    'category': board_name,
-                                    'category_prefix': cat_prefix,
-                                    'chapters': chapters,
-                                })
-                    else:
-                        # 无子板块：整个 sub_group 成一本书
-                        items = _collect_split_items(board, filter_origin)
-                        if not items:
-                            continue
-                        chapters = []
-                        for item in items:
-                            is_md = _is_markdown_url(item['url'])
-                            extracted = _lookup_and_extract(
-                                item['url'], lookup, is_markdown=is_md)
-                            if not extracted:
-                                if verbose:
-                                    log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-                                continue
-                            chapters.append({
-                                'number': len(chapters) + 1,
-                                'title': extracted.get('title', '') or item.get('title', ''),
-                                'content': extracted['content'],
-                            })
-                        if chapters:
-                            book_num += 1
-                            sy_books.append({
-                                'id': f"sy_auto-{book_num:03d}",
-                                'title': sanitize_text(board_name),
-                                'format': 'html',
-                                'group': group_name,
-                                'category': board_name,
-                                    'category_prefix': cat_prefix,
-                                    'chapters': chapters,
-                                })
-                continue
-
-            chapters = []
-            
-            # group 直接条目 → 各自成为一章
-            for item in direct_items:
-                is_md = _is_markdown_url(item['url'])
-                extracted = _lookup_and_extract(
-                    item['url'], lookup, is_markdown=is_md)
-                if extracted:
-                    chapters.append({
-                        'number': len(chapters) + 1,
-                        'title': extracted.get('title', '') or item.get('title', ''),
-                        'content': extracted['content'],
-                    })
-                elif verbose:
-                    log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-            
-            # 每个 sub_group → 合并为一章（sub_group 名作为章节标题）
-            for sub in sub_groups:
-                sub_name = sub.get('name', '')
-                # 收集 sub 直接条目 + 全部递归深层子条目
-                # （修复：原先 sub_items 非空时丢弃深层正文，导致书籍内容被截断）
-                items_to_use = _collect_group_items(sub)
-                if not items_to_use:
-                    continue
-                
-                sub_contents = []
-                for item in items_to_use:
-                    is_md = _is_markdown_url(item['url'])
-                    extracted = _lookup_and_extract(
-                        item['url'], lookup, is_markdown=is_md)
-                    if extracted:
-                        sub_contents.append(extracted['content'])
-                    elif verbose:
-                        log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-                
-                if sub_contents:
-                    chapters.append({
-                        'number': len(chapters) + 1,
-                        'title': sub_name,
-                        'content': '\n\n'.join(sub_contents),
-                    })
-            
-            if chapters:
-                book_num += 1
-                book_id = f"sy_auto-{book_num:03d}"
-                sy_books.append({
-                    'id': book_id,
-                    'title': sanitize_text(group_name),
-                    'format': 'html',
-                    'chapters': chapters,
-                })
-        
-        # ── 后处理：单本分类降级为平铺书 ──
-        # 统计每个 category_prefix 的书数，count<=1 的去掉 category 字段，
-        # 使其成为平铺书（前端不会显示单本分类卡）
-        prefix_count = {}
-        for b in sy_books:
-            cp = b.get('category_prefix', '')
-            if cp:
-                prefix_count[cp] = prefix_count.get(cp, 0) + 1
-        for b in sy_books:
-            cp = b.get('category_prefix', '')
-            if cp and prefix_count.get(cp, 0) <= 1:
-                b.pop('category', None)
-                b.pop('category_prefix', None)
-
-        log.info(f"  sy_auto (合并大合辑): {len(sy_books)} 本书")
-        return {'sy_auto': sy_books}
-    
-    # ── promote=True: 原有提升逻辑 ──
-    # 保留原始 group 结构，以便按 sub_groups 拆分为独立书籍
-    promoted = {}   # series_id → [group_dict, ...]
-    remaining_groups = []
-
-    for group in data.get('groups', []):
-        group_name = group.get('name', '')
-        if group_name in SY_AUTO_PROMOTE:
-            series_id = SY_AUTO_PROMOTE[group_name]
-            promoted.setdefault(series_id, []).append(group)
-        else:
-            remaining_groups.append(group)
-
-    # 构建结果
-    result = {}
-
-    # 组装提升后的独立系列
-    # 每个 group 整体作为一本书：group 直接 items → 各自一章，
-    # sub_group → 每个合并为一章（sub_group 名作为章节标题）
-    for series_id, group_list in promoted.items():
-        # ── 拆分特判：SPLIT_GROUPS 中的分组，每个顶层 sub_group 独立成书，
-        #    板块内递归收集所有 item 各自成章（清明上河图需过滤出处篇）
-        split_group_names = {name for name, sid in SY_AUTO_PROMOTE.items()
-                           if sid == series_id and name in SPLIT_GROUPS}
-        if split_group_names:
-            split_result = []
-            merge_books = []  # 非 SPLIT group 的正常合并书
-            book_counter = 0
-            for group in group_list:
-                gname = group.get('name', '')
-                # 非 SPLIT group → 走正常合并逻辑（每个 sub_group 合并为一章）
-                if gname not in SPLIT_GROUPS:
-                    sub_groups = group.get('sub_groups', [])
-                    direct_items = group.get('items', [])
-                    chapters = []
-                    for item in direct_items:
-                        is_md = _is_markdown_url(item['url'])
-                        extracted = _lookup_and_extract(
-                            item['url'], lookup, is_markdown=is_md)
-                        if extracted:
-                            chapters.append({
-                                'number': len(chapters) + 1,
-                                'title': extracted.get('title', '') or item.get('title', ''),
-                                'content': extracted['content'],
-                            })
-                        elif verbose:
-                            log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                    for sub in sub_groups:
-                        sub_name = sub.get('name', '')
-                        items_to_use = _collect_group_items(sub)
-                        if not items_to_use:
-                            continue
-                        sub_contents = []
-                        for item in items_to_use:
-                            is_md = _is_markdown_url(item['url'])
-                            extracted = _lookup_and_extract(
-                                item['url'], lookup, is_markdown=is_md)
-                            if extracted:
-                                sub_contents.append(extracted['content'])
-                            elif verbose:
-                                log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                        if sub_contents:
-                            chapters.append({
-                                'number': len(chapters) + 1,
-                                'title': sub_name,
-                                'content': '\n\n'.join(sub_contents),
-                            })
-                    if chapters:
-                        book_counter += 1
-                        split_result.append({
-                            'id': f"{series_id}-{book_counter:03d}",
-                            'title': sanitize_text(gname),
-                            'format': 'html',
-                            'chapters': chapters,
-                        })
-                    continue
-
-                # SPLIT group → 拆分逻辑
-                cfg = SPLIT_GROUPS.get(gname, {})
-                filter_origin = cfg.get('filter_origin', False)
-
-                # group 直接条目 → 独立成书（如有）
-                direct_items = group.get('items', [])
-                if direct_items:
-                    chapters = []
-                    for item in direct_items:
-                        if filter_origin and _is_origin_url(item.get('url', '')):
-                            continue
-                        is_md = _is_markdown_url(item['url'])
-                        extracted = _lookup_and_extract(
-                            item['url'], lookup, is_markdown=is_md)
-                        if not extracted:
-                            if verbose:
-                                log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                            continue
-                        chapters.append({
-                            'number': len(chapters) + 1,
-                            'title': extracted.get('title', '') or item.get('title', ''),
-                            'content': extracted['content'],
-                        })
-                    if chapters:
-                        book_counter += 1
-                        split_result.append({
-                            'id': f"{series_id}-{book_counter:03d}",
-                            'title': sanitize_text(gname),
-                            'format': 'html',
-                            'category': gname,
-                            'category_prefix': '0',
-                            'chapters': chapters,
-                        })
-
-                # 每个顶层 sub_group → 检查是否有更深层子板块
-                # 有 ---- 层子板块：每个子板块独立成书（拆到更细粒度）
-                # 无 ---- 层子板块：整个 sub_group 成一本书
-                for board_idx, board in enumerate(group.get('sub_groups', [])):
-                    board_name = board.get('name', '')
-                    board_subs = board.get('sub_groups', [])
-                    cat_prefix = str(board_idx + 1)
-
-                    if board_subs:
-                        # 有子板块：每个子板块独立成书
-                        for sub_board in board_subs:
-                            sub_board_name = sub_board.get('name', '')
-                            items = _collect_split_items(sub_board, filter_origin)
-                            if not items:
-                                continue
-                            chapters = []
-                            for item in items:
-                                is_md = _is_markdown_url(item['url'])
-                                extracted = _lookup_and_extract(
-                                    item['url'], lookup, is_markdown=is_md)
-                                if not extracted:
-                                    if verbose:
-                                        log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                                    continue
-                                chapters.append({
-                                    'number': len(chapters) + 1,
-                                    'title': extracted.get('title', '') or item.get('title', ''),
-                                    'content': extracted['content'],
-                                })
-                            if chapters:
-                                book_counter += 1
-                                split_result.append({
-                                    'id': f"{series_id}-{book_counter:03d}",
-                                    'title': sanitize_text(sub_board_name),
-                                    'format': 'html',
-                                    'category': board_name,
-                                    'category_prefix': cat_prefix,
-                                    'chapters': chapters,
-                                })
-                    else:
-                        # 无子板块：整个 sub_group 成一本书
-                        items = _collect_split_items(board, filter_origin)
-                        if not items:
-                            continue
-                        chapters = []
-                        for item in items:
-                            is_md = _is_markdown_url(item['url'])
-                            extracted = _lookup_and_extract(
-                                item['url'], lookup, is_markdown=is_md)
-                            if not extracted:
-                                if verbose:
-                                    log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                                continue
-                            chapters.append({
-                                'number': len(chapters) + 1,
-                                'title': extracted.get('title', '') or item.get('title', ''),
-                                'content': extracted['content'],
-                            })
-                        if chapters:
-                            book_counter += 1
-                            split_result.append({
-                                'id': f"{series_id}-{book_counter:03d}",
-                                'title': sanitize_text(board_name),
-                                'format': 'html',
-                                'category': board_name,
-                                'category_prefix': cat_prefix,
-                                'chapters': chapters,
-                            })
-            result[series_id] = split_result
-            log.info(f"  {series_id} (从sy_auto提升, 拆分): {len(split_result)} 本书")
-            continue
-
-        books = []
-        book_num = 0
-        for group in group_list:
-            group_name = group.get('name', '')
-            sub_groups = group.get('sub_groups', [])
-            direct_items = group.get('items', [])
-            
-            chapters = []
-            
-            # group 直接条目 → 各自成为一章
-            for item in direct_items:
-                is_md = _is_markdown_url(item['url'])
-                extracted = _lookup_and_extract(
-                    item['url'], lookup, is_markdown=is_md)
-                if extracted:
-                    chapters.append({
-                        'number': len(chapters) + 1,
-                        'title': extracted.get('title', '') or item.get('title', ''),
-                        'content': extracted['content'],
-                    })
-                elif verbose:
-                    log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-            
-            # 每个 sub_group → 合并为一章
-            for sub in sub_groups:
-                sub_name = sub.get('name', '')
-                # 收集 sub 直接条目 + 全部递归深层子条目（修复丢弃深层正文）
-                items_to_use = _collect_group_items(sub)
-                if not items_to_use:
-                    continue
-                
-                sub_contents = []
-                for item in items_to_use:
-                    is_md = _is_markdown_url(item['url'])
-                    extracted = _lookup_and_extract(
-                        item['url'], lookup, is_markdown=is_md)
-                    if extracted:
-                        sub_contents.append(extracted['content'])
-                    elif verbose:
-                        log.debug(f"  {series_id} 未找到: {item.get('url', '')}")
-                
-                if sub_contents:
-                    chapters.append({
-                        'number': len(chapters) + 1,
-                        'title': sub_name,
-                        'content': '\n\n'.join(sub_contents),
-                    })
-            
-            if chapters:
-                book_num += 1
-                book_id = f"{series_id}-{book_num:03d}"
-                books.append({
-                    'id': book_id,
-                    'title': sanitize_text(group_name),
-                    'format': 'html',
-                    'chapters': chapters,
-                })
-
-        result[series_id] = books
-        log.info(f"  {series_id} (从sy_auto提升): {len(books)} 本书")
-
-    # 组装剩余的 sy_auto
-    sy_books = []
-    book_num = 0
-
-    # 处理独立条目
-    for item in data.get('items', []):
-        is_md = _is_markdown_url(item['url'])
-        extracted = _lookup_and_extract(item['url'], lookup, is_markdown=is_md)
-        if extracted:
-            book_num += 1
-            book_id = f"sy_auto-{book_num:03d}"
-            title = item.get('title') or extracted.get('title', '')
-            # 尝试按 ## 拆分多章节（如问答类、殉道史类）
-            raw = lookup.get(normalize_url(item['url']))
-            sub_chapters = split_markdown_into_chapters(raw) if (is_md and raw) else []
-            if len(sub_chapters) > 1:
-                chapters = []
-                for sc in sub_chapters:
-                    chapters.append({
-                        'number': len(chapters) + 1,
-                        'title': sc['title'] or title,
-                        'content': sc['content'],
-                    })
-            else:
-                chapters = [{
-                    'number': 1,
-                    'title': extracted.get('title', '') or title,
-                    'content': extracted['content'],
-                }]
-            sy_books.append({
-                'id': book_id,
-                'title': sanitize_text(title),
-                'format': 'html',
-                'chapters': chapters,
-            })
-
-    # 处理剩余分组：每个分组整体作为一本书
-    # group 直接 items → 各自一章；sub_group → 合并为一章
-    for group in remaining_groups:
-        group_name = group.get('name', '')
-        sub_groups = group.get('sub_groups', [])
-        direct_items = group.get('items', [])
-        
+    def _item_chapters(items: list, group_name: str) -> list:
+        """按目录次序成章；《清明上河图》的出处紧跟本篇，独立使用新增章号。"""
         chapters = []
-        
-        for item in direct_items:
-            is_md = _is_markdown_url(item['url'])
-            extracted = _lookup_and_extract(item['url'], lookup, is_markdown=is_md)
-            if extracted:
-                chapters.append({
-                    'number': len(chapters) + 1,
-                    'title': extracted.get('title', '') or item.get('title', ''),
-                    'content': extracted['content'],
-                })
-            elif verbose:
-                log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-        
-        for sub in sub_groups:
-            sub_name = sub.get('name', '')
-            # 收集 sub 直接条目 + 全部递归深层子条目（修复尾部丢弃深层正文）
-            items_to_use = _collect_group_items(sub)
-            if not items_to_use:
-                continue
-            
-            sub_contents = []
-            for item in items_to_use:
-                is_md = _is_markdown_url(item['url'])
-                extracted = _lookup_and_extract(item['url'], lookup, is_markdown=is_md)
-                if extracted:
-                    sub_contents.append(extracted['content'])
+        origins = []
+        for item in items:
+            extracted = _lookup_and_extract(item['url'], lookup)
+            if not extracted:
+                if group_name == '清明上河图':
+                    log.warning('清明上河图缺少正文：%s', item['url'])
                 elif verbose:
-                    log.debug(f"  sy_auto 未找到: {item.get('url', '')}")
-            
-            if sub_contents:
-                chapters.append({
-                    'number': len(chapters) + 1,
-                    'title': sub_name,
-                    'content': '\n\n'.join(sub_contents),
-                })
-        
-        if chapters:
-            book_num += 1
-            book_id = f"sy_auto-{book_num:03d}"
-            sy_books.append({
-                'id': book_id,
-                'title': sanitize_text(group_name),
-                'format': 'html',
-                'chapters': chapters,
-            })
+                    log.debug('  %s 未找到: %s', group_name, item['url'])
+                continue
+            title = extracted.get('title') or item.get('title', '')
+            if group_name == '基础造就' and normalize_url(item['url']) in {
+                    f'sy_auto-first-{n}.md' for n in range(733, 747)}:
+                title = item['title']
+                if (normalize_url(item['url']) == 'sy_auto-first-745.md' and
+                        lookup.get('sy_auto-first-745.md') == lookup.get('sy_auto-first-744.md')):
+                    title += '（原版正文与上篇重复）'
+            chapter = {'title': title, 'content': extracted['content']}
+            if group_name == '清明上河图':
+                # 原文内标题常与本篇一致，只有目录保留了“(出处)”后缀。
+                chapter['title'] = item.get('title') or title
+                if item['url'].endswith('a.md'):
+                    origins.append(chapter)
+            chapters.append(chapter)
+            chapter['number'] = len(chapters) - len(origins)
+            # 腓立比书原先只有第十二篇，已使用章号 1。标语和前十一篇用 2–13。
+            if group_name == '结晶读经合辑':
+                match = re.fullmatch(r'sy_auto-first-(\d+)\.md', normalize_url(item['url']))
+                if match and 2845 <= (key_id := int(match[1])) <= 2857:
+                    chapter['number'] = 1 if key_id == 2857 else key_id - 2845 + 2
+        # 书签/划线依赖 bookId/number；阅读和上一/下一篇则按数组顺序。
+        for n, chapter in enumerate(origins, len(chapters) - len(origins) + 1):
+            chapter['number'] = n
+        return chapters
 
-    result['sy_auto'] = sy_books
-    log.info(f"  sy_auto (剩余): {len(sy_books)} 本书")
+    def _split_books(group: dict, series_id: str, book_num: int, cat_counter: int):
+        """合并和提升模式共用拆书逻辑，保留原来的分组前缀与书号。"""
+        name = group['name']
+        books = []
 
+        def add(title, category, items, suffix=None):
+            nonlocal book_num
+            chapters = _item_chapters(items, name)
+            if not chapters:
+                return
+            # 原 APK 的 IW/iw、TW/Tw 在 Windows 解压时发生重名。整卷补回的书
+            # 用首条原稿键作固定书号，不挤占以前已经分配的数字书号。
+            if suffix is None and items:
+                first = normalize_url(items[0]['url'])
+                if first in {f'sy_auto-first-{n}.md' for n in (
+                        733, 743, 2710, 2723, 2736, 2753, 2766, 2793, 2806, 2819, 2832)}:
+                    suffix = first.removeprefix('sy_auto-').removesuffix('.md')
+            if suffix is None:
+                book_num += 1
+                suffix = f'{book_num:03d}'
+            book = {
+                'id': f'{series_id}-{suffix}', 'title': sanitize_text(title),
+                'format': 'html', 'category': category,
+                'category_prefix': str(cat_counter), 'chapters': chapters,
+            }
+            if not promote:
+                book['group'] = name
+            books.append(book)
+
+        if group.get('items'):
+            if not promote:
+                cat_counter += 1
+            add(name, name, group['items'])
+        for idx, board in enumerate(group.get('sub_groups', []), 1):
+            cat_counter += 1
+            category = board['name']
+            subs = board.get('sub_groups', [])
+            if not subs:
+                add(category, category, _collect_group_items(board))
+                continue
+            # 旧约、新约的引言是板块的直接子项，与后面的子板块并列。
+            if name == '清明上河图' and board.get('items'):
+                intro = 'intro' if promote else 'qmsht-intro'
+                add(board['items'][0]['title'], category, board['items'], f'{intro}-{idx}')
+            for sub in subs:
+                add(sub['name'], category, _collect_group_items(sub))
+        return books, book_num, cat_counter
+
+    def _supplement_chapters(group: dict) -> Tuple[list, int]:
+        """补录书逐条对应原始目录。分册、系列、周题保留在各篇题前，避免同名。"""
+        chapters = []
+        missing = []
+
+        def visit(node, prefix=''):
+            for item in node.get('items', []):
+                # 按原目录留号：后续补回缺页时，已发布篇目的书签仍指向原文。
+                number = len(chapters) + len(missing) + 1
+                extracted = _lookup_and_extract(item['url'], lookup)
+                if not extracted:
+                    missing.append(item['url'])
+                    continue
+                title = item.get('title') or extracted['title']
+                # 政治一书的首行是分段标题或开篇正文，不是目录篇题。
+                if group['name'] == '基督徒与政治':
+                    raw = lookup.get(normalize_url(item['url']), '')
+                    if raw.strip():
+                        extracted['content'] = sanitize_text(raw.strip())
+                chapters.append({'number': number,
+                                 'title': sanitize_text(prefix + title),
+                                 'content': extracted['content']})
+            for sub in node.get('sub_groups', []):
+                label = sub['name']
+                if group['name'] == '滴灌牧养':
+                    label = re.sub(r'^(\d+)', r'第\1周 ', label)
+                visit(sub, prefix + label + ' · ')
+
+        visit(group)
+        if missing:
+            log.warning('信息拾遗《%s》缺 %d 篇正文：%s', group['name'], len(missing),
+                        '、'.join(missing) if len(missing) <= 5 else f'{missing[0]} … {missing[-1]}')
+        return chapters, len(chapters) + len(missing)
+
+    def _group_chapters(group: dict) -> list:
+        """普通分组的直接条目各一章，嵌套子分组合并成一章。"""
+        chapters = _item_chapters(group.get('items', []), group['name'])
+        for sub in group.get('sub_groups', []):
+            contents = []
+            for item in _collect_group_items(sub):
+                extracted = _lookup_and_extract(item['url'], lookup)
+                if extracted:
+                    contents.append(extracted['content'])
+                elif verbose:
+                    log.debug('  %s 未找到: %s', group['name'], item['url'])
+            if contents:
+                chapters.append({'number': len(chapters) + 1, 'title': sub['name'],
+                                 'content': '\n\n'.join(contents)})
+        return chapters
+
+    sy_books, sy_count = _extract_items_to_books(standalone_items)
+    result = {'sy_auto': sy_books}
+    counts = {'sy_auto': sy_count}
+    cat_counter = 0
+    for group in data.get('groups', []):
+        name = group['name']
+        sid = SY_AUTO_PROMOTE.get(name, 'sy_auto') if promote else 'sy_auto'
+        books = result.setdefault(sid, [])
+        count = counts.get(sid, 0)
+        if name in SPLIT_GROUPS:
+            split, counts[sid], cat_counter = _split_books(
+                group, sid, count, 0 if promote else cat_counter)
+            books.extend(split)
+            continue
+        suffix = SY_AUTO_SUPPLEMENTS.get(name)
+        if suffix:
+            chapters, catalog_count = _supplement_chapters(group)
+        else:
+            chapters = _group_chapters(group)
+            catalog_count = len(chapters)
+        if not chapters:
+            continue
+        if not suffix:
+            counts[sid] = count + 1
+            suffix = f'{count + 1:03d}'
+        book = {'id': f'{sid}-{suffix}', 'title': sanitize_text(name),
+                'format': 'html', 'chapters': chapters}
+        if catalog_count > len(chapters):
+            book['catalog_chapter_count'] = catalog_count
+        books.append(book)
+
+    # 合并模式中只含一本书的分类保持平铺，避免多一层空转的分类卡片。
+    if not promote:
+        sizes = Counter(b.get('category_prefix') for b in sy_books)
+        for book in sy_books:
+            if 'category_prefix' in book and sizes[book['category_prefix']] == 1:
+                book.pop('category')
+                book.pop('category_prefix')
+    log.info('  信息拾遗: %d 本书', sum(len(books) for books in result.values()))
     return result
 
 
 # ---------------------------------------------------------------------------
 # 输出函数
 # ---------------------------------------------------------------------------
+
+def chapter_index_fields(book: dict) -> dict:
+    """仅为乱序或未收齐的书补充索引信息，阅读进度仍以实际可读篇数为准。"""
+    order = [ch['number'] for ch in book.get('chapters', [])]
+    fields = {}
+    if any(num != i for i, num in enumerate(order, 1)):
+        fields['chapter_order'] = order
+    if 'catalog_chapter_count' in book:
+        fields['catalog_chapter_count'] = book['catalog_chapter_count']
+    return fields
+
 
 def save_book_json(book_data: dict, output_dir: Path, series: str, dry_run: bool = False):
     """保存单本书的 JSON"""
@@ -2989,6 +2636,7 @@ def generate_series_index(output_dir: Path, series: str, books: List[dict],
             'title': book['title'],
             'chapter_count': len(book.get('chapters', [])),
             'series': series,
+            **chapter_index_fields(book),
         }
         if book.get('category'):
             entry['category'] = book.get('category', '')
@@ -3073,6 +2721,7 @@ def generate_global_index(output_dir: Path, all_books_by_series: Dict[str, List[
                 'title': book['title'],
                 'series': series_id,
                 'chapter_count': len(book.get('chapters', [])),
+                **chapter_index_fields(book),
             }
             if book.get('category'):
                 entry['category'] = book.get('category', '')

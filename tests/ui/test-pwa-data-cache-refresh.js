@@ -121,6 +121,8 @@ function createIndexEnv() {
     this.clone = () => this;
   };
   try { delete win.navigator.serviceWorker; } catch (e) {}
+  // 与真实页面一致，先加载 head 中的安装事件与独立窗口检测，再初始化 BK_ENV。
+  runAsScript(win, extractInlineScript(html, 'function initPwaInstall('));
   runAsScript(win, code, { name: 'BK.pwaCache', ok: (w) => !!(w.BK && w.BK.pwaCache && w.showMandatoryInstallDialog) });
   return { dom, win };
 }

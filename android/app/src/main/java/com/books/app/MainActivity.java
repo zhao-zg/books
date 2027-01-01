@@ -49,6 +49,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanSyncPlugin.class);
         // 系统字体探针 + WebView 字体族注入（跟随系统字体，自 cx 项目移植）
         registerPlugin(SystemFontPlugin.class);
+        TTSForegroundService.prewarmTts(this);
 
         // 在 super.onCreate() 之前检查深链 Intent
         checkDeepLinkIntent(getIntent());

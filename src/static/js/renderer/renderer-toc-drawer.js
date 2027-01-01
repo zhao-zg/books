@@ -40,8 +40,8 @@
         //   导致 __bkForwardNavPending 标记未设置，PWA 中 popstate 误触 backStack
         //   fallback 会闪回书架。改用 data-nav 存储路径，href 留空防跳转。
         html += '<a class="bk-toc-chapter-item' + (isCurrent ? ' bk-toc-current' : '') + '" data-nav="' + escAttr(bookId) + '/' + chNum + '" data-toc-nav="1" href="javascript:void(0)">';
-        html += '<span class="bk-toc-chapter-num">' + chNum + '</span>';
-        html += '<span class="bk-toc-chapter-title">' + escText(ch.title || '第' + chNum + '章') + '</span>';
+        html += '<span class="bk-toc-chapter-num">' + (i + 1) + '</span>';
+        html += '<span class="bk-toc-chapter-title">' + escText(ch.title || '第' + (i + 1) + '章') + '</span>';
         if (isCurrent) html += '<span class="bk-toc-chapter-badge">在读</span>';
         html += '</a>';
       }
@@ -73,8 +73,7 @@
     if (!items.length) return;
     for (var i = 0; i < items.length; i++) {
       var el = items[i];
-      var numEl = el.querySelector('.bk-toc-chapter-num');
-      var num = numEl ? parseInt(numEl.textContent.trim(), 10) : 0;
+      var num = parseInt((el.getAttribute('data-nav') || '').split('/').pop(), 10);
       var isCurrent = (num === chNum);
       el.classList.toggle('bk-toc-current', isCurrent);
       var badge = el.querySelector('.bk-toc-chapter-badge');

@@ -53,6 +53,64 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <script>
+    // 在 manifest 和动态脚本之前捕获；安装事件只能在用户手势中消费一次。
+    (function initPwaInstall(app) {
+        var installed = false, pending = null, prompting = false;
+        function mode(name) { return window.matchMedia && window.matchMedia('(display-mode: ' + name + ')').matches; }
+        app.isStandalonePWA = function() {
+            return navigator.standalone === true || mode('standalone') || mode('minimal-ui') ||
+                !!(mode('fullscreen') && !document.fullscreenElement && !document.webkitFullscreenElement);
+        };
+        app.canInstallPWA = function() {
+            var cap = window.Capacitor;
+            return !installed && !document.documentElement.classList.contains('bk-disguise') &&
+                !(cap && (cap.isNativePlatform ? cap.isNativePlatform() : cap.Plugins && cap.Plugins.App)) &&
+                window.location.protocol !== 'capacitor:' && !app.isStandalonePWA();
+        };
+        window.addEventListener('beforeinstallprompt', function(e) {
+            if (!app.canInstallPWA()) return;
+            e.preventDefault();
+            pending = e;
+            if (app.refreshInstallBanner) app.refreshInstallBanner();
+        });
+        window.addEventListener('appinstalled', function() {
+            installed = true;
+            pending = null;
+            var btn = document.getElementById('installBtn');
+            if (btn) btn.style.display = 'none';
+            if (app.refreshInstallBanner) app.refreshInstallBanner();
+        });
+        app.hasInstallPrompt = function() { return !!pending && app.canInstallPWA(); };
+        function guide() {
+            if (!app.canInstallPWA()) return;
+            var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+                ((navigator.platform === 'MacIntel' || /Macintosh/.test(navigator.userAgent)) && navigator.maxTouchPoints > 1);
+            var msg = ios ? '请在 Safari 中点「分享」，选择「添加到主屏幕」，再点「添加」。'
+                : '请在浏览器菜单中选择「安装应用」或「添加到主屏幕」。若没有此选项，请检查是否已安装，或使用 Chrome、Edge 打开。';
+            if (!app.openDialog) return window.alert(msg);
+            var dlg = app.openDialog({
+                id: 'bkInstallGuide',
+                html: '<div class="bk-dialog"><div class="bk-drawer-title">发送桌面</div>' +
+                    '<div class="bk-drawer-body">' + msg + '</div>' +
+                    '<div class="bk-dialog-actions"><button class="bk-dialog-cancel">知道了</button></div></div>'
+            });
+            if (dlg) dlg.mask.querySelector('button').addEventListener('click', dlg.close);
+        }
+        app.installPWA = function() {
+            if (prompting || !app.canInstallPWA()) return;
+            if (!pending) return guide();
+            var event = pending;
+            pending = null;
+            prompting = true;
+            if (app.refreshInstallBanner) app.refreshInstallBanner();
+            function failed() { prompting = false; guide(); }
+            try {
+                Promise.all([event.prompt(), event.userChoice]).then(function() { prompting = false; }, failed);
+            } catch (err) { failed(); }
+        };
+    })(window.BK = window.BK || {});
+    </script>
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
     <link rel="apple-touch-icon" sizes="167x167" href="icons/icon-167.png">
@@ -319,6 +377,7 @@
     <script src="js/renderer/renderer-shelf.js"></script>
     <script src="js/renderer/renderer-city.js"></script>
     <script src="js/renderer/renderer-api.js"></script>
+    <script src="js/shared/tts/tts-core.js"></script>
     <script src="js/speech.js"></script>
     <script src="js/scripture-popup/sp-shared.js" defer></script>
     <script src="js/scripture-popup/sp-dom.js" defer></script>
@@ -457,7 +516,7 @@
         './js/mark-panel/mark-utils.js','./js/mark-panel/adapters/epub-adapter.js',
         './js/mark-panel/adapters/pdf-adapter.js','./js/mark-panel/mark-list.js','./js/mark-panel/mark-panel.js',
         './js/shelf.js',
-        './js/dev-console.js','./js/theme-toggle.js','./js/search.js','./js/speech.js',
+        './js/dev-console.js','./js/theme-toggle.js','./js/search.js','./js/shared/tts/tts-core.js','./js/speech.js',
         './js/bottom-tab-bar.js','./js/pwa-banner.js',
         './js/scripture-popup/sp-shared.js','./js/scripture-popup/sp-dom.js','./js/scripture-popup/sp-render.js','./js/scripture-popup/sp-events.js','./js/scripture-popup/sp-annotate.js','./js/scripture-popup/sp-init.js',
         './js/nav-stack/nav-back.js','./js/nav-stack/nav-float-bar.js','./js/bible-dict.js','./js/highlight/highlight-shared.js','./js/highlight/highlight-core.js','./js/highlight/highlight-apply.js','./js/highlight/highlight-crud.js','./js/highlight/highlight-ui.js','./js/highlight/highlight-events.js','./js/bookmark.js',        './js/export/export-core.js','./js/sync/sync-shared.js','./js/sync/book-convert.js','./js/export/export-book.js','./js/sync/sync-data-collect.js','./js/sync/sync-core.js','./js/sync/lan-sync-qr.js','./js/sync/lan-sync.js','./js/sync/lan-sync-panel.js','./js/sync/lan-sync-webrtc.js','./js/sync/lan-sync-webrtc-ui.js','./js/sync/sync-webdav.js','./js/sync/sync-webdav-trigger.js','./js/sync/data-sync-page.js','./js/export/export-pdf-annotated.js','./js/note-summary.js',
@@ -518,7 +577,7 @@
             isIOS:/iPad|iPhone|iPod/.test(navigator.userAgent)&&!window.MSStream,
             isCapacitor:window.Capacitor!==undefined,
             isCapacitorScheme:window.location.protocol==='capacitor:'||window.location.hostname==='localhost',
-            isStandalone:window.navigator.standalone===true||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches),
+            isStandalone:window.BK.isStandalonePWA(),
             get isInApp(){return this.isStandalone;},
             get isCapacitorApp(){return this.isCapacitor||this.isCapacitorScheme;}
         };
@@ -1491,14 +1550,6 @@
         if(typeof localforage!=='undefined')steps.push(localforage.clear().catch(function(){}));
         Promise.all(steps).then(goHome);
     }
-
-    // 主页 PWA 安装功能委托（供 theme-toggle.js 调用）
-    document.addEventListener('DOMContentLoaded',function(){
-        window.BK.installPWA=function(){
-            var p=window._pwaInstallPrompt;if(!p)return;
-            window._pwaInstallPrompt=null;p.prompt();
-        };
-    });
     </script>
 
     <!-- ── 启动 SPA 路由器 ────────────────────────────────────────────── -->

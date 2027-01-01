@@ -25,25 +25,18 @@
         return Promise.resolve(apkVersion);
     }
 
-    function getCurrentApkVersion() {
-        return new Promise(function(resolve) {
-            var cachedVersion = localStorage.getItem('bk_apk_version');
-            
-            if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
-                window.Capacitor.Plugins.App.getInfo().then(function(info) {
-                    if (info.version) {
-                        localStorage.setItem('bk_apk_version', info.version);
-                        resolve(preferRunningVersion(info.version));
-                    } else {
-                        resolve(cachedVersion || '未知');
-                    }
-                }).catch(function(err) {
-                    resolve(cachedVersion || '未知');
-                });
-            } else {
-                resolve(cachedVersion || '未知');
+    async function getCurrentApkVersion() {
+        var version;
+        try { version = localStorage.getItem('bk_apk_version'); } catch (e) {}
+        try {
+            var app = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+            var info = app && await app.getInfo();
+            if (info && info.version) {
+                version = info.version;
+                localStorage.setItem('bk_apk_version', version);
             }
-        });
+        } catch (e) {}
+        return preferRunningVersion(version || '未知');
     }
     
     function formatSpeed(speedKB) {
@@ -104,4 +97,3 @@
         var dialog = document.getElementById('apkDownloadProgressDialog');
         if (dialog) dialog.remove();
     }
-

@@ -346,8 +346,15 @@
   }
 
   // ── 已读章节计数（「我的」页统计卡，与书架「已读 X%」同口径） ────────────
-  //   章节已读 = 显式滚动标记（bk_chapter_read:<id>/<n>）∪ 旧进度兜底（n ≤ bk_progress）；
+  //   章节已读 = 显式滚动标记（bk_chapter_read:<id>/<n>）∪ 旧进度兜底（目录中已读到的位置）；
   //   BKShelf 标记读完的书按全部章节计（与书架「已于 X 读完」=100% 一致）。
+
+  // 插入「出处」或为缺页留号后，路由/书签仍用原章号，显示和统计则用目录位置（从 1 起）。
+  function _chapterPosition(book, num) {
+    if (typeof book === 'string' && typeof _findBookById === 'function') book = _findBookById(book);
+    var order = book && book.chapter_order;
+    return Array.isArray(order) ? order.indexOf(Number(num)) + 1 : num;
+  }
 
   /**
    * 统计全部书籍已读章节总数。
@@ -383,13 +390,13 @@
       }
       var prog = 0;
       try { prog = parseInt(win.localStorage.getItem('bk_progress:' + book.id) || '0', 10) || 0; } catch (e) {}
-      var capped = Math.max(0, Math.min(prog, cc));
+      var capped = Math.max(0, Math.min(_chapterPosition(book, prog), cc));
       var count = capped;
       var nums = markerNums[book.id];
       if (nums) {
         for (var n in nums) {
-          var nn = parseInt(n, 10);
-          if (nn >= 1 && nn <= cc && nn > capped) count++;
+          var position = _chapterPosition(book, parseInt(n, 10));
+          if (position > capped && position <= cc) count++;
         }
       }
       total += count;
@@ -420,6 +427,7 @@
   // ── 统计命名空间（供本套件内部跨文件调用与单元测试） ────────────────────
   //   阅读时长追踪部分由 renderer-progress.js 在加载时补充挂载。
   win.BKStats = {
+    chapterPosition: _chapterPosition,
     chapterWordCount: _chapterWordCount,
     ensureBookWordCountCache: _ensureBookWordCountCache,
     getCachedBookWordCount: _getCachedBookWordCount,

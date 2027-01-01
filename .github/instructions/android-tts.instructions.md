@@ -6,10 +6,14 @@ applyTo: "android/**"
 
 ## 插件架构
 
+三应用共用[协议 2 源码和维护说明](../../shared/tts/README.md)。修改 `shared/tts/` 后在 books 根目录运行 `node scripts/distribute-tts.js` 和 `node scripts/distribute-tts.js --check`。各仓库提交分发副本与 `tts-lock.json`，独立构建运行 `python scripts/check_tts.py`。原生变更需要包更。
+
 | 文件 | 职责 |
 |---|---|
-| `NativeTTSPlugin.java` | Capacitor 桥接层；暴露 JS API，持有 `activeCall` |
-| `TTSForegroundService.java` | 前台服务；实际驱动 Android TTS，保证息屏后继续播放 |
+| `NativeTTSPlugin.java` | Capacitor 桥接层；每次 `speak` 独立持有一次性请求 |
+| `TTSForegroundService.java` | 前台服务、请求归属、锁屏操作和音频焦点 |
+| `TtsDocument.java` / `TtsPlayback.java` | 语言分块、位置、重试与终态 |
+| `TtsEngine.java` / `TtsAudio.java` / `AndroidPlayback.java` | 引擎、缓存校验、播放器、直读和事件 |
 | `ApkInstallerPlugin.java` | APK 下载安装（应用内更新） |
 | `ImageSaverPlugin.java` | 图片保存到相册 |
 | `CrashLogPlugin.java` / `CrashReporter.java` | 崩溃日志收集 |
@@ -17,13 +21,15 @@ applyTo: "android/**"
 ## NativeTTS JS API
 
 ```js
-NativeTTS.speak({ text, lang?, rate?, title?, artist?, startSecs?, totalSecs?, loop? })
-NativeTTS.stop()
-NativeTTS.pause()
-NativeTTS.resume()
-// 事件（notifyListeners）
-'ttsProgress'  → { done: charsDone, total: totalChars }
-'ttsPosition'  → { posMs, totalMs }
+NativeTTS.getCapabilities()
+NativeTTS.speak({ sessionId, text, lang, langRuns, rate, title, artist, startChar, startSecs, totalSecs, loop })
+NativeTTS.stop({ sessionId })
+NativeTTS.pause({ sessionId })
+NativeTTS.resume({ sessionId })
+NativeTTS.setRate({ sessionId, rate })
+NativeTTS.setLoop({ sessionId, loop })
+// ttsProgress: { sessionId, cycle, chunkId, done, total }（块完成）
+// ttsPosition: { sessionId, cycle, chunkId, chunkPosMs, done, confirmed, posMs, totalMs, mode }
 ```
 
 **已移除，禁止重新添加**：`seekTo()`、`pendingSeekPositionMs`、`speakStartRunnable`、`chunkRetryCount`、MediaSession `onSeekTo` 回调。
@@ -33,17 +39,17 @@ NativeTTS.resume()
 - `CHUNK_SIZE = 200`（每块字符数），不要随意调大，否则影响进度精度
 - Intent Actions：`ACTION_SPEAK` / `ACTION_STOP` / `ACTION_PAUSE` / `ACTION_RESUME` / `ACTION_SET_RATE`
 - Service → Plugin 回调通过 `static volatile Listener` 传递（线程安全）
-- **循环播放**：`loop=true` 时由 Java `notifyFinished()` 直接重置 `chunkIndex=0` 并调 `playChunkOnly()`，不经过 JS roundtrip，息屏下可靠
-- `startSecs` / `totalSecs` 传入时，Java 用 `startSecs/totalSecs` 比率计算起始 `chunkIndex`，`sliceStartPositionMs` 重置为 0（从整段文本头部朗读对应 chunk）
-- **双模式播放**：默认使用 `synthesizeToFile` + `MediaPlayer`（支持变速不变调）。若连续 `MAX_SYNTH_FAILURES(2)` 次 `synthesizeToFile` 返回 ERROR（华为/OPPO 等自研 TTS 引擎常见问题），自动降级为 `tts.speak()` 直接播放（变速通过 `setSpeechRate` 实现，音调会变，但保证有声音）。`useSpeakDirect` 标志控制模式，每次新 `handleSpeak()` 重置为 synthesize 模式
+- **循环播放**：`loop=true` 时由 Java `TtsPlayback.advance()` 重置位置、递增 `cycle`，不依赖 JS。显式定位到文末直接结束。
+- `startChar` 是 UTF-16 偏移。旧请求用 `startSecs/totalSecs` 定位到所在块首。
+- **双模式播放**：`synthesizeToFile` + `MediaPlayer`，失败或无回调时同块重试（通常共两次，华为/荣耀快速策略一次），再改用同块直读。直读也有启动和结束时限。预取不能接管播放回调，失败不能跳块。
 
-## TTS 状态机（speech.js）
+## TTS 状态机（共享内核，speech.js 只做适配）
 
 状态：`idle` → `playing` ⇄ `paused` → `idle`
 
-- NativeTTS 的 pause/seek 均实现为 stop + 重新 speak（无 seekTo API）
-- Web Speech API（非 Capacitor）：pause = cancel + 保存百分比，resume = `startSpeakingFromPercent`
-- `speakGeneration` 计数器用于防止过期回调触发循环/重试
+- 新版暂停保留播放器和完成回调；直读恢复可重读未确认块。拖动以新会话定位，暂停时拖动不自动播放。
+- Web Speech 暂停会取消当前语句，从已确认的偏移继续。估算时间不用于保存断点。
+- 协议 2 核对 `sessionId` 和原生尝试号；旧壳串行停播、重建请求，禁用首块预合成。
 
 ## Capacitor 版本
 

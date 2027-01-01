@@ -352,6 +352,12 @@
         var Filesystem = window.Capacitor.Plugins.Filesystem;
         if (!Filesystem) { alert('Filesystem 插件未加载'); return { status: 'error', error: 'Filesystem 插件未加载' }; }
         var filename = meta.file || opts.url.split('/').pop();
+        if (typeof filename !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.apk$/i.test(filename) ||
+            !Number.isSafeInteger(meta.size) || meta.size <= 0 || typeof meta.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(meta.sha256)) {
+            alert('开发版安装包信息无效');
+            return { status: 'error', error: '开发版安装包信息无效' };
+        }
+        var expectedSize = meta.size, expectedHash = meta.sha256.toLowerCase();
         var saveAttempts = [
             { dir: 'EXTERNAL', path: 'Download/' + filename, name: 'Download 目录' },
             { dir: 'CACHE', path: 'downloads/' + filename, name: '缓存目录' },
@@ -368,11 +374,9 @@
                     progress.update(i > 0 ? ('线路下载或校验失败，切换线路（' + (i + 1) + '/' + sources.length + '）...') : '正在下载开发版安装包...', 10, 0, 0);
                     var candBlob = await progress.wait(downloadFile(sources[i], progress.update, progress.newRequest()));
                     if (!candBlob) throw new Error('下载结果为空');
-                    if (meta.size && candBlob.size !== meta.size) throw new Error('APK 大小不匹配: 已下载 ' + candBlob.size + ' 字节, 期望 ' + meta.size + ' 字节');
-                    if (meta.sha256) {
-                        var candSha = await progress.wait(_devSha256Hex(candBlob));
-                        if (!candSha || candSha !== String(meta.sha256).toLowerCase()) throw new Error('APK 校验失败（sha256 不匹配）');
-                    }
+                    if (candBlob.size !== expectedSize) throw new Error('APK 大小不匹配: 已下载 ' + candBlob.size + ' 字节, 期望 ' + expectedSize + ' 字节');
+                    var candSha = await progress.wait(_devSha256Hex(candBlob));
+                    if (candSha !== expectedHash) throw new Error('APK 校验失败（sha256 不匹配）');
                     blob = candBlob;
                     lastErr = null;
                     break;

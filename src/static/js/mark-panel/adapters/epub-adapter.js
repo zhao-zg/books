@@ -305,9 +305,10 @@
         // ─── 目录 ──────────────────────────────────────────────────────
         toc: {
             /**
-             * 获取目录数据：直接通过 loadBook 获取章节数据，不依赖旧 TOC 抽屉 DOM
+             * num 只显示目录序号；chapterNum 是路由、书签使用的持久章号。
+             * 搜索包含抽屉里被旧筛选条件隐藏的条目。
              */
-            getItems: function () {
+            getItems: function (includeHidden) {
                 // 优先从旧抽屉 DOM 读取（已打开过的场景）
                 var chapterItems = document.querySelectorAll('.bk-toc-chapter-item');
                 var bookId = _getCurrentBookId();
@@ -321,14 +322,15 @@
                     var _curChNum = _pathParts.length >= 2 ? parseInt(_pathParts[1], 10) : 0;
                     for (var i = 0; i < chapterItems.length; i++) {
                         var el = chapterItems[i];
-                        if (el.classList.contains('bk-toc-hidden')) continue;
-                        var numEl = el.querySelector('.bk-toc-chapter-num');
+                        if (!includeHidden && el.classList.contains('bk-toc-hidden')) continue;
                         var titleEl = el.querySelector('.bk-toc-chapter-title');
-                        var itemNum = numEl ? parseInt(numEl.textContent.trim(), 10) : (i + 1);
+                        var itemNum = parseInt((el.getAttribute('data-nav') || '').split('/').pop(), 10) || (i + 1);
                         items.push({
-                            id: el.getAttribute('data-toc-nav') || el.getAttribute('href') || ('toc-' + i),
+                            id: 'toc-' + itemNum,
                             title: titleEl ? titleEl.textContent.trim() : '',
-                            num: itemNum,
+                            num: i + 1,
+                            chapterNum: itemNum,
+                            bookId: bookId,
                             depth: 0,
                             position: i,
                             isActive: _curChNum ? (itemNum === _curChNum) : el.classList.contains('bk-toc-current'),
@@ -366,8 +368,8 @@
                         var num = c.number || (k + 1);
                         items.push({
                             id: 'toc-' + num,
-                            title: c.title || ('\u7b2c' + num + '\u7ae0'),
-                            num: num,
+                            title: c.title || ('\u7b2c' + (k + 1) + '\u7ae0'),
+                            num: k + 1,
                             depth: 0,
                             position: k,
                             isActive: (num === progress),
@@ -504,67 +506,17 @@
                 var terms = q.split(/\s+/).filter(Boolean);
                 var self = this;
 
-                // ── 阶段1：标题匹配（loadBook 数据源，不依赖旧抽屉 DOM）──
+                // ── 阶段1：复用目录的去重、序号和路由，避免旧抽屉命中另一本书 ──
                 function matchTitles() {
-                    var results = [];
-
-                    // 旧抽屉 DOM 已打开时优先（含 isActive 高亮，可即时响应）
-                    var chapterItems = document.querySelectorAll('.bk-toc-chapter-item');
-                    if (chapterItems.length > 0) {
-                        for (var i = 0; i < chapterItems.length; i++) {
-                            var el = chapterItems[i];
-                            var numEl = el.querySelector('.bk-toc-chapter-num');
-                            var titleEl = el.querySelector('.bk-toc-chapter-title');
-                            var num = numEl ? parseInt(numEl.textContent.trim(), 10) : (i + 1);
-                            var title = titleEl ? titleEl.textContent.trim() : '';
-                            if (_allMatch(title.toLowerCase(), terms)) {
-                                results.push({
-                                    id: 'toc-' + num,
-                                    title: title,
-                                    num: num,
-                                    depth: 0,
-                                    position: i,
-                                    isActive: el.classList.contains('bk-toc-current'),
-                                    element: el,
-                                    context: '',
-                                    score: 2
-                                });
-                            }
-                        }
-                        return Promise.resolve(results);
-                    }
-
-                    // 无旧抽屉 DOM：通过 loadBook 获取章节列表做标题匹配
-                    if (typeof loadBook !== 'function') return Promise.resolve(results);
-                    return loadBook(bookId).then(function (book) {
-                        if (!book || !book.chapters) return results;
-                        var seen = {};
-                        var matched = [];
-                        var progress = (typeof getReadingProgress === 'function') ? getReadingProgress(bookId) : 0;
-                        var chapters = book.chapters;
-                        for (var j = 0; j < chapters.length; j++) {
-                            var ch = chapters[j];
-                            var num = ch.number || (j + 1);
-                            if (seen[num]) continue;
-                            seen[num] = true;
-                            var title = ch.title || ('\u7b2c' + num + '\u7ae0');
-                            if (_allMatch(title.toLowerCase(), terms)) {
-                                matched.push({
-                                    id: 'toc-' + num,
-                                    title: title,
-                                    num: num,
-                                    depth: 0,
-                                    position: j,
-                                    isActive: (num === progress),
-                                    context: '',
-                                    score: 2,
-                                    chapterNum: num,
-                                    bookId: bookId
-                                });
-                            }
-                        }
-                        return results.concat(matched);
-                    }).catch(function () { return results; });
+                    return self.getItems(true).then(function (items) {
+                        return items.filter(function (item) {
+                            return _allMatch(item.title.toLowerCase(), terms);
+                        }).map(function (item) {
+                            item.context = '';
+                            item.score = 2;
+                            return item;
+                        });
+                    });
                 }
 
                 // ── 阶段2：全文匹配（复用 DataManager 内容索引）──
@@ -613,8 +565,8 @@
 
                             results.push({
                                 id: 'toc-' + chNum + '-' + hit.pos,
-                                title: ch.t || ('\u7b2c' + chNum + '\u7ae0'),
-                                num: chNum,
+                                title: ch.t || ('\u7b2c' + (c + 1) + '\u7ae0'),
+                                num: c + 1,
                                 depth: 0,
                                 position: results.length,
                                 isActive: false,
@@ -650,11 +602,13 @@
                         // 仅返回当前书籍的书签（bookId 为空时兼容旧数据，保留显示）
                         return !bm.bookId || !currentBookId || bm.bookId === currentBookId;
                     }).map(function (bm) {
+                        var position = win.BKStats && win.BKStats.chapterPosition
+                            ? win.BKStats.chapterPosition(bm.bookId || currentBookId, bm.chapterNum) : bm.chapterNum;
                         return {
                             id: bm.id,
                             title: bm.title || '未命名书签',
-                            subtitle: bm.chapterNum ? '第' + bm.chapterNum + '章' : '',
-                            position: bm.chapterNum || 0,
+                            subtitle: position ? '第' + position + '章' : '',
+                            position: position || 0,
                             timestamp: bm.timestamp,
                             note: bm.note || '',
                             path: bm.path,

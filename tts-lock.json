@@ -1,0 +1,15 @@
+{
+  "protocolVersion": 2,
+  "appId": "com.books.app",
+  "version": "eee621307a5db0040d7de3804d142ae01443d8476f7d87901a051c7a289f18d6",
+  "files": {
+    "src/static/js/shared/tts/tts-core.js": "a2b6669f194be73097e76a246e8da818951c323c1630c009269b8c105e20ba31",
+    "android/app/src/main/java/com/books/app/AndroidPlayback.java": "eb3283674eb17612956c6abce8d4ba375b869e6f389df54e3b82780be7839aa0",
+    "android/app/src/main/java/com/books/app/NativeTTSPlugin.java": "6b19478585d909a3f1cc9bd82c102de4de0f87d3e204b06dd822192c5d13bfaa",
+    "android/app/src/main/java/com/books/app/TTSForegroundService.java": "563d637153ff4de7f45e74df346c75c911256ebce88fa0ae7fa6363dd8f88a67",
+    "android/app/src/main/java/com/books/app/TtsAudio.java": "122fdce6557c99ffdaecc8a1bb39888b4ae7568518ed3c3a1c513b6d02608195",
+    "android/app/src/main/java/com/books/app/TtsDocument.java": "c58a4481f4562c7b3e7801a129dbb000349ef4e630b07edef46243e03078a4d5",
+    "android/app/src/main/java/com/books/app/TtsEngine.java": "3269dde83c02c83b42fa84b789a3bcdd44f65829a6b373a0dbd1716dad502ddf",
+    "android/app/src/main/java/com/books/app/TtsPlayback.java": "f7c962bf5ae517279a1169884cf99740dcf5a4aff0cbc8443265a4859e112ada"
+  }
+}
