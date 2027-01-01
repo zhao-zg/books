@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "app": "books",
+  "version": "0.10.1009-dev.9.3a157904",
+  "baseLine": "0.10",
+  "builtAt": "2027-01-01T03:11:05Z",
+  "manifest": {
+    "file": "hot/manifest.json",
+    "sha256": "852a0b0dc721d407d36401aa2d8323ec561abdf25d55a1744a66eb653c782e1b",
+    "size": 65922
+  },
+  "channel": "dev",
+  "buildId": 9,
+  "commit": "3a157904"
+}
