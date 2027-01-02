@@ -1,0 +1,36 @@
+{
+  "version": "0.10.1",
+  "build_time": "2027-01-02 10:42:22",
+  "app_name": "书报",
+  "sponsor_enabled": true,
+  "sponsor_schedule": {
+    "enabled": false,
+    "timezone_offset": 8,
+    "allow_start": 1,
+    "allow_end": 23,
+    "allow_days": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "daily_schedule": {}
+  },
+  "usage_stats": {
+    "enabled": true,
+    "endpoint": "https://usage.1189.dpdns.org/v1/report",
+    "endpoints": [
+      "https://usage.1189.dpdns.org/v1/report",
+      "https://usage.zhaozg.dpdns.org/v1/report"
+    ],
+    "interval_days": 1,
+    "timezone_offset": 8
+  },
+  "apk_file": "Books-v0.10.1.apk",
+  "apk_version": "0.10.1",
+  "apk_size": 12587332,
+  "apk_url": "/Books-v0.10.1.apk"
+}

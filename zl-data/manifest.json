@@ -1,0 +1,55 @@
+{
+  "schema": 2,
+  "version": 2027010219,
+  "dataVersion": "bd1ba0eb6b9a6f1b",
+  "generated_at": "2027-01-02T10:42:40.749366+00:00",
+  "total_books": 1634,
+  "total_chapters": 26444,
+  "index": {
+    "file": "books-index.json",
+    "sha256": "3e80132769ba0e9148adce1f0a8d338c9033e988fa8b81d42be656d0b17ebffc",
+    "size": 240524
+  },
+  "shards": [
+    {
+      "series": "books",
+      "file": "manifests/books.json",
+      "sha256": "c1f05ecc2e592be6c428f5c8b7bb43f6b3745beb82b72d275d2ea74b0aa2734d",
+      "size": 126809,
+      "bookCount": 679
+    },
+    {
+      "series": "lee8",
+      "file": "manifests/lee8.json",
+      "sha256": "cf33976d7a08c557d51d4fb1bb96fc550ff7c9f4862298cf9ba6eb725c602feb",
+      "size": 98605,
+      "bookCount": 556
+    },
+    {
+      "series": "nee",
+      "file": "manifests/nee.json",
+      "sha256": "79e0cdbdaf50267e9062d2da88a8e0620b48bccc10ae3c361c4ea4786ade9534",
+      "size": 10903,
+      "bookCount": 62
+    },
+    {
+      "series": "smdj8",
+      "file": "manifests/smdj8.json",
+      "sha256": "0a85ac0c61601f1403d0409629873f4762e094e61a0264006098b140b66f6e38",
+      "size": 11312,
+      "bookCount": 63
+    },
+    {
+      "series": "sy_auto",
+      "file": "manifests/sy_auto.json",
+      "sha256": "9df6d275b1e6963991888305e66423e81081e44016598042c2f941309ba65d2d",
+      "size": 51533,
+      "bookCount": 274
+    }
+  ],
+  "packs": {
+    "manifest": "packs/manifest.json",
+    "sha256": "4fbabb1723822b5a9c77bb9207ac096243b5234dba7bc03cc73271e11a6e97ca",
+    "size": 2750
+  }
+}
