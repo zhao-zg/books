@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys
@@ -95,7 +96,6 @@ class ReleaseKindTests(unittest.TestCase):
         self.assertIsNone(rk.parse_tag('v2.0.0-beta'))
 
     def test_latest_tag_chosen_by_version(self):
-        from unittest import mock
         out = b'v1.0.9\nv1.0.10\nv0.1018\nv2.0.0-beta\n'
         with mock.patch('release_kind.subprocess.check_output', return_value=out):
             self.assertEqual(rk.latest_apk_tag(ROOT), ((1, 0, 10), 'v1.0.10'))
@@ -124,6 +124,20 @@ class ManifestTests(unittest.TestCase):
         with open(os.path.join(out, 'hot', 'release.json'), encoding='utf-8') as f:
             release = json.load(f)
         return result, manifest, release
+
+    def test_source_commit_in_runtime_and_release_before_hashing(self):
+        # 开发 APK 已预先写好版本号，与正式包一样走普通清单入口。
+        for version in ('1.0.0', '1.0.1045-dev.45.abcdef01'):
+            cfg = {'app': 'sg', 'version': version, 'autoCheckDefault': True}
+            root, out = self._build('sg', {'index.html': 'window.__CX_HOT__ = %s;' % json.dumps(cfg)}, version)
+            for sha, expected in [('ABCDEF01' * 5, 'abcdef01'), ('12345678invalid', ''), ('1234567', ''), ('', '')]:
+                with self.subTest(version=version, sha=sha), mock.patch.dict(os.environ, GITHUB_SHA=sha):
+                    _, _, release = self._manifest(root, 'sg', out)
+                    self.assertEqual(release['commit'], expected)
+                    with open(os.path.join(out, 'index.html'), encoding='utf-8') as f:
+                        runtime = json.loads(f.read().split(' = ', 1)[1].rstrip(';'))
+                    self.assertEqual(runtime, dict(cfg, commit=expected))
+                    bhr.verify_hot_manifest(root, 'sg', out)
 
     def test_sg_excludes_big_resources_and_metadata(self):
         root, out = self._build('sg', {
@@ -404,10 +418,12 @@ class DevManifestTests(unittest.TestCase):
         _write_json(os.path.join(out, 'version.json'), {'version': version})
         return out
 
+    @mock.patch.dict(os.environ, GITHUB_SHA='12345678' * 5)
     def test_dev_manifest_rewrites_version_and_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._make_sg_project(tmp)
-            r = bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': 'b4f032c9'})
+            bhr.build_hot_release(tmp, 'sg')  # 模拟 main.py 已写入不同的提交
+            r = bhr.build_hot_release(tmp, 'sg', dev={'run_number': 45, 'commit': 'B4F032C9' * 5})
             self.assertEqual(r['channel'], 'dev')
             self.assertEqual(r['version'], '0.6.1045-dev.45.b4f032c9')
             self.assertEqual(r['baseLine'], '0.6')
@@ -430,8 +446,13 @@ class DevManifestTests(unittest.TestCase):
             paths = [i['path'] for i in manifest['files']]
             self.assertIn('index.html', paths)
             self.assertNotIn('version.json', paths)
-            with open(os.path.join(out, 'index.html'), encoding='utf-8') as f:
-                html = f.read()
+            with open(os.path.join(out, 'index.html'), 'rb') as f:
+                index = f.read()
+            entry = next(item for item in manifest['files'] if item['path'] == 'index.html')
+            self.assertEqual(entry['sha256'], hashlib.sha256(index).hexdigest())
+            html = index.decode('utf-8')
+            self.assertIn('"commit":"b4f032c9"', html)
+            self.assertNotIn('12345678', html)
             self.assertIn('"channel":"dev"', html)
             self.assertIn('"version":"0.6.1045-dev.45.b4f032c9"', html)
             self.assertIn('"devBuildId":45', html)

@@ -142,7 +142,7 @@ function createSw(opts) {
   return { sandbox, caches, fetchCalls, fetchCounts, opts, fireInstall, fireActivate, listeners };
 }
 
-const ALL_URLS = ['./index.html', './js/a.js', './vendor/fonts/x.woff2'];
+const ALL_URLS = ['./', './js/a.js', './vendor/fonts/x.woff2'];
 
 describe('SW install：不再全量预缓存', () => {
   test('首次安装（无活跃 worker）不预缓存、不抢激活，交给进度条安装', async () => {
@@ -177,6 +177,7 @@ describe('SW install：老用户一次性迁移', () => {
     await env.fireInstall();
 
     assert.equal(env.fetchCalls.length, ALL_URLS.length, '迁移应下载整份清单（含 vendor）');
+    assert.deepEqual(env.fetchCalls, ALL_URLS.map(abs), '首页应直接下载根入口，不请求会重定向的 index.html');
     const keys = await env.caches.keys();
     // 旧模型页面同时也会写 bk-data-{新版}（无标记），迁移必须写独立前缀避免互相删除
     assert.deepEqual(keys.sort(), ['bk-bundle-1.2.3'], '迁移后只保留新包（旧 bk-data 包已清理）');
@@ -227,7 +228,7 @@ describe('SW install：老用户一次性迁移', () => {
     assert.ok(await bundle.match('./__bk_bundle__'), '必须有完成标记');
     assert.equal(env.fetchCalls.filter((u) => String(u).indexOf('/js/a.js') !== -1).length, 2,
       '失败资源只需重试一次');
-    assert.equal(env.fetchCalls.filter((u) => String(u).indexOf('/index.html') !== -1).length, 1,
+    assert.equal(env.fetchCalls.filter((u) => u === abs('./')).length, 1,
       '已成功资源不应重下');
   });
 

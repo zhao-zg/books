@@ -11,7 +11,7 @@ const root = 'https://example.test/';
 const active = `hot-${app}-2.0.0`;
 const metaKey = 'https://hot.local/meta';
 
-function boot() {
+function boot({ fetch = async () => { throw Error('offline'); } } = {}) {
   const buckets = new Map();
   const listeners = {};
   const key = req => new URL(req.url || req, root).href;
@@ -35,28 +35,76 @@ function boot() {
     async has(name) { return buckets.has(name); },
     async delete(name) { return buckets.delete(name); }
   };
+  let skipped = false;
   vm.runInNewContext(worker, {
-    self: { registration: { scope: root }, location: new URL('sw.js', root), clients: { async claim() {} },
+    self: { registration: { scope: root, active: {} }, location: new URL('sw.js', root), clients: { async claim() {} },
+      async skipWaiting() { skipped = true; },
       addEventListener(name, fn) { listeners[name] = fn; } },
     caches, URL, Request, Response, AbortController, console,
     setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
-    async fetch() { throw Error('offline'); }
+    fetch
   });
   async function put(name, url, body) {
     await (await caches.open(name)).put(url, new Response(body, { headers: { 'Content-Type': url.endsWith('/') || url.endsWith('.html') ? 'text/html' : 'text/plain' } }));
+  }
+  function response(url, mode = 'navigate', cache = 'default') {
+    let result;
+    listeners.fetch({ request: { url: key(url), mode, cache, method: 'GET' },
+      respondWith(p) { result = p; }, waitUntil() {} });
+    return result;
   }
   return {
     put, buckets,
     meta: fields => put('hot-meta', metaKey, JSON.stringify({ app, activeVersion: '2.0.0', ...fields })),
     notify: data => listeners.message({ data }),
     activate: () => new Promise(resolve => listeners.activate({ waitUntil: resolve })),
+    install: async () => {
+      let work;
+      listeners.install({ waitUntil(p) { work = p; } });
+      await work;
+      return skipped;
+    },
+    response,
     async get(url, mode = 'navigate', cache = 'default') {
-      let response;
-      listeners.fetch({ request: { url: key(url), mode, cache, method: 'GET' }, respondWith(p) { response = p; } });
-      return response && (await response).text();
+      const result = await response(url, mode, cache);
+      return result && result.text();
     }
   };
 }
+
+function followedHtml() {
+  const response = new Response('<title>书报</title>', { headers: { 'Content-Type': 'text/html' } });
+  Object.defineProperty(response, 'redirected', { value: true });
+  const clone = response.clone.bind(response);
+  response.clone = () => Object.defineProperty(clone(), 'redirected', { value: true });
+  return response;
+}
+
+test('旧缓存的重定向文档触发自动接管，导航和离线兜底返回无重定向记录的 HTML', async () => {
+  const sw = boot();
+  const bundle = 'bk-data-0.5.33';
+  await sw.put(bundle, '/__bk_bundle__', '0.5.33');
+  sw.buckets.get(bundle).set(root + 'index.html', followedHtml());
+  assert.equal(await sw.install(), true);
+  for (const url of ['/', '/index.html', '/deep/link']) {
+    const response = await sw.response(url);
+    assert.equal(response.redirected, false, url);
+    assert.equal(await response.text(), '<title>书报</title>');
+  }
+  assert.equal(sw.buckets.get(bundle).get(root + 'index.html').redirected, true, '不删改用户的现有安装包');
+});
+
+test('网络导航兼容已跟随的 HTML，不缓存它；真实 HTTP 重定向原样交给浏览器', async () => {
+  const sw = boot({ fetch: async () => followedHtml() });
+  const response = await sw.response('/');
+  assert.equal(response.redirected, false);
+  assert.equal(await response.text(), '<title>书报</title>');
+  assert.equal(sw.buckets.has(main), false);
+
+  const redirect = Response.redirect(root, 308);
+  const passthrough = boot({ fetch: async () => redirect });
+  assert.equal(await passthrough.response('/index.html'), redirect);
+});
 
 test('热更入口只有 index.html 时，根路径、刷新、带参数入口及离线导航均优先命中', async () => {
   const sw = boot();

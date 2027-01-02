@@ -394,23 +394,23 @@ def collect_hot_files(project_root: str, ns: str, output_root: Optional[str] = N
     return files
 
 
-_DEV_HOT_CONFIG_RE = re.compile(r'(window\.__CX_HOT__\s*=\s*)(\{.*?\})(;)', re.S)
+_HOT_CONFIG_RE = re.compile(r'(window\.__CX_HOT__\s*=\s*)(\{.*?\})(;)', re.S)
 
 
-def _patch_dev_hot_config(output_root: str, ns: str, dev_version: str, dev_meta: Dict[str, Any]) -> None:
-    """开发版构建：把 output/index.html 注入的 __CX_HOT__ 改写为开发版身份（只改产物，不回写仓库）。
-
-    正式版 index.html 由 main.py 的 inject_hot_config 注入 `window.__CX_HOT__ = {...};`；
-    开发版清单版本必须与页面内配置一致，否则热更后的页面仍以正式版版本号启动。
-    """
+def _patch_hot_config(output_root: str, ns: str, commit: str, dev_meta: Optional[Dict[str, Any]]) -> None:
+    """计算清单哈希前，将源码提交和可选的开发版身份写入 main.py 注入的配置。"""
     index_path = os.path.join(output_root, 'index.html')
     if not os.path.isfile(index_path):
+        if not dev_meta:
+            return
         raise FileNotFoundError('开发版构建缺少 output/index.html: %s' % index_path)
-    with open(index_path, 'r', encoding='utf-8') as f:
+    with open(index_path, 'r', encoding='utf-8', newline='') as f:
         html = f.read()
-    matches = _DEV_HOT_CONFIG_RE.findall(html)
+    matches = _HOT_CONFIG_RE.findall(html)
+    if not matches and not dev_meta:
+        return  # 普通清单仍支持不含热更配置的静态目录
     if len(matches) != 1:
-        raise RuntimeError('未找到唯一的 window.__CX_HOT__ 注入，无法生成开发版热更清单（找到 %d 处）' % len(matches))
+        raise RuntimeError('未找到唯一的 window.__CX_HOT__ 注入，无法生成热更清单（找到 %d 处）' % len(matches))
     prefix, body, suffix = matches[0]
     try:
         cfg = json.loads(body)
@@ -421,16 +421,21 @@ def _patch_dev_hot_config(output_root: str, ns: str, dev_version: str, dev_meta:
     if cfg.get('app') != ns:
         raise RuntimeError('window.__CX_HOT__ app 不匹配: %r != %s' % (cfg.get('app'), ns))
     if str(cfg.get('channel') or '') == 'dev':
-        raise RuntimeError('output/index.html 已经是开发版配置，不能重复生成开发版清单')
-    cfg['version'] = dev_version
-    cfg['baseLine'] = dev_base_line(dev_version)
-    cfg['channel'] = 'dev'
-    cfg['devBuildId'] = dev_meta['buildId']
-    cfg['devCommit'] = dev_meta['commit']
-    cfg['devBuiltAt'] = dev_meta['builtAt']
+        raise RuntimeError('output/index.html 已经是开发版配置，不能重复生成清单')
+    # 旧版 --dev 可传 7 位，保留 devCommit，但不猜测第 8 位。
+    cfg['commit'] = commit if len(commit) == 8 else ''
+    if dev_meta:
+        cfg['version'] = dev_meta['version']
+        cfg['baseLine'] = dev_meta['baseLine']
+        cfg['channel'] = 'dev'
+        cfg['devBuildId'] = dev_meta['buildId']
+        cfg['devCommit'] = commit
+        cfg['devBuiltAt'] = dev_meta['builtAt']
     new_body = json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))
+    if new_body == body:
+        return
     html = html.replace(prefix + body + suffix, prefix + new_body + suffix, 1)
-    with open(index_path, 'w', encoding='utf-8') as f:
+    with open(index_path, 'w', encoding='utf-8', newline='') as f:
         f.write(html)
 
 
@@ -453,17 +458,21 @@ def build_hot_release(
             raise ValueError('开发版清单需要 run_number 与 commit')
         built_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         dev_name = make_dev_version(current, dev.get('run_number'), dev.get('commit'))
-        commit_clean = str(dev.get('commit')).strip().lower()[:8]
+        commit = str(dev['commit']).strip().lower()[:8]
         dev_meta = {
             'version': dev_name,
             'baseLine': dev_base_line(dev_name),
             'buildId': int(str(dev.get('run_number')).strip()),
-            'commit': commit_clean,
+            'commit': commit,
             'builtAt': built_at,
         }
-        _patch_dev_hot_config(output, ns, dev_name, dev_meta)
         current = dev_name
+    else:
+        # 正式热更和所有 APK 共享此入口；无可靠来源时清空旧值，不从版本号推断。
+        sha = os.environ.get('GITHUB_SHA', '').strip().lower()
+        commit = sha[:8] if re.fullmatch(r'[0-9a-f]{8,40}', sha) else ''
     line = base_line(current)
+    _patch_hot_config(output, ns, commit, dev_meta)
     files = collect_hot_files(project_root, ns, output)
     manifest = {
         'schema': SCHEMA_MANIFEST,
@@ -481,6 +490,7 @@ def build_hot_release(
         'app': ns,
         'version': current,
         'baseLine': line,
+        'commit': commit,
         'builtAt': dev_meta['builtAt'] if dev_meta else time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'manifest': {
             'file': manifest_rel,
@@ -491,7 +501,6 @@ def build_hot_release(
     if dev_meta:
         release['channel'] = 'dev'
         release['buildId'] = dev_meta['buildId']
-        release['commit'] = dev_meta['commit']
     release_path = os.path.join(output, 'hot', 'release.json')
     _write_bytes(release_path, _json_bytes(release))
     compat = write_legacy_app_compat(output)

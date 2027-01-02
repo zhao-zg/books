@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const { createHash } = require('node:crypto');
 
 const MODULE_PATH = require.resolve('../src/static/js/shared/hot-update.js');
 
@@ -92,11 +93,6 @@ function loadModule(cfg, storage) {
   return global.CXHotUpdate;
 }
 
-function sha256Hex(bytes) {
-  const hot = loadModule();
-  return hot._internal.sha256Pure(bytes);
-}
-
 test('版本比较与格式校验', () => {
   const hot = loadModule();
   const I = hot._internal;
@@ -154,7 +150,8 @@ test('bytesToBase64 编码正确', () => {
 });
 
 function sha(s) {
-  return sha256Hex(new Uint8Array(Buffer.from(s, 'utf8')));
+  // 构造清单时不能再次 loadModule，否则原生插件读取清单会重置 localStorage 和构建信息。
+  return createHash('sha256').update(s).digest('hex');
 }
 
 test('validateRelease / validateManifest 校验', () => {
@@ -861,14 +858,14 @@ function installTestCaches(initial) {
   return store;
 }
 
-function pwaFixture() {
+function pwaFixture(version = '0.6.7') {
   const html = '<html>new</html>';
   const manifestText = JSON.stringify({
-    schema: 1, app: 'sg', version: '0.6.7',
+    schema: 1, app: 'sg', version,
     files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
   });
   const release = {
-    schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
+    schema: 1, app: 'sg', version, baseLine: version.split('.').slice(0, 2).join('.'),
     manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
   };
   return { html, manifestText, release };
@@ -1270,10 +1267,11 @@ test('手动检查已是最新（APK）：旧插件不支持 fromBase 时不显�
 let JSDOMCtor = null;
 try { JSDOMCtor = require('jsdom').JSDOM; } catch (e) {}
 
-test('重新下载（PWA）：多文件并发下载不超过并发上限，全部写入新桶', async () => {
+test('重新下载（PWA）：并发不超过上限，写入新桶时纠正 HTML、JS、CSS 的 text/plain 响应头', async () => {
   const files = [];
-  for (let i = 0; i < 5; i++) {
-    const path = i === 0 ? 'index.html' : `js/f${i}.js`;
+  const paths = ['index.html', 'js/app.js', 'css/app.css', 'js/f3.js', 'js/f4.js'];
+  for (let i = 0; i < paths.length; i++) {
+    const path = paths[i];
     const body = `<content ${i}>`;
     files.push({ path, body, sha: sha(body) });
   }
@@ -1306,8 +1304,7 @@ test('重新下载（PWA）：多文件并发下载不超过并发上限，全�
       await new Promise((r) => setTimeout(r, rel.path === 'index.html' ? 60 : 5));
       current--;
       done++;
-      const buf = Buffer.from(rel.body, 'utf8');
-      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'application/octet-stream' } };
+      return new Response(rel.body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
     return { ok: false, status: 404 };
   };
@@ -1327,6 +1324,10 @@ test('重新下载（PWA）：多文件并发下载不超过并发上限，全�
     assert.match(progress.at(-1), /就绪 · 100%/);
     const finalMap = store.get('hot-sg-0.6.7-alt')._map;
     for (const f of files) assert.ok(finalMap.has('https://example.com/' + f.path), `新桶应包含 ${f.path}`);
+    const mime = path => finalMap.get('https://example.com/' + path).headers.get('content-type').split(';')[0];
+    assert.strictEqual(mime('index.html'), 'text/html');
+    assert.match(mime('js/app.js'), /^(?:application|text)\/javascript$/);
+    assert.strictEqual(mime('css/app.css'), 'text/css');
     assert.ok(finalMap.has('https://example.com/hot/manifest.json'));
     assert.ok(!store.has('hot-sg-0.6.7'));
   } finally {
@@ -1870,14 +1871,18 @@ test('新基础包首启检查：普通网页不触发原生检查或离线安�
   }
 });
 
-// 使用与浏览器一致的 Response.body、Service Worker 消息和 Cache Storage 键。
-function standaloneFixture(t, options = {}) {
-  const saved = ['navigator', 'location', 'CX', 'fetch', 'caches', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(global, k)]);
+function restoreGlobalsAfter(t, keys) {
+  const saved = keys.map(k => [k, Object.getOwnPropertyDescriptor(global, k)]);
   t.after(() => {
     for (const [k, desc] of saved) {
       if (desc) Object.defineProperty(global, k, desc); else delete global[k];
     }
   });
+}
+
+// 使用与浏览器一致的 Response.body、Service Worker 消息和 Cache Storage 键。
+function standaloneFixture(t, options = {}) {
+  restoreGlobalsAfter(t, ['navigator', 'location', 'CX', 'fetch', 'caches', 'localStorage']);
   const store = installTestCaches([]);
   const messages = [], requests = [];
   const sw = { controller: { postMessage: m => messages.push(m) } };
@@ -2009,6 +2014,8 @@ test('PWA 增量更新：从备用桶复用未变内容，延迟重启可离线�
   const res = await I.performUpdate('https://example.com/', { version: '0.6.8' }, manifest, diff, await ap.getState());
   assert.strictEqual(res.status, 'done');
   assert.deepStrictEqual(requests, ['/index.html']);
+  const reused = await store.get('hot-sg-0.6.8').match('https://example.com/js/app.js');
+  assert.match(reused.headers.get('content-type'), /^(?:application|text)\/javascript\b/, '复用的旧缓存也要纠正 text/plain');
   assert.match(opens[0].progress[0], /复用本地资源 1\/1 · 10%/);
   assert.match(opens[0].progress[1], /正在下载 0\/1 · 10%/);
   assert.strictEqual((await I.readHotMeta()).activeCache, old);
@@ -2028,19 +2035,19 @@ test('PWA 增量更新：从备用桶复用未变内容，延迟重启可离线�
 function devReleaseFixture(overrides) {
   const html = '<html>dev</html>';
   const manifest = {
-    schema: 1, app: 'sg', version: '0.6.1045-dev.45.b4f032c9',
+    schema: 1, app: 'sg', version: overrides?.version || '0.6.1045-dev.45.b4f032c9',
     files: [{ path: 'index.html', sha256: sha(html), size: Buffer.byteLength(html) }]
   };
   const manifestText = JSON.stringify(manifest);
   const release = Object.assign({
-    schema: 1, app: 'sg', channel: 'dev', version: '0.6.1045-dev.45.b4f032c9', baseLine: '0.6',
+    schema: 1, app: 'sg', channel: 'dev', version: manifest.version, baseLine: '0.6',
     buildId: 45, commit: 'b4f032c9', builtAt: '2026-12-28T08:00:00Z',
     manifest: { file: 'hot/manifest.json', sha256: sha(manifestText), size: Buffer.byteLength(manifestText) }
   }, overrides || {});
   const releaseText = JSON.stringify(release);
   const apkMeta = {
     schema: 1, app: 'sg', channel: 'dev', version: '0.6.1045-dev.45.b4f032c9',
-    versionCode: 601045, baseLine: '0.6', buildId: 45, commit: 'b4f032c9',
+    versionCode: 61045, baseLine: '0.6', buildId: 45, commit: 'b4f032c9',
     builtAt: '2026-12-28T08:10:00Z', file: 'Hymn-dev.apk', size: 123456, sha256: 'a'.repeat(64)
   };
   return {
@@ -2079,7 +2086,7 @@ function devFetchMock(fx, extra) {
 function makeNativePluginMock(state, calls) {
   const st = Object.assign({
     baseVersion: '0.6.7', baseLine: '0.6', activeVersion: '0.6.7', previousVersion: '',
-    pendingVersion: '', bootPending: false, fromBaseSupported: true, apkVersionCode: 60701
+    pendingVersion: '', bootPending: false, fromBaseSupported: true, apkVersionCode: 60007
   }, state || {});
   const push = (name, args) => { if (calls) calls.push([name, args]); };
   return {
@@ -2115,6 +2122,38 @@ function makeWaitFor() {
       })();
     });
   };
+}
+
+function nativeDevFixture(t, state, options = {}) {
+  restoreGlobalsAfter(t, ['document', 'CX', 'CX_SERVERS', 'BK_SERVERS', 'Capacitor', 'AppUpdate', 'fetch',
+    'localStorage', '__CX_HOT__', 'CXHotUpdate']);
+  delete global.CX;
+  delete global.CX_SERVERS;
+  delete global.BK_SERVERS;
+  const calls = [], downloads = [];
+  const plugin = makeNativePluginMock(state, calls);
+  global.Capacitor = { Plugins: { HotUpdate: plugin } };
+  global.AppUpdate = { downloadDevApk(meta) { downloads.push(meta); } };
+  const fx = options.dev || devReleaseFixture();
+  const stable = options.stable || pwaFixture();
+  const fetched = devFetchMock(fx, { onUrl(url) {
+    if (url.startsWith('https://example.com/hot/release.json')) return new Response(JSON.stringify(stable.release));
+    if (url.startsWith('https://example.com/hot/manifest.json')) return new Response(stable.manifestText);
+    return options.onUrl?.(url);
+  } });
+  const hot = loadModule({ platform: 'android', version: plugin._state.activeVersion, baseLine: plugin._state.baseLine,
+    baseUrl: 'https://example.com/', commit: options.commit, autoCheckDefault: false, bootSettleMs: 1, cleanupDelayMs: 1 });
+  async function openPanel({ collapseWhileChecking = false } = {}) {
+    const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
+    t.after(() => dom.window.close());
+    const doc = global.document = dom.window.document;
+    hot.dev.setUnlocked(true);
+    const check = hot.checkForUpdates({ manual: true });
+    if (collapseWhileChecking) doc.querySelector('[data-hot-checking] [data-dev="toggle"]').click();
+    await makeWaitFor()(() => doc.querySelector('[data-hot="confirm"]') && doc.querySelector('.hot-dev-zone'));
+    return { check, doc, zone: doc.querySelector('.hot-dev-zone') };
+  }
+  return { hot, plugin, calls, downloads, fetched, openPanel };
 }
 
 test('包更弹框显示实际运行的热更版本（0.8.6），不把安装包版本 0.8.0 当成当前版本', async () => {
@@ -2263,10 +2302,12 @@ test('开发版校验：validateDevRelease / validateDevApkMeta 拒绝缺字段�
     assert.throws(() => I.validateDevRelease(r), '应拒绝: ' + JSON.stringify(mut));
   }
 
-  assert.strictEqual(I.validateDevApkMeta(Object.assign({}, fx.apkMeta)).versionCode, 601045);
+  assert.strictEqual(I.validateDevApkMeta(Object.assign({}, fx.apkMeta)).versionCode, 61045);
   for (const mut of [
     { schema: 2 }, { app: 'cx' }, { channel: 'stable' }, { version: 'x' }, { versionCode: 0 },
-    { baseLine: '1' }, { buildId: -1 }, { commit: '12' }, { size: 0 }, { sha256: '123' }, { file: 'x.zip' }
+    { baseLine: '1' }, { baseLine: '0.7' }, { versionCode: 601045 }, { version: '0.6.1045' },
+    { buildId: -1 }, { commit: '12' }, { size: 0 }, { size: 1.5 }, { sha256: '123' }, { file: 'x.zip' },
+    { file: '../other.apk' }, { file: 'dir\\other.apk' }, { file: 'dir/x.apk' }, { file: 'dir\\x.apk' }, { file: 'dir%2Fx.apk' }
   ]) {
     assert.throws(() => I.validateDevApkMeta(Object.assign({}, fx.apkMeta, mut)), '应拒绝: ' + JSON.stringify(mut));
   }
@@ -2295,8 +2336,10 @@ test('开发版拉取：raw 失败回退镜像；全部失败给出 HTTP 404', a
     assert.strictEqual(rel.base, 'https://gh-proxy.com/https://raw.githubusercontent.com/zhao-zg/sg/dev-site/');
     assert.ok(calls[0].startsWith('https://raw.githubusercontent.com/zhao-zg/sg/dev-site/hot/release.json'));
     const meta = await hot._internal.fetchDevApkMeta();
-    assert.strictEqual(meta.meta.versionCode, 601045);
+    assert.strictEqual(meta.meta.versionCode, 61045);
     assert.ok(meta.url.startsWith('https://gh-proxy.com/https://github.com/zhao-zg/sg/releases/download/dev/'));
+    global.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ ...fx.apkMeta, file: 'other.apk' }) });
+    await assert.rejects(() => hot._internal.fetchDevApkMeta(), /文件名不匹配/);
   } finally {
     global.fetch = origFetch;
     delete global.CX_SERVERS;
@@ -2311,6 +2354,22 @@ test('开发版拉取：raw 失败回退镜像；全部失败给出 HTTP 404', a
   }
 });
 
+test('开发版元数据：返回响应头后仍能超时和取消，不会一直等待正文', async t => {
+  restoreGlobalsAfter(t, ['fetch', 'CX_SERVERS', 'localStorage', '__CX_HOT__', 'CXHotUpdate']);
+  delete global.CX_SERVERS;
+  const I = loadModule({ fetchTimeoutMs: 50 })._internal;
+  const ctrl = new AbortController();
+  const signals = [];
+  global.fetch = async (url, options) => ({ ok: true, text() {
+    signals.push(options.signal);
+    if (url.includes('dev-apk.json')) ctrl.abort();
+    return new Promise(() => {});
+  } });
+  await assert.rejects(I.fetchDevRelease(), /请求超时/);
+  await assert.rejects(I.fetchDevApkMeta(ctrl.signal), { code: 'CANCELLED' });
+  assert.deepStrictEqual(signals.map(signal => signal.aborted), [true, true]);
+});
+
 test('开发版状态：解锁开关、安装记录与启动对账', () => {
   const I = loadModule({ app: 'sg' })._internal;
   assert.strictEqual(I.isDevUnlocked(), false);
@@ -2321,10 +2380,44 @@ test('开发版状态：解锁开关、安装记录与启动对账', () => {
   assert.strictEqual(I.reconcileDevInstalled({ activeVersion: '0.6.7', pendingVersion: '' }), null);
   assert.strictEqual(I.getDevInstalled(), null, 'activeVersion 不一致应清除开发版记录');
   I.setDevInstalled({ version: '0.6.1045-dev.45.b4f032c9', buildId: 45, commit: 'b4f032c9' });
-  assert.ok(I.reconcileDevInstalled({ activeVersion: '0.6.7', pendingVersion: '0.6.1045-dev.45.b4f032c9' }), '待生效版本匹配应保留');
+  assert.strictEqual(I.reconcileDevInstalled({ activeVersion: '0.6.7', pendingVersion: '0.6.1045-dev.45.b4f032c9' }), null, '待重启不等于正在运行');
+  assert.strictEqual(I.getDevInstalled().version, '0.6.1045-dev.45.b4f032c9', '待生效版本匹配应保留安装记录');
   assert.ok(I.reconcileDevInstalled({ activeVersion: '0.6.1045-dev.45.b4f032c9', pendingVersion: '' }));
   assert.strictEqual(I.isDevVersionLabel('0.6.1045-dev.45.b4f032c9'), true);
   assert.strictEqual(I.isDevVersionLabel('0.6.7'), false);
+});
+
+test('原生启动：不同基线的 pending 不激活，同基线仍自动激活', async t => {
+  const { hot, plugin, calls } = nativeDevFixture(t, { pendingVersion: '0.5.1007-dev.7.abcdef12' });
+  global.localStorage.setItem('hot_seen_base_line', '0.6');
+  await hot._internal.init();
+  assert.ok(!calls.some(([op]) => op === 'activate'));
+  assert.strictEqual(plugin._state.activeVersion, '0.6.7');
+  plugin._state.pendingVersion = '0.6.8';
+  await hot._internal.init();
+  assert.deepStrictEqual(calls.filter(([op]) => op === 'activate'), [['activate', { version: '0.6.8' }]]);
+});
+
+test('原生重新热更：即使跳过确认也必须在下载清单前拒绝跨基线版本', async t => {
+  const { hot, calls, fetched } = nativeDevFixture(t, { baseVersion: '0.7.0', baseLine: '0.7', activeVersion: '0.7.1', apkVersionCode: 70000 });
+  installDialogHost('confirm');
+  const result = await hot._internal.reapplyUpdate('https://example.com/', pwaFixture().release, await hot.getState(), { skipConfirm: true });
+  assert.strictEqual(result.status, 'base-mismatch');
+  assert.deepStrictEqual(fetched, [], '不应请求低基线清单或资源');
+  assert.deepStrictEqual(calls, [], '不能暂存、提交或激活');
+});
+
+test('开发 APK：App.getInfo 异常不影响原生版本码；两路都读不到时不能发起安装', async t => {
+  const { hot, plugin, downloads } = nativeDevFixture(t);
+  global.Capacitor.Plugins.App = { getInfo: async () => { throw new Error('App 插件不可用'); } };
+  installDialogHost('confirm');
+  const info = await hot._internal.getInstalledApkInfo();
+  assert.strictEqual(info.versionCode, 60007);
+  assert.strictEqual(info.version, '0.6.7');
+  delete plugin._state.apkVersionCode;
+  const result = await hot.dev.installApk();
+  assert.strictEqual(result.status, 'cannot-install');
+  assert.deepStrictEqual(downloads, [], '不能根据页面版本猜测当前 APK 的版本码');
 });
 
 test('开发版入口（jsdom）：检查更新标题连点 10 下解锁/隐藏，开发者选项原地出现', { skip: !JSDOMCtor }, async () => {
@@ -2352,9 +2445,10 @@ test('开发版入口（jsdom）：检查更新标题连点 10 下解锁/隐藏�
     clickTitle();
     assert.strictEqual(hot._internal.isDevUnlocked(), true, '第 10 下应解锁');
     const zone = dom.window.document.querySelector('.hot-dev-zone');
-    assert.ok(zone && /开发者选项（GitHub 开发版）/.test(zone.textContent));
+    assert.ok(zone && /开发者选项/.test(zone.textContent));
     assert.strictEqual(zone.querySelector('[data-dev="hot"]').disabled, true);
-    assert.match(zone.textContent, /检查更新完成后可用/);
+    assert.match(zone.querySelector('[data-dev-line="state"]').textContent, /检查.*完成/);
+    assert.strictEqual(zone.querySelector('[data-dev="refresh"]').disabled, true);
     assert.ok(zone.querySelector('[data-dev="hide"]'));
     assert.strictEqual(zone.querySelector('[data-dev="apk"]'), null, 'PWA 不显示安装包开发版');
     assert.strictEqual(dom.window.document.querySelectorAll('.hot-mask').length, 1, '解锁不应新开弹框');
@@ -2444,20 +2538,20 @@ test('更新热更开发版（原生）：baseLine 匹配时走插件 staging/co
   }
 });
 
-test('开发版热更基线守卫（原生）：基础线不一致时拒绝并提示先更新安装包开发版', async () => {
+test('开发版热更基线守卫（原生）：基础线不一致时拒绝并提示匹配安装包', async () => {
   const fx = devReleaseFixture();
   const origFetch = global.fetch;
   delete global.CX_SERVERS;
   delete global.BK_SERVERS;
   const fetched = devFetchMock(fx);
-  const plugin = makeNativePluginMock({ baseVersion: '0.7.0', baseLine: '0.7', activeVersion: '0.7.0', apkVersionCode: 70001 });
+  const plugin = makeNativePluginMock({ baseVersion: '0.7.0', baseLine: '0.7', activeVersion: '0.7.0', apkVersionCode: 70000 });
   global.Capacitor = { Plugins: { HotUpdate: plugin } };
-  const opens = installDialogHost((html) => (/不适用于当前安装包/.test(html) ? 'confirm' : null));
+  const opens = installDialogHost('confirm');
   try {
     const hot = loadModule({ app: 'sg', platform: 'android', version: '0.7.0', baseLine: '0.7', autoInit: false });
     const res = await hot._internal.devCheckHotUpdate();
     assert.strictEqual(res.status, 'base-mismatch');
-    assert.ok(opens.some((o) => /不适用于当前安装包/.test(o.html) && /更新安装包开发版/.test(o.html)));
+    assert.ok(opens.some((o) => /安装包/.test(o.html) && /0\.6/.test(o.html) && /0\.7/.test(o.html)), '提示应说明热更与安装包的两条基线');
     assert.ok(!fetched.some((u) => u.includes('dev-site/hot/manifest.json')), '基线不匹配时不应拉取清单');
   } finally {
     global.fetch = origFetch;
@@ -2496,10 +2590,10 @@ test('安装包开发版（原生）：拉元信息→版本号比较→确认�
   delete global.BK_SERVERS;
   global.CX_SERVERS = { githubMirrors: ['https://gh-proxy.com/'] };
   devFetchMock(fx);
-  const plugin = makeNativePluginMock({ apkVersionCode: 60701 });
+  const plugin = makeNativePluginMock({ apkVersionCode: 60007 });
   global.Capacitor = {
     Plugins: {
-      App: { getInfo: async () => ({ version: '0.6.7', build: 60701 }) },
+      App: { getInfo: async () => ({ version: '0.6.7', build: '60007' }) },
       HotUpdate: plugin
     }
   };
@@ -2521,7 +2615,7 @@ test('安装包开发版（原生）：拉元信息→版本号比较→确认�
     const res = await pending;
     assert.strictEqual(res.status, 'done');
     assert.strictEqual(downloads.length, 1);
-    assert.strictEqual(downloads[0].meta.versionCode, 601045);
+    assert.strictEqual(downloads[0].meta.versionCode, 61045);
     assert.strictEqual(downloads[0].opts.url, 'https://github.com/zhao-zg/sg/releases/download/dev/Hymn-dev.apk');
     assert.deepStrictEqual(downloads[0].opts.mirrors, ['https://gh-proxy.com/']);
     assert.ok(opens.some((o) => /发现开发版安装包 v0\.6\.1045/.test(o.html) && /下载并安装/.test(o.html)));
@@ -2564,11 +2658,11 @@ test('安装包开发版（原生）：版本号不高于本机时拒绝覆盖�
   delete global.CX_SERVERS;
   delete global.BK_SERVERS;
   devFetchMock(fx);
-  const newerDev = '0.6.2000-dev.99.deadbeef';
-  const plugin = makeNativePluginMock({ baseVersion: newerDev, apkVersionCode: 602000 });
+  const newerDev = '0.6.2000-dev.1000.deadbeef';
+  const plugin = makeNativePluginMock({ baseVersion: newerDev, apkVersionCode: 62000 });
   global.Capacitor = {
     Plugins: {
-      App: { getInfo: async () => ({ version: newerDev, build: 602000 }) },
+      App: { getInfo: async () => ({ version: newerDev, build: '62000' }) },
       HotUpdate: plugin
     }
   };
@@ -2595,10 +2689,10 @@ test('安装包开发版（原生）：同一开发版安装包可“重新下�
   delete global.CX_SERVERS;
   delete global.BK_SERVERS;
   devFetchMock(fx);
-  const plugin = makeNativePluginMock({ baseVersion: fx.release.version, activeVersion: fx.release.version, apkVersionCode: 601045 });
+  const plugin = makeNativePluginMock({ baseVersion: fx.release.version, activeVersion: fx.release.version, apkVersionCode: 61045 });
   global.Capacitor = {
     Plugins: {
-      App: { getInfo: async () => ({ version: fx.release.version, build: 601045 }) },
+      App: { getInfo: async () => ({ version: fx.release.version, build: '61045' }) },
       HotUpdate: plugin
     }
   };
@@ -2626,7 +2720,7 @@ test('安装包开发版（PWA）：不支持并提示使用热更开发版', as
     const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
     const res = await hot._internal.devInstallApk();
     assert.strictEqual(res.status, 'unsupported');
-    assert.ok(opens.some((o) => /暂不支持/.test(o.html) && /热更开发版/.test(o.html)));
+    assert.ok(opens.some((o) => /暂不支持/.test(o.html) && /请使用「开发热更」/.test(o.html)));
   } finally {
     delete global.CX;
   }
@@ -2681,7 +2775,113 @@ test('恢复正式版（PWA）：确认→重新下载正式版→清理开发�
   }
 });
 
-test('开发者选项区（jsdom）：结果弹框底部出现，点“更新热更开发版”走完开发版热更', { skip: !JSDOMCtor }, async () => {
+test('开发者选项（原生）：检查中折叠，复用结果弹框后点刷新仅请求一轮', { skip: !JSDOMCtor }, async t => {
+  const { openPanel, fetched } = nativeDevFixture(t);
+  const { check, zone, doc } = await openPanel({ collapseWhileChecking: true });
+  const toggle = zone.querySelector('[data-dev="toggle"]');
+  assert.strictEqual(toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(!fetched.some(url => /dev-site|dev-apk\.json/.test(url)));
+  zone.querySelector('[data-dev="refresh"]').click();
+  assert.strictEqual(toggle.getAttribute('aria-expanded'), 'true');
+  await makeWaitFor()(() => zone.querySelector('[data-dev="hot"]:enabled') && zone.querySelector('[data-dev="apk"]:enabled'));
+  assert.strictEqual(fetched.filter(url => url.includes('dev-site/hot/release.json')).length, 1);
+  assert.strictEqual(fetched.filter(url => url.includes('dev-apk.json')).length, 1);
+  doc.querySelector('[data-hot="close"]').click();
+  await check;
+});
+
+test('开发者选项（原生）：APK 未返回时独立展示同源码热更，0.10.0 正式包禁装 0.9.1007 开发包', { skip: !JSDOMCtor }, async t => {
+  const dev = devReleaseFixture({ version: '0.10.1009-dev.9.b4f032c9', baseLine: '0.10', buildId: 9 });
+  const older = { ...dev.apkMeta, version: '0.9.1007-dev.7.abcdef12', baseLine: '0.9', buildId: 7, commit: 'abcdef12', versionCode: 91007 };
+  const stable = pwaFixture('0.10.0');
+  let reply;
+  const apk = new Promise(resolve => { reply = resolve; });
+  t.after(() => reply({ ok: false, status: 404 }));
+  const { openPanel, fetched, downloads } = nativeDevFixture(t, {
+    baseVersion: '0.10.0', activeVersion: '0.10.0', baseLine: '0.10', apkVersionCode: 100000
+  }, { dev, stable, commit: dev.release.commit, onUrl: url => url.includes('dev-apk.json') ? apk : null });
+  const { check, doc, zone } = await openPanel();
+  const waitFor = makeWaitFor();
+  const hotButton = zone.querySelector('[data-dev="hot"]');
+  const apkButton = zone.querySelector('[data-dev="apk"]');
+  await waitFor(() => !hotButton.disabled);
+  assert.match(zone.querySelector('[data-dev-line="hot"]').textContent, /0\.10\.1009.*#9/);
+  assert.match(zone.querySelector('[data-dev-status="hot"]').textContent, /源码相同/);
+  assert.strictEqual(apkButton.disabled, true);
+  reply(new Response(JSON.stringify(older)));
+  await waitFor(() => /降级/.test(zone.querySelector('[data-dev-status="apk"]').textContent));
+  assert.match(zone.querySelector('[data-dev-line="apk"]').textContent, /0\.9\.1007.*#7/);
+  assert.strictEqual(apkButton.disabled, true);
+  apkButton.click();
+  assert.ok(zone.isConnected, '禁用按钮不能关闭检查结果或开始安装');
+  assert.deepStrictEqual(downloads, []);
+  assert.strictEqual(fetched.filter(url => url.includes('dev-site/hot/release.json')).length, 1);
+  assert.strictEqual(fetched.filter(url => url.includes('dev-apk.json')).length, 1);
+  doc.querySelector('[data-hot="close"]').click();
+  await check;
+});
+
+test('开发者选项（原生）：热更未返回时可安装 APK，复用元数据且切换通道不忽略正式更新', { skip: !JSDOMCtor }, async t => {
+  let reply;
+  const release = new Promise(resolve => { reply = resolve; });
+  t.after(() => reply({ ok: false, status: 404 }));
+  const { openPanel, fetched, downloads } = nativeDevFixture(t, {
+    baseVersion: '0.6.6', activeVersion: '0.6.6', apkVersionCode: 60006
+  }, { onUrl: url => url.includes('dev-site/hot/release.json') ? release : null });
+  const { check, doc, zone } = await openPanel();
+  const waitFor = makeWaitFor();
+  const apk = zone.querySelector('[data-dev="apk"]');
+  await waitFor(() => !apk.disabled);
+  assert.strictEqual(zone.querySelector('[data-dev="hot"]').disabled, true);
+  assert.ok(doc.querySelector('[data-hot="later"]'), '正式版 0.6.7 有可稍后处理的更新');
+  assert.ok(fetched.some(url => url.startsWith('https://example.com/hot/manifest.json')));
+  apk.click();
+  await waitFor(() => !zone.isConnected && doc.querySelector('[data-hot="confirm"]'));
+  await check;
+  assert.strictEqual(global.localStorage.getItem('hot_dismissed_version'), null);
+  assert.strictEqual(downloads.length, 0, '必须先确认再下载');
+  doc.querySelector('[data-hot="confirm"]').click();
+  await waitFor(() => downloads.length === 1);
+  assert.strictEqual(downloads[0].versionCode, 61045);
+  assert.strictEqual(fetched.filter(url => url.includes('dev-site/hot/release.json')).length, 1);
+  assert.strictEqual(fetched.filter(url => url.includes('dev-apk.json')).length, 1);
+});
+
+test('开发者选项（原生）：隐藏面板后可就地恢复正式版内容，关闭不会触发恢复', { skip: !JSDOMCtor }, async t => {
+  const { openPanel, calls } = nativeDevFixture(t, { activeVersion: devReleaseFixture().release.version });
+  const { check, zone, doc } = await openPanel();
+  await makeWaitFor()(() => !zone.querySelector('[data-dev="restore"]').hidden);
+  const restore = doc.querySelector('[data-hot-restore]');
+  assert.strictEqual(doc.defaultView.getComputedStyle(restore).display, 'none');
+  zone.querySelector('[data-dev="hide"]').click();
+  assert.notStrictEqual(doc.defaultView.getComputedStyle(restore).display, 'none');
+  doc.querySelector('[data-hot="close"]').click();
+  await check;
+  assert.deepStrictEqual(calls, []);
+});
+
+test('开发者选项（原生）：待重启版本不是当前版本，点击热更直接激活已有下载', { skip: !JSDOMCtor }, async t => {
+  const dev = devReleaseFixture();
+  const pendingVersion = dev.release.version;
+  const { hot, openPanel, fetched, calls } = nativeDevFixture(t, { pendingVersion }, { dev });
+  hot._internal.setDevInstalled({ version: pendingVersion, buildId: 45, commit: dev.release.commit });
+  const { check, zone } = await openPanel();
+  const button = zone.querySelector('[data-dev="hot"]');
+  const waitFor = makeWaitFor();
+  await waitFor(() => !button.disabled && /重启/.test(button.textContent));
+  const current = zone.querySelector('[data-dev-line="state"]').textContent;
+  assert.match(current, /正式版.*0\.6\.7/);
+  assert.doesNotMatch(current, /0\.6\.1045/);
+  assert.match(zone.querySelector('[data-dev-line="pending"]').textContent, /重启.*0\.6\.1045/);
+  assert.strictEqual(zone.querySelector('[data-dev="restore"]').hidden, true);
+  button.click();
+  await waitFor(() => calls.some(([op]) => op === 'activate'));
+  await check;
+  assert.deepStrictEqual(calls, [['activate', { version: pendingVersion }]]);
+  assert.ok(!fetched.some(url => /dev-site\/(hot\/manifest\.json|index\.html)/.test(url)), '待重启版本不重新拉清单或资源');
+});
+
+test('开发者选项（PWA）：在主按钮前显示，折叠再展开并点击热更不重复请求开发版信息', { skip: !JSDOMCtor }, async () => {
   const dom = new JSDOMCtor('<!doctype html><html><head></head><body></body></html>', { url: 'https://example.com/' });
   const prevDoc = global.document;
   const prevCX = global.CX;
@@ -2693,44 +2893,40 @@ test('开发者选项区（jsdom）：结果弹框底部出现，点“更新热
   const devVer = fx.release.version;
   installTestCaches(['hot-meta', 'hot-sg-0.6.7']);
   global.location = { origin: 'https://example.com', reload() {} };
-  const stableRelease = {
-    schema: 1, app: 'sg', version: '0.6.7', baseLine: '0.6',
-    manifest: { file: 'hot/manifest.json', sha256: '0'.repeat(64), size: 0 }
-  };
+  const { release: stableRelease } = pwaFixture();
   const origFetch = global.fetch;
-  const fetched = [];
-  global.fetch = async (url) => {
-    const u = String(url);
-    fetched.push(u);
-    if (u.startsWith('https://example.com/hot/release.json')) {
-      return { ok: true, status: 200, text: async () => JSON.stringify(stableRelease) };
-    }
-    if (u.includes('dev-site/hot/release.json')) return { ok: true, status: 200, text: async () => fx.releaseText };
-    if (u.includes('dev-site/hot/manifest.json')) return { ok: true, status: 200, text: async () => fx.manifestText };
-    if (u.includes('dev-site/index.html')) {
-      const buf = Buffer.from(fx.html, 'utf8');
-      return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), headers: { get: () => 'text/html' } };
-    }
-    return { ok: false, status: 404 };
-  };
+  const fetched = devFetchMock(fx, { onUrl(url) {
+    if (url.startsWith('https://example.com/hot/release.json')) return new Response(JSON.stringify(stableRelease));
+  } });
   const waitFor = makeWaitFor();
   const doc = dom.window.document;
   try {
     const hot = loadModule({ app: 'sg', platform: 'web', version: '0.6.7', baseLine: '0.6', autoInit: false });
     hot._internal.setDevUnlocked(true);
     const p = hot.checkForUpdates({ manual: true });
-    await waitFor(() => doc.querySelector('.hot-mask') && /当前已是最新版本/.test(doc.querySelector('.hot-mask').textContent), 1500);
-    await waitFor(() => doc.querySelector('.hot-dev-zone') && /热更开发版：v0\.6\.1045-dev\.45\.b4f032c9/.test(doc.querySelector('.hot-dev-zone').textContent), 1500);
+    await waitFor(() => doc.querySelector('.hot-mask [data-hot="confirm"]') && doc.querySelector('[data-dev="hot"]:enabled'));
     const zone = doc.querySelector('.hot-dev-zone');
-    assert.ok(zone.querySelector('[data-dev="hot"]'));
+    const main = doc.querySelector('[data-hot="confirm"]');
+    assert.ok(zone.compareDocumentPosition(main) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, '主操作应排在开发者选项后');
+    assert.match(zone.querySelector('[data-dev-line="hot"]').textContent, /0\.6\.1045.*#45/);
+    assert.match(zone.textContent, /b4f032c9/);
+    const toggle = zone.querySelector('[data-dev="toggle"]');
+    assert.strictEqual(toggle.getAttribute('aria-expanded'), 'true');
+    toggle.click();
+    assert.strictEqual(toggle.getAttribute('aria-expanded'), 'false');
+    assert.ok(zone.querySelector('[data-dev="hot"]').closest('[hidden]'));
+    toggle.click();
+    assert.strictEqual(toggle.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(zone.querySelector('[data-dev="hot"]').closest('[hidden]'), null);
     assert.strictEqual(zone.querySelector('[data-dev="apk"]'), null, 'PWA 不显示安装包开发版按钮');
     const maskBefore = doc.querySelector('.hot-mask');
-    zone.querySelector('[data-dev="hot"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    zone.querySelector('[data-dev="hot"]').click();
     const checkRes = await p;
     assert.strictEqual(checkRes.status, 'up-to-date');
-    await waitFor(() => doc.querySelector('.hot-mask') && /发现开发版 v0\.6\.1045-dev\.45\.b4f032c9/.test(doc.querySelector('.hot-mask').textContent), 2000);
+    await waitFor(() => doc.querySelector('.hot-mask [data-hot="confirm"]') && !maskBefore.isConnected);
     const confirmMask = doc.querySelector('.hot-mask');
     assert.notStrictEqual(confirmMask, maskBefore, '检查结果弹框已关闭，开发版确认框为新弹框');
+    assert.match(confirmMask.textContent, /0\.6\.1045/);
     assert.strictEqual(confirmMask.querySelector('.hot-dev-zone'), null, '开发流程弹框内不再显示开发者选项区');
     confirmMask.querySelector('button[data-hot="confirm"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     await waitFor(() => doc.querySelector('.hot-mask') && /开发版更新完成/.test(doc.querySelector('.hot-mask').textContent), 2000);
@@ -2742,6 +2938,7 @@ test('开发者选项区（jsdom）：结果弹框底部出现，点“更新热
     await new Promise((r) => setTimeout(r, 120));
     const meta = await hot._internal.readHotMeta();
     assert.strictEqual(meta.activeVersion, devVer);
+    assert.strictEqual(fetched.filter((u) => u.includes('dev-site/hot/release.json')).length, 1);
     assert.ok(fetched.some((u) => u.includes('dev-site/hot/manifest.json')));
     assert.ok(!fetched.some((u) => u.includes('api.github.com')));
   } finally {
@@ -2787,7 +2984,7 @@ test('CX 宿主弹框（jsdom）：cx-dialog 标题连点 10 下就地展开开�
     clickTitle();
     assert.strictEqual(hot._internal.isDevUnlocked(), true);
     const zone = doc.querySelector('.cx-dialog .hot-dev-zone');
-    assert.ok(zone && /开发者选项（GitHub 开发版）/.test(zone.textContent));
+    assert.ok(zone && /开发者选项/.test(zone.textContent));
     assert.ok(zone.querySelector('[data-dev="hide"]'));
     zone.querySelector('[data-dev="hide"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     assert.strictEqual(hot._internal.isDevUnlocked(), false, '隐藏按钮应收起开发选项');

@@ -61,59 +61,18 @@ public class HotUpdatePlugin extends Plugin {
         try {
             SharedPreferences web = context.getSharedPreferences(WEBVIEW_PREFS, Context.MODE_PRIVATE);
             State st = readState(context);
-            String apkVersion = apkVersion(context);
-            String apkBase = baseLineOf(apkVersion);
-            boolean reset = false;
-
-            if (!st.activeVersion.isEmpty()) {
-                if (!st.baseVersion.isEmpty() && !st.baseVersion.equals(apkVersion)) {
-                    // APK 已升级：热更目录作废，回到新包内置资源
-                    reset = true;
-                } else if (st.baseVersion.isEmpty() && !baseLineOf(st.activeVersion).equals(apkBase)) {
-                    reset = true;
-                } else if (!new File(versionDir(context, st.activeVersion), "index.html").isFile()) {
-                    reset = true;
-                }
-            }
-
-            if (reset) {
-                clearState(context, st);
-                st.baseVersion = apkVersion;
-                st.baseLine = apkBase;
-                writeState(context, st);
-                web.edit().putString(CAP_SERVER_PATH, "").apply();
-                return;
-            }
-
             if (st.bootPending) {
-                if (st.activeVersion.isEmpty() || !new File(versionDir(context, st.activeVersion), "index.html").isFile()) {
-                    rollbackBeforeBoot(context, st, web, apkVersion, apkBase);
-                    return;
+                if (st.activeVersion.isEmpty() || ++st.attempts >= MAX_BOOT_ATTEMPTS) {
+                    rollbackState(st);
                 }
-                int attempts = st.attempts + 1;
-                if (attempts < MAX_BOOT_ATTEMPTS) {
-                    st.attempts = attempts;
-                    writeState(context, st);
-                    return;
-                }
-                rollbackBeforeBoot(context, st, web, apkVersion, apkBase);
-                return;
+                st.dirty = true;
             }
+            if (st.dirty) writeState(context, st);
 
-            // 保持 prefs 与 state 一致（避免 isNewBinary 清空后状态错位）
-            if (!st.activeVersion.isEmpty()) {
-                File activeDir = versionDir(context, st.activeVersion);
-                if (new File(activeDir, "index.html").isFile()) {
-                    String cur = web.getString(CAP_SERVER_PATH, "");
-                    if (!activeDir.getAbsolutePath().equals(cur)) {
-                        web.edit().putString(CAP_SERVER_PATH, activeDir.getAbsolutePath()).apply();
-                    }
-                }
-            } else {
-                String cur = web.getString(CAP_SERVER_PATH, "");
-                if (!cur.isEmpty()) {
-                    web.edit().putString(CAP_SERVER_PATH, "").apply();
-                }
+            // 首次重试也要纠正路径，不能让 WebView 继续加载残留目录。
+            String path = activePath(context, st);
+            if (!path.equals(web.getString(CAP_SERVER_PATH, ""))) {
+                web.edit().putString(CAP_SERVER_PATH, path).apply();
             }
         } catch (Exception ignored) {
             try {
@@ -124,29 +83,17 @@ public class HotUpdatePlugin extends Plugin {
         }
     }
 
-    private static void rollbackBeforeBoot(Context context, State st, SharedPreferences web,
-                                           String apkVersion, String apkBase) throws IOException {
-        String prev = st.previousVersion;
-        String targetPath = "";
-        if (!prev.isEmpty()) {
-            File prevDir = versionDir(context, prev);
-            if (new File(prevDir, "index.html").isFile() && baseLineOf(prev).equals(apkBase)) {
-                targetPath = prevDir.getAbsolutePath();
-                st.activeVersion = prev;
-            } else {
-                st.activeVersion = "";
-            }
-        } else {
-            st.activeVersion = "";
-        }
+    private static String activePath(Context ctx, State st) {
+        return st.activeVersion.isEmpty() ? "" : versionDir(ctx, st.activeVersion).getAbsolutePath();
+    }
+
+    private static void rollbackState(State st) {
+        // readState 已过滤不属于当前 APK 或缺少入口的回退目录。
+        st.activeVersion = st.previousVersion;
         st.previousVersion = "";
         st.pendingVersion = "";
         st.bootPending = false;
         st.attempts = 0;
-        st.baseVersion = apkVersion;
-        st.baseLine = apkBase;
-        writeState(context, st);
-        web.edit().putString(CAP_SERVER_PATH, targetPath).apply();
     }
 
     // ---------------------------------------------------------------------------
@@ -158,21 +105,16 @@ public class HotUpdatePlugin extends Plugin {
         try {
             Context ctx = getContext();
             State st = readState(ctx);
-            String apkVersion = apkVersion(ctx);
             JSObject ret = new JSObject();
-            ret.put("baseVersion", apkVersion);
-            ret.put("baseLine", baseLineOf(apkVersion));
+            ret.put("baseVersion", st.baseVersion);
+            ret.put("baseLine", st.baseLine);
             ret.put("fromBaseSupported", true);
             ret.put("activeVersion", st.activeVersion);
             ret.put("previousVersion", st.previousVersion);
             ret.put("pendingVersion", st.pendingVersion);
             ret.put("bootPending", st.bootPending);
             ret.put("attempts", st.attempts);
-            try {
-                android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-                long code = (android.os.Build.VERSION.SDK_INT >= 28) ? pi.getLongVersionCode() : (long) pi.versionCode;
-                ret.put("apkVersionCode", code);
-            } catch (Exception ignored) {}
+            ret.put("apkVersionCode", st.apkVersionCode);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("读取热更状态失败: " + e.getMessage());
@@ -288,13 +230,16 @@ public class HotUpdatePlugin extends Plugin {
             }
             if (manifest.optInt("schema", 0) != 1) throw new IOException("manifest schema 不支持");
             if (!manifest.optString("version", "").equals(version)) throw new IOException("manifest version 不匹配");
+            State st = readState(ctx);
+            if (!st.baseLine.equals(baseLineOf(version)) || !st.baseLine.equals(manifest.optString("baseLine", st.baseLine))) {
+                throw new IOException("热更版本与当前安装包基线不匹配");
+            }
             JSONArray files = manifest.optJSONArray("files");
             if (files == null || files.length() == 0) throw new IOException("manifest 文件列表为空");
 
             File staging = new File(stagingRoot(ctx), version);
             if (!staging.isDirectory()) throw new IOException("staging 不存在");
 
-            State st = readState(ctx);
             // fromBase=true：从 APK 基准包 + 暂存文件重建版本目录，允许重建当前已激活的同版本
             boolean fromBase = call.getBoolean("fromBase", false);
             if (!fromBase && version.equals(st.activeVersion)) throw new IOException("该版本已是当前版本");
@@ -337,6 +282,7 @@ public class HotUpdatePlugin extends Plugin {
                     if (!sha256Hex(dst).equals(expectedHash)) throw new IOException("文件校验失败: " + rel);
                 }
 
+                if (!new File(temp, "index.html").isFile()) throw new IOException("manifest 缺少 index.html");
                 File finalDir = versionDir(ctx, version);
                 // 原子切换：旧目录先 rename 到 .trash-（同分区瞬时完成），再切入新目录，最后再递归删除旧目录，
                 // 避免“先递归删除正在运行的目录”造成 WebView 资源请求短暂 404
@@ -368,8 +314,6 @@ public class HotUpdatePlugin extends Plugin {
             }
 
             st.pendingVersion = version;
-            st.baseVersion = apkVersion(ctx);
-            st.baseLine = baseLineOf(st.baseVersion);
             writeState(ctx, st);
 
             ACTIVE_STAGES.remove(version);
@@ -392,9 +336,6 @@ public class HotUpdatePlugin extends Plugin {
             Context ctx = getContext();
             String version = normalizeVersion(call.getString("version"));
             if (version == null) throw new IOException("version 无效");
-            File dir = versionDir(ctx, version);
-            if (!new File(dir, "index.html").isFile()) throw new IOException("版本目录不完整: " + version);
-
             State st = readState(ctx);
             if (st.activeVersion.equals(version) && !st.bootPending && !st.pendingVersion.equals(version)) {
                 // 已经是当前版本且已确认，无需重复加载
@@ -403,14 +344,15 @@ public class HotUpdatePlugin extends Plugin {
                 ret.put("alreadyActive", true);
                 return ret;
             }
+            // 只允许切换到本次提交的待生效目录；同版本 fromBase 重装仍需重新加载。
+            if (!version.equals(st.pendingVersion)) throw new IOException("待生效版本无效或已改变，请重新检查更新");
+            File dir = versionDir(ctx, version);
             String prev = st.activeVersion;
             st.previousVersion = (!prev.isEmpty() && !prev.equals(version)) ? prev : "";
             st.activeVersion = version;
             st.pendingVersion = "";
             st.bootPending = true;
             st.attempts = 0;
-            st.baseVersion = apkVersion(ctx);
-            st.baseLine = baseLineOf(st.baseVersion);
             writeState(ctx, st);
 
             SharedPreferences web = ctx.getSharedPreferences(WEBVIEW_PREFS, Context.MODE_PRIVATE);
@@ -450,33 +392,13 @@ public class HotUpdatePlugin extends Plugin {
             State st = readState(ctx);
             SharedPreferences web = ctx.getSharedPreferences(WEBVIEW_PREFS, Context.MODE_PRIVATE);
             Bridge bridge = getBridge();
-            String prev = st.previousVersion;
-            String apkBase = baseLineOf(apkVersion(ctx));
-            boolean restored = false;
-            if (!prev.isEmpty()) {
-                File prevDir = versionDir(ctx, prev);
-                if (new File(prevDir, "index.html").isFile() && baseLineOf(prev).equals(apkBase)) {
-                    st.activeVersion = prev;
-                    st.previousVersion = "";
-                    st.pendingVersion = "";
-                    st.bootPending = false;
-                    st.attempts = 0;
-                    writeState(ctx, st);
-                    web.edit().putString(CAP_SERVER_PATH, prevDir.getAbsolutePath()).apply();
-                    bridge.setServerBasePath(prevDir.getAbsolutePath());
-                    restored = true;
-                }
-            }
-            if (!restored) {
-                st.activeVersion = "";
-                st.previousVersion = "";
-                st.pendingVersion = "";
-                st.bootPending = false;
-                st.attempts = 0;
-                writeState(ctx, st);
-                web.edit().putString(CAP_SERVER_PATH, "").apply();
-                bridge.setServerAssetPath("public");
-            }
+            rollbackState(st);
+            writeState(ctx, st);
+            String path = activePath(ctx, st);
+            web.edit().putString(CAP_SERVER_PATH, path).apply();
+            boolean restored = !path.isEmpty();
+            if (restored) bridge.setServerBasePath(path);
+            else bridge.setServerAssetPath("public");
             JSObject ret = new JSObject();
             ret.put("rolledBack", true);
             ret.put("restored", restored);
@@ -587,6 +509,8 @@ public class HotUpdatePlugin extends Plugin {
     private static class State {
         String baseVersion = "";
         String baseLine = "";
+        long apkVersionCode;
+        boolean dirty;
         String activeVersion = "";
         String previousVersion = "";
         String pendingVersion = "";
@@ -618,21 +542,51 @@ public class HotUpdatePlugin extends Plugin {
         return new File(hotRoot(ctx), STATE_FILE);
     }
 
-    private static State readState(Context ctx) {
+    private static String checkedVersion(Context ctx, State st, String version) {
+        if (version.isEmpty()) return "";
+        if (version.equals(normalizeVersion(version)) && st.baseLine.equals(baseLineOf(version))
+                && new File(versionDir(ctx, version), "index.html").isFile()) return version;
+        st.dirty = true;
+        return "";
+    }
+
+    private static State readState(Context ctx) throws IOException {
         State st = new State();
+        try {
+            PackageInfo apk = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            st.baseVersion = apk.versionName;
+            st.baseLine = baseLineOf(apk.versionName);
+            st.apkVersionCode = android.os.Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() : apk.versionCode;
+        } catch (Exception e) {
+            throw new IOException("读取安装包版本失败", e);
+        }
+        if (st.baseLine.isEmpty()) throw new IOException("安装包基线无效");
         File f = stateFile(ctx);
         if (!f.isFile()) return st;
+        JSONObject json;
         try {
-            JSONObject json = new JSONObject(readText(f));
-            st.baseVersion = json.optString("baseVersion", "");
-            st.baseLine = json.optString("baseLine", "");
-            st.activeVersion = json.optString("activeVersion", "");
-            st.previousVersion = json.optString("previousVersion", "");
-            st.pendingVersion = json.optString("pendingVersion", "");
-            st.bootPending = json.optBoolean("bootPending", false);
-            st.attempts = json.optInt("attempts", 0);
+            json = new JSONObject(readText(f));
         } catch (Exception ignored) {
+            return st;
         }
+        // 换包时即使只有 pending 也必须重置。兼容未记完整版本的旧状态，
+        // 在 Capacitor 的 isNewBinary 更新记录前检查上次启动的安装包。
+        SharedPreferences web = ctx.getSharedPreferences(WEBVIEW_PREFS, Context.MODE_PRIVATE);
+        String base = json.optString("baseVersion", "");
+        String line = json.optString("baseLine", "");
+        String code = Long.toString(st.apkVersionCode);
+        if ((!base.isEmpty() && !base.equals(st.baseVersion)) || (!line.isEmpty() && !line.equals(st.baseLine))
+                || !st.baseVersion.equals(web.getString("lastBinaryVersionName", st.baseVersion))
+                || !code.equals(web.getString("lastBinaryVersionCode", code))) {
+            st.dirty = true;
+            return st;
+        }
+        st.dirty = base.isEmpty() || line.isEmpty();
+        st.activeVersion = checkedVersion(ctx, st, json.optString("activeVersion", ""));
+        st.previousVersion = checkedVersion(ctx, st, json.optString("previousVersion", ""));
+        st.pendingVersion = checkedVersion(ctx, st, json.optString("pendingVersion", ""));
+        st.bootPending = json.optBoolean("bootPending", false);
+        st.attempts = json.optInt("attempts", 0);
         return st;
     }
 
@@ -666,27 +620,10 @@ public class HotUpdatePlugin extends Plugin {
         }
     }
 
-    private static void clearState(Context ctx, State st) {
-        st.activeVersion = "";
-        st.previousVersion = "";
-        st.pendingVersion = "";
-        st.bootPending = false;
-        st.attempts = 0;
-    }
-
-    private static String apkVersion(Context ctx) {
-        try {
-            PackageInfo info = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-            return info.versionName == null ? "0.0.0" : info.versionName;
-        } catch (Exception e) {
-            return "0.0.0";
-        }
-    }
-
     private static String baseLineOf(String version) {
         if (version == null) return "";
-        Matcher m = Pattern.compile("^v?(\\d+)\\.(\\d+)").matcher(version.trim());
-        if (m.find()) return m.group(1) + "." + m.group(2);
+        Matcher m = Pattern.compile("v?(\\d+)\\.(\\d+)(?:\\.\\d+)?(?:[-+][0-9A-Za-z._-]+)?").matcher(version.trim());
+        if (m.matches()) return m.group(1) + "." + m.group(2);
         return "";
     }
 

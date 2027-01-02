@@ -66,11 +66,28 @@ async function offlineNavigation() {
   try {
     const root = self.registration.scope;
     const fallback = await matchCached(root, root);
-    if (fallback && !(await _isDisguiseHtml(fallback))) return fallback;
+    if (fallback && !(await _isDisguiseHtml(fallback))) return navigationResponse(fallback);
   } catch (e) {}
   return new Response(getOfflineHTML(), {
     headers: { 'Content-Type': 'text/html; charset=utf-8' }
   });
+}
+
+// Safari rejects a followed redirect from respondWith() on navigation.
+// Re-serve the cached document without its fetch URL list. Leave manual HTTP
+// redirects (opaqueredirect) and non-document responses alone.
+function isRedirectedDocument(response) {
+  return response && response.redirected && response.status === 200
+    && (response.headers.get('content-type') || '').includes('text/html');
+}
+
+function navigationResponse(response) {
+  if (isRedirectedDocument(response)) {
+    return new Response(response.body, {
+      status: response.status, statusText: response.statusText, headers: response.headers
+    });
+  }
+  return response;
 }
 
 // SW 迁移老用户时专用的安装包前缀：与老页面进度条写入的 bk-data-* 隔离，
@@ -115,8 +132,12 @@ async function cacheUrls(cache, urls) {
         // ★ App/PWA 预缓存请求携带豁免头，且校验内容后再写缓存：
         //   服务端伪装拦截返回 200 + text/html，用 cache.add() 会把伪装页当成功写进去，
         //   表现为「缓存齐全但整个应用都是伪装页」。
-        const res = await fetch(new Request(url, {
+        // Pages canonicalizes /index.html to /. Keep the original cache key
+        // for older clients, but download the document without following a redirect.
+        const isEntry = HTML_OK_URLS.includes(url);
+        const res = await fetch(new Request(isEntry ? './' : url, {
           cache: 'reload',
+          redirect: isEntry ? 'error' : 'follow',
           headers: { 'X-BK-Client': 'sw' }
         }));
         if (!res || res.status !== 200) throw new Error('HTTP ' + (res && res.status));
@@ -204,6 +225,21 @@ function invalidateBundle() {
   _activeBundle = null;
 }
 
+// A broken cold start cannot send SKIP_WAITING. Take over immediately only
+// when the existing storage demonstrates this specific navigation failure.
+async function hasRedirectedEntry(names) {
+  try {
+    for (const cacheName of names) {
+      if (!cacheName) continue;
+      for (const entry of HTML_OK_URLS) {
+        const hit = await caches.match(entry, { cacheName });
+        if (isRedirectedDocument(hit)) return true;
+      }
+    }
+  } catch (e) { /* normal update remains available if storage cannot be inspected */ }
+  return false;
+}
+
 /**
  * 旧模型一次性迁移：把整份清单写进版本化安装包并打完成标记，同时删掉旧的 bk-main。
  * 老用户的页面只会在「SW 刷新 bk-main」时拿到新代码，所以这一步必须由 SW 完成；
@@ -279,18 +315,20 @@ self.addEventListener('install', event => {
         // 只有「已安装过的老用户」（存在活跃 worker）才做迁移；
         // 全新安装一律交给页面进度条，避免重复下载。
         const hasActive = !!self.registration.active;
+        let repairNavigation = false;
         if (hasActive) {
           const existing = await findCompleteBundle();
-          if (!existing) {
+          const hotActive = activeHotCacheFromMeta(await readHotMeta(true));
+          if (existing || hotActive) {
+            repairNavigation = await hasRedirectedEntry([hotActive, existing && existing.name, CACHE_NAME]);
+          } else {
             // v3 统一热更已启用（hot-meta 有 activeVersion）时，应用资源由 hot-app-ver 桶提供，
             // 不做旧安装包迁移（否则每次部署新版本 SW 都会后台全量下载核心资源）
-            const hotActive = activeHotCacheFromMeta(await readHotMeta(true));
-            if (!hotActive) {
-              migrated = await migrateLegacyCache();
-              installFailed = !migrated;
-            }
+            migrated = await migrateLegacyCache();
+            installFailed = !migrated;
           }
         }
+        if (repairNavigation) await self.skipWaiting();
       } catch (e) {
         console.warn('[SW] 迁移异常（保留现有缓存）:', e);
         installFailed = true;
@@ -475,7 +513,9 @@ self.addEventListener('fetch', event => {
         if (cached) {
           if (request.mode === 'navigate' || normalizedUrl === self.registration.scope) {
             // 根入口也可由 fetch 读取；仅此类 HTML 和页面导航例外，仍排除伪装页。
-            if (!(await _isDisguiseHtml(cached))) return cached;
+            if (!(await _isDisguiseHtml(cached))) {
+              return request.mode === 'navigate' ? navigationResponse(cached) : cached;
+            }
             console.warn('[SW] 缓存命中但为伪装页，丢弃走网络:', request.url);
           } else if ((cached.headers.get('content-type') || '').indexOf('text/html') === -1) {
             return cached;
@@ -492,7 +532,7 @@ self.addEventListener('fetch', event => {
           clearTimeout(timeoutId);
 
           // 伪装页（HTML）绝不写入缓存；其余 200 响应写缓存
-          if (response && response.status === 200 && CONFIG.CACHEABLE_TYPES.includes(response.type)
+          if (response && !response.redirected && response.status === 200 && CONFIG.CACHEABLE_TYPES.includes(response.type)
             && !(await _isDisguiseHtml(response))) {
             const responseClone = response.clone();
             try {
@@ -510,7 +550,7 @@ self.addEventListener('fetch', event => {
               // 缓存写入失败不影响返回
             }
           }
-          return response;
+          return request.mode === 'navigate' ? navigationResponse(response) : response;
         } catch (fetchErr) {
           clearTimeout(timeoutId);
           throw fetchErr;
