@@ -223,5 +223,14 @@
     "opt": [
       "优化朗读，更新等内部代码"
     ]
+  },
+  "0.10.1": {
+    "date": "2027-01-02",
+    "opt": [
+      "Improve hot update reliability"
+    ],
+    "fix": [
+      "Fix iOS PWA startup from older installations"
+    ]
   }
 }
